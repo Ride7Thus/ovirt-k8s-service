@@ -85,14 +85,6 @@ func (unimplemented) DeleteNodeGroup(context.Context, openapi.DeleteNodeGroupReq
 	return nil, errNotImplemented
 }
 
-func (unimplemented) BootstrapNode(context.Context, openapi.BootstrapNodeRequestObject) (openapi.BootstrapNodeResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) ReportNode(context.Context, openapi.ReportNodeRequestObject) (openapi.ReportNodeResponseObject, error) {
-	return nil, errNotImplemented
-}
-
 func (unimplemented) ReceiveAutoscalingMessage(context.Context, openapi.ReceiveAutoscalingMessageRequestObject) (openapi.ReceiveAutoscalingMessageResponseObject, error) {
 	return nil, errNotImplemented
 }

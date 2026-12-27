@@ -1281,7 +1281,7 @@ components:
         bootstrap_key: {$ref: '#/components/schemas/BootstrapKey'}
     BootstrapConfig:
       type: object
-      required: [action, node_name, provider_id, files, kubeadm_config, hosts]
+      required: [action, node_name, provider_id, files, kubeadm_config, hosts, hosts_after]
       properties:
         action:
           type: string
@@ -1295,8 +1295,11 @@ components:
         kubeadm_config: {type: string, description: The file for `kubeadm --config` (YAML)}
         hosts:
           type: array
-          description: >-
-            Entries of /etc/hosts: before kubeadm with `init`, after it with `join-control-plane`
+          description: Entries of /etc/hosts, to be there before kubeadm runs
+          items: {$ref: '#/components/schemas/HostsEntry'}
+        hosts_after:
+          type: array
+          description: What replaces `hosts` once kubeadm is done; empty when they stay
           items: {$ref: '#/components/schemas/HostsEntry'}
     BootstrapFile:
       type: object

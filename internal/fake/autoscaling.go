@@ -828,6 +828,7 @@ func (a *Autoscaling) launch(g *autoscaling.Group) {
 	}
 	i.enter("Pending", "launching", now)
 	a.instances = append(a.instances, i)
+	a.engine.Launch(id.String(), i.name)
 	for _, nic := range deref(g.NetworkInterfaces) {
 		a.ovn.plug(id.String(), a.engine.networkName(nic.NetworkID.String()), deref(nic.SecurityGroupIds))
 	}
@@ -846,6 +847,7 @@ func (a *Autoscaling) terminate(g *autoscaling.Group, i *instance) {
 func (a *Autoscaling) remove(i *instance) {
 	a.instances = slices.DeleteFunc(a.instances, func(x *instance) bool { return x == i })
 	a.ovn.unplug(i.InstanceID.String())
+	a.engine.Remove(i.InstanceID.String())
 }
 
 // step takes an instance to its next state.

@@ -84,9 +84,9 @@ fmt: ## Format the Go code
 test: ## Unit tests with the race detector
 	$(call run,$(GO_IMAGE)) go test -race ./...
 
-test-kubernetes: ## Tests of the certificates, with a real kubeadm and Kubernetes API
+test-kubernetes: ## Tests of the certificates and the nodes, with a real kubeadm and Kubernetes API
 	$(call run,-e OVKS_TEST_KUBERNETES=/cache/kubernetes-1.37.4 $(GO_IMAGE)) sh -euc \
-		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki'
+		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki ./internal/bootstrap'
 
 test-db: $(PG_VERSIONS:%=test-db-%) ## Tests of the database, with PostgreSQL $(PG_VERSIONS)
 
@@ -98,7 +98,7 @@ test-db-%:
 		i=$$((i + 1)); [ $$i -lt 60 ] || { $(ENGINE) logs $$pg; exit 1; }; sleep 0.5; done; \
 	echo "PostgreSQL $*"; \
 	$(call run,--network container:$$pg -e OVKS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1/postgres \
-		$(GO_IMAGE)) go test -race -count=1 ./internal/store
+		$(GO_IMAGE)) go test -race -count=1 ./internal/store ./internal/bootstrap
 
 build: ## Static binaries in dist/ (GOARCH=amd64 to cross-build)
 	$(call run,$(GO_IMAGE)) sh -euc 'mkdir -p dist; for c in $(CMDS); do \

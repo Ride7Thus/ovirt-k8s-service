@@ -157,6 +157,20 @@ func (c *Client) VnicProfile(ctx context.Context, id string) (VnicProfile, error
 	}, nil
 }
 
+// VM is a virtual machine.
+type VM struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+// VM reads a virtual machine. "Not found": it is deleted.
+func (c *Client) VM(ctx context.Context, id string) (VM, error) {
+	var vm VM
+	err := c.get(ctx, "/vms/"+url.PathEscape(id), &vm)
+	return vm, err
+}
+
 func (c *Client) get(ctx context.Context, path string, out any) error {
 	return c.api.JSON(ctx, http.MethodGet, c.base+"/api"+path, nil, out)
 }

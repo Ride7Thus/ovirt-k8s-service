@@ -394,8 +394,11 @@ type BootstrapConfig struct {
 	Action BootstrapAction `json:"action"`
 	Files  []BootstrapFile `json:"files"`
 
-	// Hosts Entries of /etc/hosts: before kubeadm with `init`, after it with `join-control-plane`
+	// Hosts Entries of /etc/hosts, to be there before kubeadm runs
 	Hosts []HostsEntry `json:"hosts"`
+
+	// HostsAfter What replaces `hosts` once kubeadm is done; empty when they stay
+	HostsAfter []HostsEntry `json:"hosts_after"`
 
 	// KubeadmConfig The file for `kubeadm --config` (YAML)
 	KubeadmConfig string `json:"kubeadm_config"`

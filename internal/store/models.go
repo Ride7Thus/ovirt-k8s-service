@@ -47,9 +47,12 @@ type Cluster struct {
 	DeletionProtection     bool
 	Tags                   map[string]string `gorm:"serializer:json;default:'{}'"`
 
-	Status          openapi.ClusterStatus
-	StatusReason    *string
-	Endpoint        *string
+	Status       openapi.ClusterStatus
+	StatusReason *string
+	// Endpoint is the address of the API for users and for this service, https://<floating IP>:6443
+	Endpoint *string
+	// VIPAddress is the address of the API for the nodes
+	VIPAddress      *string `gorm:"column:vip_address"`
 	CACertificate   *string `gorm:"column:ca_certificate"`
 	PlatformVersion *string
 	Issues          []openapi.HealthIssue `gorm:"serializer:json;default:'[]'"`
@@ -114,12 +117,14 @@ type Node struct {
 	BootstrapMessage *string
 	// BootstrapKeyHash is the SHA-256 of the bootstrap key
 	BootstrapKeyHash []byte
-	LifecycleState   *string
-	KubernetesReady  bool
-	KubeletVersion   *string
-	InternalIP       *string `gorm:"column:internal_ip"`
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// BootstrappedAt is when kubeadm was done on it; the node may not be ready yet
+	BootstrappedAt  *time.Time
+	LifecycleState  *string
+	KubernetesReady bool
+	KubeletVersion  *string
+	InternalIP      *string `gorm:"column:internal_ip"`
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // Resource is an object in another service. It is stored before the object is created, without

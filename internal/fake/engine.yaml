@@ -101,6 +101,21 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Named'}
         default: {$ref: '#/components/responses/Fault'}
+  /api/vms/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getVm
+      responses:
+        '200':
+          description: A virtual machine
+          content:
+            application/json:
+              schema:
+                allOf: [{$ref: '#/components/schemas/Named'}]
+                required: [status]
+                properties:
+                  status: {type: string}
+        default: {$ref: '#/components/responses/Fault'}
 components:
   parameters:
     Id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}

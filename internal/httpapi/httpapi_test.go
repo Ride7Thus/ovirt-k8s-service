@@ -40,6 +40,14 @@ func (s *server) CreateKubeconfig(context.Context, openapi.CreateKubeconfigReque
 	return nil, errNotImplemented
 }
 
+func (s *server) BootstrapNode(context.Context, openapi.BootstrapNodeRequestObject) (openapi.BootstrapNodeResponseObject, error) {
+	return nil, errNotImplemented
+}
+
+func (s *server) ReportNode(context.Context, openapi.ReportNodeRequestObject) (openapi.ReportNodeResponseObject, error) {
+	return nil, errNotImplemented
+}
+
 func (s *server) ListEvents(_ context.Context, r openapi.ListEventsRequestObject) (openapi.ListEventsResponseObject, error) {
 	s.events = r.Params
 	return openapi.ListEvents200JSONResponse{}, nil

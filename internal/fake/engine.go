@@ -30,6 +30,7 @@ type Engine struct {
 	templates map[string]object
 	profiles  map[string]object
 	networks  map[string]object
+	vms       map[string]object
 }
 
 type object = map[string]any
@@ -38,7 +39,7 @@ type object = map[string]any
 func NewEngine(t testing.TB) *Engine {
 	e := &Engine{
 		tokens: map[string]bool{}, templates: map[string]object{}, profiles: map[string]object{},
-		networks: map[string]object{},
+		networks: map[string]object{}, vms: map[string]object{},
 	}
 	e.errorBody = func(operation string, status int, message string) any {
 		if operation == "signIn" {
@@ -57,6 +58,7 @@ func NewEngine(t testing.TB) *Engine {
 		"getTemplate":    one(e.templates),
 		"getVnicProfile": one(e.profiles),
 		"getNetwork":     one(e.networks),
+		"getVm":          one(e.vms),
 	}})
 	return e
 }
@@ -118,6 +120,20 @@ func (e *Engine) AddVnicProfile(name, network string) string {
 	return e.add(e.profiles, "vnicprofiles", object{
 		"name": name, "network": object{"id": id, "href": "/ovirt-engine/api/networks/" + id},
 	})
+}
+
+// Launch adds a virtual machine; ovirt-autoscaling does it.
+func (e *Engine) Launch(id, name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.vms[id] = object{"id": id, "href": "/ovirt-engine/api/vms/" + id, "name": name, "status": "up"}
+}
+
+// Remove deletes a virtual machine.
+func (e *Engine) Remove(id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.vms, id)
 }
 
 func (e *Engine) add(to map[string]object, kind string, o object) string {

@@ -36,6 +36,8 @@ CREATE TABLE cluster (
     status                     text NOT NULL,
     status_reason              text,
     endpoint                   text,
+    -- the address of the API inside of the network of the nodes
+    vip_address                text,
     ca_certificate             text,
     platform_version           text,
     issues                     jsonb NOT NULL DEFAULT '[]',
@@ -102,8 +104,9 @@ CREATE TABLE node (
     bootstrap_message  text,
     -- SHA-256 of the bootstrap key
     bootstrap_key_hash bytea,
+    -- when kubeadm was done on it
+    bootstrapped_at    timestamptz,
     lifecycle_state    text,
-    -- the token of the open lifecycle action, encrypted (internal/seal)
     kubernetes_ready   boolean NOT NULL DEFAULT false,
     kubelet_version    text,
     internal_ip        text,

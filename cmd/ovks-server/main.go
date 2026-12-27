@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/bootstrap"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/httpapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
@@ -88,10 +89,15 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 		return err
 	}
 	defer database.Close()
-	handler, err := httpapi.New(httpapi.Options{
+	options := httpapi.Options{
 		Logger: logger, Started: time.Now(), ControllerActive: database.ControllerActive,
 		Clusters: database, Neighbours: services,
-	})
+		Authenticators: map[string]httpapi.Authenticator{"instanceToken": httpapi.InstanceToken},
+	}
+	if services.Autoscaling != nil && services.Engine != nil {
+		options.Nodes = bootstrap.New(database, services.Autoscaling, services.Engine, logger)
+	}
+	handler, err := httpapi.New(options)
 	if err != nil {
 		return err
 	}

@@ -49,6 +49,8 @@ type Options struct {
 	Clusters Clusters
 	// Neighbours are the services this one works with
 	Neighbours Neighbours
+	// Nodes answers the VMs of the clusters; nil when a service it needs is not configured
+	Nodes Nodes
 	// Authenticators by the name of a security scheme of the contract. An operation none of
 	// whose schemes is here cannot be called.
 	Authenticators map[string]Authenticator
