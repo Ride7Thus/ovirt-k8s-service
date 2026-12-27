@@ -161,6 +161,19 @@ func (s *Store) SetClusterSecret(ctx context.Context, cluster uuid.UUID, name st
 	}).Create(&row).Error
 }
 
+// AddClusterSecret stores a secret of a cluster, encrypted, unless there is one with this name
+// already. It returns the one that is stored.
+func (s *Store) AddClusterSecret(ctx context.Context, cluster uuid.UUID, name string, value secret.Text) (secret.Text, error) {
+	row := clusterSecret{
+		ClusterID: cluster, Name: name,
+		Value: s.keys.Seal([]byte(value.Reveal()), "cluster_secret", cluster.String(), name),
+	}
+	if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		return secret.Text{}, err
+	}
+	return s.ClusterSecret(ctx, cluster, name)
+}
+
 // ClusterSecret returns a secret of a cluster, or ErrNotFound.
 func (s *Store) ClusterSecret(ctx context.Context, cluster uuid.UUID, name string) (secret.Text, error) {
 	var row clusterSecret

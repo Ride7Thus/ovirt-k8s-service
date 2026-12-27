@@ -15,6 +15,10 @@ linters:
       - path: _test\.go
         linters: [gosec]
         text: G101
+      # the programs of a real Kubernetes, from the directory the test is given
+      - path: internal/pki/kubernetes_test\.go
+        linters: [gosec]
+        text: G204|G702
       # the bodies are in memory, and read and done close them
       - path: internal/clients/autoscaling/client\.go
         linters: [bodyclose]

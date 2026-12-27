@@ -90,7 +90,7 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	defer database.Close()
 	handler, err := httpapi.New(httpapi.Options{
 		Logger: logger, Started: time.Now(), ControllerActive: database.ControllerActive,
-		Neighbours: services,
+		Clusters: database, Neighbours: services,
 	})
 	if err != nil {
 		return err

@@ -46,12 +46,12 @@ run = $(ENGINE) run --rm $(TTY) $(USER_FLAGS) -v $(CURDIR):/work:z -v $(CACHE):/
 	-e GOFLAGS=-buildvcs=false $(if $(GOARCH),-e GOARCH=$(GOARCH)) $(1)
 
 .DEFAULT_GOAL := help
-.PHONY: help check lint generate contracts-sync fmt test test-db build image rpm shell clean
+.PHONY: help check lint generate contracts-sync test-kubernetes fmt test test-db build image rpm shell clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
 
-check: lint test test-db ## Lint and tests, as CI runs them
+check: lint test test-db test-kubernetes ## Lint and tests, as CI runs them
 
 # $(call generate,<directory>): the Go code of the contracts, below the directory
 generate = go run $(OAPI_CODEGEN) -config api/openapi/codegen.yaml -o $(1)/api/openapi/ovks.gen.go \
@@ -83,6 +83,10 @@ fmt: ## Format the Go code
 
 test: ## Unit tests with the race detector
 	$(call run,$(GO_IMAGE)) go test -race ./...
+
+test-kubernetes: ## Tests of the certificates, with a real kubeadm and Kubernetes API
+	$(call run,-e OVKS_TEST_KUBERNETES=/cache/kubernetes-1.37.4 $(GO_IMAGE)) sh -euc \
+		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki'
 
 test-db: $(PG_VERSIONS:%=test-db-%) ## Tests of the database, with PostgreSQL $(PG_VERSIONS)
 

@@ -36,6 +36,10 @@ func (s *server) CreateCluster(_ context.Context, r openapi.CreateClusterRequest
 	return nil, errNotImplemented
 }
 
+func (s *server) CreateKubeconfig(context.Context, openapi.CreateKubeconfigRequestObject) (openapi.CreateKubeconfigResponseObject, error) {
+	return nil, errNotImplemented
+}
+
 func (s *server) ListEvents(_ context.Context, r openapi.ListEventsRequestObject) (openapi.ListEventsResponseObject, error) {
 	s.events = r.Params
 	return openapi.ListEvents200JSONResponse{}, nil
@@ -299,7 +303,7 @@ func TestInvalid(t *testing.T) {
 		report:     `{"vm_id":"` + id + `","bootstrap_key":"` + key + `","state":"Running","step":"kubeadm","message":"m"}`,
 		hook:       `{"Event":"autoscaling:TEST_NOTIFICATION","Service":"oVirt Autoscaling"}`,
 	}
-	handler := newTest(t, io.Discard, open(), info(true, nil))
+	handler := newTest(t, io.Discard, open(), &server{handlers: info(true, nil)})
 	send := func(t *testing.T, target, body string) *httptest.ResponseRecorder {
 		method, path, _ := strings.Cut(target, " ")
 		return call(t, handler, method, path, body)

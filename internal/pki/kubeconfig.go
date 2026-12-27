@@ -1,0 +1,139 @@
+package pki
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"errors"
+	"time"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
+)
+
+const (
+	// AdminGroup is the group of the administrators of a cluster. A ClusterRoleBinding gives it
+	// its rights, so they can be taken away. The certificates of system:masters keep theirs
+	// until they expire, whatever happens.
+	AdminGroup = "ovks:admins"
+	// userPrefix keeps the names of the users apart from the ones Kubernetes gives, "system:..."
+	userPrefix = "ovks:"
+)
+
+// Client is a client certificate for the API of a cluster.
+type Client struct {
+	Certificate string
+	Key         secret.Text
+	ExpiresAt   time.Time
+}
+
+// ClientCertificate issues a certificate for a user of the API and its groups. It cannot be
+// revoked: keep the time short.
+func (b *Bundle) ClientCertificate(user string, groups []string, ttl time.Duration) (Client, error) {
+	if user == "" || ttl <= 0 {
+		return Client{}, errors.New("a client certificate needs a user and a lifetime")
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return Client{}, err
+	}
+	serial, err := newSerial()
+	if err != nil {
+		return Client{}, err
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	expires := now.Add(ttl)
+	if last := b.cluster.certificate.NotAfter; expires.After(last) {
+		expires = last
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: user, Organization: groups},
+		NotBefore:             now.Add(-clockSkew),
+		NotAfter:              expires,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+	}, b.cluster.certificate, key.Public(), b.cluster.key)
+	if err != nil {
+		return Client{}, err
+	}
+	private, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return Client{}, err
+	}
+	return Client{
+		Certificate: encodePEM("CERTIFICATE", der),
+		Key:         secret.New(encodePEM("EC PRIVATE KEY", private)),
+		ExpiresAt:   expires,
+	}, nil
+}
+
+// The part of the kubeconfig format that is used.
+type (
+	kubeconfig struct {
+		APIVersion     string         `yaml:"apiVersion"`
+		Kind           string         `yaml:"kind"`
+		Clusters       []namedCluster `yaml:"clusters"`
+		Users          []namedUser    `yaml:"users"`
+		Contexts       []namedContext `yaml:"contexts"`
+		CurrentContext string         `yaml:"current-context"`
+	}
+	namedCluster struct {
+		Name    string `yaml:"name"`
+		Cluster struct {
+			Server    string `yaml:"server"`
+			Authority string `yaml:"certificate-authority-data"`
+		} `yaml:"cluster"`
+	}
+	namedUser struct {
+		Name string `yaml:"name"`
+		User struct {
+			Certificate string `yaml:"client-certificate-data"`
+			Key         string `yaml:"client-key-data"`
+		} `yaml:"user"`
+	}
+	namedContext struct {
+		Name    string `yaml:"name"`
+		Context struct {
+			Cluster string `yaml:"cluster"`
+			User    string `yaml:"user"`
+		} `yaml:"context"`
+	}
+)
+
+// AdminKubeconfig issues a kubeconfig for an administrator. cluster is the name of the cluster in
+// it, server the address of the API. The user is the one of oVirt, "admin@internal": the audit
+// log of Kubernetes shows it with "ovks:" before it.
+func (b *Bundle) AdminKubeconfig(cluster, server, user string, ttl time.Duration) (secret.Text, time.Time, error) {
+	if user == "" {
+		return secret.Text{}, time.Time{}, errors.New("a kubeconfig needs a user")
+	}
+	client, err := b.ClientCertificate(userPrefix+user, []string{AdminGroup}, ttl)
+	if err != nil {
+		return secret.Text{}, time.Time{}, err
+	}
+	// unlike the user, the name of the entry has the cluster in it: kubectl merges the files of
+	// several clusters by these names
+	entry := user + "/" + cluster
+	c := namedCluster{Name: cluster}
+	c.Cluster.Server, c.Cluster.Authority = server, base64Of(b.CACertificate())
+	u := namedUser{Name: entry}
+	u.User.Certificate, u.User.Key = base64Of(client.Certificate), base64Of(client.Key.Reveal())
+	x := namedContext{Name: cluster}
+	x.Context.Cluster, x.Context.User = cluster, entry
+	data, err := yaml.Marshal(kubeconfig{
+		APIVersion: "v1", Kind: "Config", CurrentContext: cluster,
+		Clusters: []namedCluster{c}, Users: []namedUser{u}, Contexts: []namedContext{x},
+	})
+	if err != nil {
+		return secret.Text{}, time.Time{}, errors.New("the kubeconfig cannot be written")
+	}
+	return secret.New(string(data)), client.ExpiresAt, nil
+}
+
+func base64Of(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }

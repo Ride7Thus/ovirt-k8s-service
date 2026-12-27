@@ -18,7 +18,7 @@ Kubernetes API from [ovirt-provider-ovn](https://github.com/Ride7Thus/ovirt-prov
 Everything runs in containers: the host needs only `make` and podman or docker.
 
 ```bash
-make check                  # lint and tests, with PostgreSQL 12 and 18 in containers
+make check                  # lint and tests, with PostgreSQL 12 and 18 and a Kubernetes API in containers
 make generate               # Go code of the API contracts, after a change of one
 make contracts-sync         # renew contracts/ from the checkouts of the neighbours in ..
 make build                  # static binaries in dist/

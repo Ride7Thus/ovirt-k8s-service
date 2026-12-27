@@ -57,10 +57,6 @@ func (unimplemented) DeleteCluster(context.Context, openapi.DeleteClusterRequest
 	return nil, errNotImplemented
 }
 
-func (unimplemented) CreateKubeconfig(context.Context, openapi.CreateKubeconfigRequestObject) (openapi.CreateKubeconfigResponseObject, error) {
-	return nil, errNotImplemented
-}
-
 func (unimplemented) ListNodes(context.Context, openapi.ListNodesRequestObject) (openapi.ListNodesResponseObject, error) {
 	return nil, errNotImplemented
 }

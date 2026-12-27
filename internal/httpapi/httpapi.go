@@ -12,13 +12,24 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/google/uuid"
+
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/version"
 )
 
 // maxBody is far more than any request of the contract needs.
 const maxBody = 1 << 20
+
+// Clusters keeps the clusters; *store.Store does.
+type Clusters interface {
+	pki.Secrets
+	Cluster(ctx context.Context, id uuid.UUID) (*store.Cluster, error)
+	AddEvent(ctx context.Context, event store.Event) error
+}
 
 // Neighbours tells how the services are that this one works with.
 type Neighbours interface {
@@ -34,6 +45,8 @@ type Options struct {
 	Started time.Time
 	// ControllerActive tells whether an instance of the service has the active controller
 	ControllerActive func(context.Context) (bool, error)
+	// Clusters is where the clusters are kept
+	Clusters Clusters
 	// Neighbours are the services this one works with
 	Neighbours Neighbours
 	// Authenticators by the name of a security scheme of the contract. An operation none of
@@ -44,6 +57,19 @@ type Options struct {
 // Authenticator checks the credentials of a request and returns the request to go on with, which
 // may carry the caller in its context. A refusal is an *Error with 401 or 403.
 type Authenticator func(*http.Request) (*http.Request, error)
+
+type userKey struct{}
+
+// WithUser puts the name of the caller, "admin@internal", into the context of a request. The
+// authenticator of the users does it.
+func WithUser(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, userKey{}, name)
+}
+
+func userOf(ctx context.Context) string {
+	name, _ := ctx.Value(userKey{}).(string)
+	return name
+}
 
 // Error is an answer other than success; handlers return it.
 type Error struct {
