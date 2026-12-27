@@ -46,8 +46,8 @@ func TestViolationsAreFound(t *testing.T) {
 	engine.tokens["token"], provider.tokens["token"] = true, true
 
 	tests := map[string]struct{ method, address, body, complaint string }{
-		"a field of the wrong type": {http.MethodPost, service.URL + "/v2/kubernetes-clusters",
-			`{"name": 1, "api_url": "https://192.0.2.1:6443"}`, "the request is not in the contract"},
+		"a field of the wrong type": {http.MethodPost, service.URL + "/v2/launch-templates",
+			`{"name": 1, "version": {"template_id": "0000000a-000a-000a-000a-000000000398"}}`, "the request is not in the contract"},
 		"a field missing": {http.MethodPost, service.URL + "/v2/groups",
 			`{"name": "x"}`, "the request is not in the contract"},
 		"an unknown attribute": {http.MethodPost, provider.URL + "/octavia/v2/lbaas/loadbalancers",

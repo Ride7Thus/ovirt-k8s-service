@@ -13,9 +13,6 @@ actions:
   - target: $.components.schemas.GroupUpdate.properties.*
     update:
       x-omitempty: true
-  - target: $.components.schemas.KubernetesClusterUpdate.properties.*
-    update:
-      x-omitempty: true
   - target: $.components.schemas.NotificationTargetUpdate.properties.*
     update:
       x-omitempty: true

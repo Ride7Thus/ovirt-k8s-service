@@ -239,36 +239,6 @@ func (e InstanceLifecycleActionResultResult) Valid() bool {
 	}
 }
 
-// Defines values for KubernetesClusterStatus.
-const (
-	KubernetesClusterStatusForbidden    KubernetesClusterStatus = "Forbidden"
-	KubernetesClusterStatusMismatch     KubernetesClusterStatus = "Mismatch"
-	KubernetesClusterStatusPending      KubernetesClusterStatus = "Pending"
-	KubernetesClusterStatusReady        KubernetesClusterStatus = "Ready"
-	KubernetesClusterStatusUnauthorized KubernetesClusterStatus = "Unauthorized"
-	KubernetesClusterStatusUnreachable  KubernetesClusterStatus = "Unreachable"
-)
-
-// Valid indicates whether the value is a known member of the KubernetesClusterStatus enum.
-func (e KubernetesClusterStatus) Valid() bool {
-	switch e {
-	case KubernetesClusterStatusForbidden:
-		return true
-	case KubernetesClusterStatusMismatch:
-		return true
-	case KubernetesClusterStatusPending:
-		return true
-	case KubernetesClusterStatusReady:
-		return true
-	case KubernetesClusterStatusUnauthorized:
-		return true
-	case KubernetesClusterStatusUnreachable:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for LaunchTemplateVersionInitKind.
 const (
 	LaunchTemplateVersionInitKindCloudInit LaunchTemplateVersionInitKind = "cloud_init"
@@ -616,11 +586,7 @@ type Group struct {
 
 	// InstanceMaintenancePolicy null: an unhealthy instance is terminated first, all at once
 	InstanceMaintenancePolicy *InstanceMaintenancePolicy `json:"instance_maintenance_policy"`
-
-	// KubernetesClusterID With kubernetes_node: the connection (/v2/kubernetes-clusters) of the cluster of the nodes; null: the cluster of [KUBERNETES] of the service
-	KubernetesClusterID *openapi_types.UUID `json:"kubernetes_cluster_id"`
-	KubernetesNode      *bool               `json:"kubernetes_node,omitempty"`
-	LaunchTemplateID    openapi_types.UUID  `json:"launch_template_id"`
+	LaunchTemplateID          openapi_types.UUID         `json:"launch_template_id"`
 
 	// LaunchTemplateVersion A version number, '$Default' or '$Latest'
 	LaunchTemplateVersion *string `json:"launch_template_version,omitempty"`
@@ -630,6 +596,9 @@ type Group struct {
 	MinSize               int     `json:"min_size"`
 	Name                  string  `json:"name"`
 	NamingTemplate        string  `json:"naming_template"`
+
+	// NetworkInterfaces The service makes a vNIC profile asg-<group>-<nic> per NIC on its network, with its security groups, and new VMs get it instead of the vNIC profile of the launch template. Security groups changed here apply to the running VMs at once; VMs on a former network are replaced by an instance refresh
+	NetworkInterfaces *[]NetworkInterface `json:"network_interfaces,omitempty"`
 
 	// NewInstancesProtectedFromScaleIn New instances are protected from scale in (they can still be removed via the API)
 	NewInstancesProtectedFromScaleIn *bool              `json:"new_instances_protected_from_scale_in,omitempty"`
@@ -661,19 +630,20 @@ type GroupCreate struct {
 
 	// InstanceMaintenancePolicy null: an unhealthy instance is terminated first, all at once
 	InstanceMaintenancePolicy *InstanceMaintenancePolicy `json:"instance_maintenance_policy"`
-
-	// KubernetesClusterID With kubernetes_node: the connection (/v2/kubernetes-clusters) of the cluster of the nodes; null: the cluster of [KUBERNETES] of the service
-	KubernetesClusterID *openapi_types.UUID `json:"kubernetes_cluster_id"`
-	KubernetesNode      *bool               `json:"kubernetes_node,omitempty"`
-	LaunchTemplateID    openapi_types.UUID  `json:"launch_template_id"`
+	LaunchTemplateID          openapi_types.UUID         `json:"launch_template_id"`
 
 	// LaunchTemplateVersion A version number, '$Default' or '$Latest'
 	LaunchTemplateVersion *string `json:"launch_template_version,omitempty"`
 	MaxInstanceLifetime   *int    `json:"max_instance_lifetime"`
 	MaxSize               int     `json:"max_size"`
 	MinSize               int     `json:"min_size"`
-	Name                  string  `json:"name"`
-	NamingTemplate        string  `json:"naming_template"`
+
+	// Name Unique among the groups
+	Name           string `json:"name"`
+	NamingTemplate string `json:"naming_template"`
+
+	// NetworkInterfaces The service makes a vNIC profile asg-<group>-<nic> per NIC on its network, with its security groups, and new VMs get it instead of the vNIC profile of the launch template. Security groups changed here apply to the running VMs at once; VMs on a former network are replaced by an instance refresh
+	NetworkInterfaces *[]NetworkInterface `json:"network_interfaces,omitempty"`
 
 	// NewInstancesProtectedFromScaleIn New instances are protected from scale in (they can still be removed via the API)
 	NewInstancesProtectedFromScaleIn *bool                   `json:"new_instances_protected_from_scale_in,omitempty"`
@@ -700,19 +670,20 @@ type GroupUpdate struct {
 
 	// InstanceMaintenancePolicy null removes the policy
 	InstanceMaintenancePolicy *InstanceMaintenancePolicy `json:"instance_maintenance_policy,omitempty"`
-
-	// KubernetesClusterID null: the cluster of [KUBERNETES]; on a group with instances, every node of its instances in service has to be found in the new cluster
-	KubernetesClusterID   *openapi_types.UUID `json:"kubernetes_cluster_id,omitempty"`
-	KubernetesNode        *bool               `json:"kubernetes_node,omitempty"`
-	LaunchTemplateID      *openapi_types.UUID `json:"launch_template_id,omitempty"`
-	LaunchTemplateVersion *string             `json:"launch_template_version,omitempty"`
+	LaunchTemplateID          *openapi_types.UUID        `json:"launch_template_id,omitempty"`
+	LaunchTemplateVersion     *string                    `json:"launch_template_version,omitempty"`
 
 	// MaxInstanceLifetime 0 or null: no limit
-	MaxInstanceLifetime              *int                    `json:"max_instance_lifetime,omitempty"`
-	MaxSize                          *int                    `json:"max_size,omitempty"`
-	MinSize                          *int                    `json:"min_size,omitempty"`
-	Name                             *string                 `json:"name,omitempty"`
-	NamingTemplate                   *string                 `json:"naming_template,omitempty"`
+	MaxInstanceLifetime *int `json:"max_instance_lifetime,omitempty"`
+	MaxSize             *int `json:"max_size,omitempty"`
+	MinSize             *int `json:"min_size,omitempty"`
+
+	// Name Unique among the groups
+	Name           *string `json:"name,omitempty"`
+	NamingTemplate *string `json:"naming_template,omitempty"`
+
+	// NetworkInterfaces All of them ([]: none; the vNIC profiles of the launch template again)
+	NetworkInterfaces                *[]NetworkInterface     `json:"network_interfaces,omitempty"`
 	NewInstancesProtectedFromScaleIn *bool                   `json:"new_instances_protected_from_scale_in,omitempty"`
 	ScalingMode                      *GroupUpdateScalingMode `json:"scaling_mode,omitempty"`
 	SoftScaleDownEnabled             *bool                   `json:"soft_scale_down_enabled,omitempty"`
@@ -728,8 +699,11 @@ type GroupUpdateScalingMode string
 
 // Info defines model for Info.
 type Info struct {
-	AuthPlugin    string            `json:"auth_plugin"`
-	Controller    ControllerInfo    `json:"controller"`
+	AuthPlugin string         `json:"auth_plugin"`
+	Controller ControllerInfo `json:"controller"`
+
+	// EngineUser The engine user the service works as ([OVIRT] username); `ovirt-autoscaling-setup engine-user` makes one of its own
+	EngineUser    *string           `json:"engine_user"`
 	MetricsSource InfoMetricsSource `json:"metrics_source"`
 
 	// MinEvaluationPeriod Minutes a cpu / ram policy has to cover at least
@@ -791,6 +765,9 @@ type Instance struct {
 	// TerminationTime InService:TerminationNotice: when the termination starts
 	TerminationTime *time.Time `json:"termination_time"`
 	UpdatedAt       time.Time  `json:"updated_at"`
+
+	// VnicProfileIds NIC name -> the vNIC profile of the group it was launched with (null: the group named no NICs); a profile no longer current means a former network
+	VnicProfileIds *map[string]openapi_types.UUID `json:"vnic_profile_ids"`
 }
 
 // InstanceHealthStatus defines model for Instance.HealthStatus.
@@ -801,6 +778,12 @@ type InstanceLifecycleState string
 
 // InstanceTerminationRequested defines model for Instance.TerminationRequested.
 type InstanceTerminationRequested string
+
+// InstanceLifecycleActionHeartbeat defines model for InstanceLifecycleActionHeartbeat.
+type InstanceLifecycleActionHeartbeat struct {
+	// LifecycleHookName Needed when the instance waits for several hooks
+	LifecycleHookName *string `json:"lifecycle_hook_name"`
+}
 
 // InstanceLifecycleActionResult defines model for InstanceLifecycleActionResult.
 type InstanceLifecycleActionResult struct {
@@ -835,69 +818,6 @@ type InstanceMetadata struct {
 	Lifecycle MetadataLifecycle `json:"lifecycle"`
 	Spot      *MetadataSpot     `json:"spot"`
 	Tags      map[string]string `json:"tags"`
-}
-
-// KubernetesCluster defines model for KubernetesCluster.
-type KubernetesCluster struct {
-	// APIURL https://host[:port] of the Kubernetes API, no path
-	APIURL string `json:"api_url"`
-
-	// CaData base64 of the PEM CA certificates, as certificate-authority-data of a kubeconfig; null: the CA of the system
-	CaData    *string    `json:"ca_data"`
-	CheckedAt *time.Time `json:"checked_at"`
-
-	// ClusterUID UID of the namespace kube-system, remembered at the first connection
-	ClusterUID        *string            `json:"cluster_uid"`
-	CreatedAt         time.Time          `json:"created_at"`
-	Description       *string            `json:"description"`
-	ID                openapi_types.UUID `json:"id"`
-	KubernetesVersion *string            `json:"kubernetes_version"`
-	Name              string             `json:"name"`
-
-	// Revision Grows when api_url, ca_data or the token change
-	Revision     int                     `json:"revision"`
-	Status       KubernetesClusterStatus `json:"status"`
-	StatusReason *string                 `json:"status_reason"`
-
-	// TokenExpiresAt exp of the token (a JWT); null: no expiry or not a JWT
-	TokenExpiresAt *time.Time `json:"token_expires_at"`
-
-	// TokenSet A token is stored
-	TokenSet  bool      `json:"token_set"`
-	UpdatedAt time.Time `json:"updated_at"`
-
-	// UsedBy Groups of its nodes
-	UsedBy *[]string `json:"used_by,omitempty"`
-}
-
-// KubernetesClusterStatus defines model for KubernetesCluster.Status.
-type KubernetesClusterStatus string
-
-// KubernetesClusterCreate defines model for KubernetesClusterCreate.
-type KubernetesClusterCreate struct {
-	// APIURL https://host[:port] of the Kubernetes API, no path
-	APIURL string `json:"api_url"`
-
-	// CaData base64 of the PEM CA certificates, as certificate-authority-data of a kubeconfig; null: the CA of the system
-	CaData      *string `json:"ca_data"`
-	Description *string `json:"description"`
-	Name        string  `json:"name"`
-
-	// Token ServiceAccount token; stored encrypted, never read back
-	Token *string `json:"token"`
-}
-
-// KubernetesClusterUpdate The fields given change; token: a new one, ” removes it (Pending), missing keeps it
-type KubernetesClusterUpdate struct {
-	APIURL *string `json:"api_url,omitempty"`
-
-	// CaData base64 of the PEM CA certificates, as certificate-authority-data of a kubeconfig; null: the CA of the system
-	CaData      *string `json:"ca_data,omitempty"`
-	Description *string `json:"description,omitempty"`
-	Name        *string `json:"name,omitempty"`
-
-	// Token ServiceAccount token; stored encrypted, never read back
-	Token *string `json:"token,omitempty"`
 }
 
 // LaunchTemplate default_version is what groups with '$Default' launch, latest_version what '$Latest' ones do
@@ -1092,7 +1012,7 @@ type LifecycleHookTransition string
 
 // LifecycleHookCreate Like an AWS lifecycle hook. Instances wait in Pending:Wait (launching: after the VM got its
 // address, before it is in service) or Terminating:Wait (terminating: after the termination
-// notice, before a Kubernetes node is drained and the VM deleted) until the action is
+// notice and the load balancer drain, before the VM is deleted) until the action is
 // completed, or its heartbeat timeout runs out (then default_result applies). ABANDON of a
 // launching action deletes the VM; the group launches another one.
 type LifecycleHookCreate struct {
@@ -1216,6 +1136,18 @@ type MetadataRecommendations struct {
 type MetadataSpot struct {
 	InstanceAction  MetadataInstanceAction `json:"instance-action"`
 	TerminationTime string                 `json:"termination-time"`
+}
+
+// NetworkInterface A NIC of the VMs of a group on a network of the group, like the subnets and security groups in AWS
+type NetworkInterface struct {
+	// NetworkID An engine network of the cluster the VMs are launched in
+	NetworkID openapi_types.UUID `json:"network_id"`
+
+	// Nic NIC name of the template or launch template version, e.g. nic1
+	Nic string `json:"nic"`
+
+	// SecurityGroupIds Security groups of ovirt-provider-ovn for the ports of the NIC (an external network with port security); null: the default of the provider
+	SecurityGroupIds *[]openapi_types.UUID `json:"security_group_ids"`
 }
 
 // NicConfiguration Network of a guest NIC set by cloud-init / sysprep
@@ -1348,11 +1280,8 @@ type SetDesiredCapacityJSONRequestBody = DesiredCapacity
 // CompleteInstanceLifecycleActionJSONRequestBody defines body for CompleteInstanceLifecycleAction for application/json ContentType.
 type CompleteInstanceLifecycleActionJSONRequestBody = InstanceLifecycleActionResult
 
-// CreateKubernetesClusterJSONRequestBody defines body for CreateKubernetesCluster for application/json ContentType.
-type CreateKubernetesClusterJSONRequestBody = KubernetesClusterCreate
-
-// UpdateKubernetesClusterJSONRequestBody defines body for UpdateKubernetesCluster for application/json ContentType.
-type UpdateKubernetesClusterJSONRequestBody = KubernetesClusterUpdate
+// RecordInstanceLifecycleActionHeartbeatJSONRequestBody defines body for RecordInstanceLifecycleActionHeartbeat for application/json ContentType.
+type RecordInstanceLifecycleActionHeartbeatJSONRequestBody = InstanceLifecycleActionHeartbeat
 
 // CreateLaunchTemplateJSONRequestBody defines body for CreateLaunchTemplate for application/json ContentType.
 type CreateLaunchTemplateJSONRequestBody = LaunchTemplateCreate
@@ -1599,12 +1528,16 @@ type ClientInterface interface {
 
 	// CreateGroupWithBody Create Group
 	//
+	// The name is unique: a repeated request gets 409 instead of making a second group
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /v2/groups (the `CreateGroup` operationId).
 	CreateGroupWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateGroup Create Group
+	//
+	// The name is unique: a repeated request gets 409 instead of making a second group
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1733,8 +1666,9 @@ type ClientInterface interface {
 	// scaled down by exactly this VM.
 	//
 	// - gracefully (force=false): an instance in service gets the termination notice of its group,
-	//   then the terminating lifecycle hooks run, a Kubernetes node is drained and the VM deleted
-	// - force=true: the VM is deleted right away, without notice, hooks and drain
+	//   then its load balancer members drain, the terminating lifecycle hooks run and the VM is deleted
+	// - force=true: the VM is deleted right away, without notice, drain and hooks; like every
+	//   removal, it ends with autoscaling:EC2_INSTANCE_TERMINATE to the targets of the group
 	// - decrement_desired_capacity=true: desired_capacity is lowered by one (409 at min_size);
 	//   otherwise the group launches a replacement
 	//
@@ -1787,60 +1721,27 @@ type ClientInterface interface {
 	// Corresponds with GET /v2/instances/{vm_id}/metadata (the `GetInstanceMetadata` operationId).
 	GetInstanceMetadata(ctx context.Context, vmid openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ListKubernetesClusters List Kubernetes Clusters
+	// RecordInstanceLifecycleActionHeartbeatWithBody Record Instance Lifecycle Action Heartbeat
 	//
-	// Corresponds with GET /v2/kubernetes-clusters (the `ListKubernetesClusters` operationId).
-	ListKubernetesClusters(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateKubernetesClusterWithBody Create Kubernetes Cluster
-	//
-	// A connection to a Kubernetes API for groups of its nodes. The cluster does not have to be
-	// reachable; without a token the connection is Pending and no request goes to the cluster.
+	// Like AWS RecordLifecycleActionHeartbeat with the instance id instead of the token: the
+	// heartbeat timeout of the open action starts again (never past its global timeout). For a
+	// client that did not get the message of the hook, e.g. to extend a long drain
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with POST /v2/kubernetes-clusters (the `CreateKubernetesCluster` operationId).
-	CreateKubernetesClusterWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /v2/instances/{vm_id}/record-lifecycle-action-heartbeat (the `RecordInstanceLifecycleActionHeartbeat` operationId).
+	RecordInstanceLifecycleActionHeartbeatWithBody(ctx context.Context, vmid openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CreateKubernetesCluster Create Kubernetes Cluster
+	// RecordInstanceLifecycleActionHeartbeat Record Instance Lifecycle Action Heartbeat
 	//
-	// A connection to a Kubernetes API for groups of its nodes. The cluster does not have to be
-	// reachable; without a token the connection is Pending and no request goes to the cluster.
+	// Like AWS RecordLifecycleActionHeartbeat with the instance id instead of the token: the
+	// heartbeat timeout of the open action starts again (never past its global timeout). For a
+	// client that did not get the message of the hook, e.g. to extend a long drain
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with POST /v2/kubernetes-clusters (the `CreateKubernetesCluster` operationId).
-	CreateKubernetesCluster(ctx context.Context, body CreateKubernetesClusterJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteKubernetesCluster Delete Kubernetes Cluster
-	//
-	// Corresponds with DELETE /v2/kubernetes-clusters/{cluster_id} (the `DeleteKubernetesCluster` operationId).
-	DeleteKubernetesCluster(ctx context.Context, clusterID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetKubernetesCluster Get Kubernetes Cluster
-	//
-	// Corresponds with GET /v2/kubernetes-clusters/{cluster_id} (the `GetKubernetesCluster` operationId).
-	GetKubernetesCluster(ctx context.Context, clusterID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UpdateKubernetesClusterWithBody Update Kubernetes Cluster
-	//
-	// A new api_url, ca_data or token is used from the next request; requests under way end with
-	// the previous one. The UID of the cluster stays: another cluster needs a new connection.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /v2/kubernetes-clusters/{cluster_id} (the `UpdateKubernetesCluster` operationId).
-	UpdateKubernetesClusterWithBody(ctx context.Context, clusterID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UpdateKubernetesCluster Update Kubernetes Cluster
-	//
-	// A new api_url, ca_data or token is used from the next request; requests under way end with
-	// the previous one. The UID of the cluster stays: another cluster needs a new connection.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PATCH /v2/kubernetes-clusters/{cluster_id} (the `UpdateKubernetesCluster` operationId).
-	UpdateKubernetesCluster(ctx context.Context, clusterID openapi_types.UUID, body UpdateKubernetesClusterJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with POST /v2/instances/{vm_id}/record-lifecycle-action-heartbeat (the `RecordInstanceLifecycleActionHeartbeat` operationId).
+	RecordInstanceLifecycleActionHeartbeat(ctx context.Context, vmid openapi_types.UUID, body RecordInstanceLifecycleActionHeartbeatJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListLaunchTemplates List Launch Templates
 	//
@@ -1905,13 +1806,6 @@ type ClientInterface interface {
 	// Corresponds with POST /v2/launch-templates/{launch_template_id}/versions (the `CreateLaunchTemplateVersion` operationId).
 	CreateLaunchTemplateVersion(ctx context.Context, launchTemplateID openapi_types.UUID, body CreateLaunchTemplateVersionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RecordLifecycleActionHeartbeat Record Lifecycle Action Heartbeat
-	//
-	// Like AWS RecordLifecycleActionHeartbeat: the heartbeat timeout starts again
-	//
-	// Corresponds with POST /v2/lifecycle-actions/{token}/heartbeat (the `RecordLifecycleActionHeartbeat` operationId).
-	RecordLifecycleActionHeartbeat(ctx context.Context, token string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// ListNotificationTargets List Notification Targets
 	//
 	// Corresponds with GET /v2/notification-targets (the `ListNotificationTargets` operationId).
@@ -1963,6 +1857,8 @@ func (c *rawClient) ListGroups(ctx context.Context, reqEditors ...RequestEditorF
 
 // CreateGroupWithBody Create Group
 //
+// The name is unique: a repeated request gets 409 instead of making a second group
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /v2/groups (the `CreateGroup` operationId).
@@ -1979,6 +1875,8 @@ func (c *rawClient) CreateGroupWithBody(ctx context.Context, contentType string,
 }
 
 // CreateGroup Create Group
+//
+// The name is unique: a repeated request gets 409 instead of making a second group
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2257,8 +2155,9 @@ func (c *rawClient) GetInfo(ctx context.Context, reqEditors ...RequestEditorFn) 
 // scaled down by exactly this VM.
 //
 //   - gracefully (force=false): an instance in service gets the termination notice of its group,
-//     then the terminating lifecycle hooks run, a Kubernetes node is drained and the VM deleted
-//   - force=true: the VM is deleted right away, without notice, hooks and drain
+//     then its load balancer members drain, the terminating lifecycle hooks run and the VM is deleted
+//   - force=true: the VM is deleted right away, without notice, drain and hooks; like every
+//     removal, it ends with autoscaling:EC2_INSTANCE_TERMINATE to the targets of the group
 //   - decrement_desired_capacity=true: desired_capacity is lowered by one (409 at min_size);
 //     otherwise the group launches a replacement
 //
@@ -2371,31 +2270,17 @@ func (c *rawClient) GetInstanceMetadata(ctx context.Context, vmid openapi_types.
 	return c.Client.Do(req)
 }
 
-// ListKubernetesClusters List Kubernetes Clusters
+// RecordInstanceLifecycleActionHeartbeatWithBody Record Instance Lifecycle Action Heartbeat
 //
-// Corresponds with GET /v2/kubernetes-clusters (the `ListKubernetesClusters` operationId).
-func (c *rawClient) ListKubernetesClusters(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListKubernetesClustersRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateKubernetesClusterWithBody Create Kubernetes Cluster
-//
-// A connection to a Kubernetes API for groups of its nodes. The cluster does not have to be
-// reachable; without a token the connection is Pending and no request goes to the cluster.
+// Like AWS RecordLifecycleActionHeartbeat with the instance id instead of the token: the
+// heartbeat timeout of the open action starts again (never past its global timeout). For a
+// client that did not get the message of the hook, e.g. to extend a long drain
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with POST /v2/kubernetes-clusters (the `CreateKubernetesCluster` operationId).
-func (c *rawClient) CreateKubernetesClusterWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateKubernetesClusterRequestWithBody(c.Server, contentType, body)
+// Corresponds with POST /v2/instances/{vm_id}/record-lifecycle-action-heartbeat (the `RecordInstanceLifecycleActionHeartbeat` operationId).
+func (c *rawClient) RecordInstanceLifecycleActionHeartbeatWithBody(ctx context.Context, vmid openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRecordInstanceLifecycleActionHeartbeatRequestWithBody(c.Server, vmid, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2406,86 +2291,17 @@ func (c *rawClient) CreateKubernetesClusterWithBody(ctx context.Context, content
 	return c.Client.Do(req)
 }
 
-// CreateKubernetesCluster Create Kubernetes Cluster
+// RecordInstanceLifecycleActionHeartbeat Record Instance Lifecycle Action Heartbeat
 //
-// A connection to a Kubernetes API for groups of its nodes. The cluster does not have to be
-// reachable; without a token the connection is Pending and no request goes to the cluster.
+// Like AWS RecordLifecycleActionHeartbeat with the instance id instead of the token: the
+// heartbeat timeout of the open action starts again (never past its global timeout). For a
+// client that did not get the message of the hook, e.g. to extend a long drain
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with POST /v2/kubernetes-clusters (the `CreateKubernetesCluster` operationId).
-func (c *rawClient) CreateKubernetesCluster(ctx context.Context, body CreateKubernetesClusterJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateKubernetesClusterRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteKubernetesCluster Delete Kubernetes Cluster
-//
-// Corresponds with DELETE /v2/kubernetes-clusters/{cluster_id} (the `DeleteKubernetesCluster` operationId).
-func (c *rawClient) DeleteKubernetesCluster(ctx context.Context, clusterID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteKubernetesClusterRequest(c.Server, clusterID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetKubernetesCluster Get Kubernetes Cluster
-//
-// Corresponds with GET /v2/kubernetes-clusters/{cluster_id} (the `GetKubernetesCluster` operationId).
-func (c *rawClient) GetKubernetesCluster(ctx context.Context, clusterID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetKubernetesClusterRequest(c.Server, clusterID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// UpdateKubernetesClusterWithBody Update Kubernetes Cluster
-//
-// A new api_url, ca_data or token is used from the next request; requests under way end with
-// the previous one. The UID of the cluster stays: another cluster needs a new connection.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /v2/kubernetes-clusters/{cluster_id} (the `UpdateKubernetesCluster` operationId).
-func (c *rawClient) UpdateKubernetesClusterWithBody(ctx context.Context, clusterID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUpdateKubernetesClusterRequestWithBody(c.Server, clusterID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// UpdateKubernetesCluster Update Kubernetes Cluster
-//
-// A new api_url, ca_data or token is used from the next request; requests under way end with
-// the previous one. The UID of the cluster stays: another cluster needs a new connection.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PATCH /v2/kubernetes-clusters/{cluster_id} (the `UpdateKubernetesCluster` operationId).
-func (c *rawClient) UpdateKubernetesCluster(ctx context.Context, clusterID openapi_types.UUID, body UpdateKubernetesClusterJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUpdateKubernetesClusterRequest(c.Server, clusterID, body)
+// Corresponds with POST /v2/instances/{vm_id}/record-lifecycle-action-heartbeat (the `RecordInstanceLifecycleActionHeartbeat` operationId).
+func (c *rawClient) RecordInstanceLifecycleActionHeartbeat(ctx context.Context, vmid openapi_types.UUID, body RecordInstanceLifecycleActionHeartbeatJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRecordInstanceLifecycleActionHeartbeatRequest(c.Server, vmid, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2619,23 +2435,6 @@ func (c *rawClient) CreateLaunchTemplateVersionWithBody(ctx context.Context, lau
 // Corresponds with POST /v2/launch-templates/{launch_template_id}/versions (the `CreateLaunchTemplateVersion` operationId).
 func (c *rawClient) CreateLaunchTemplateVersion(ctx context.Context, launchTemplateID openapi_types.UUID, body CreateLaunchTemplateVersionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateLaunchTemplateVersionRequest(c.Server, launchTemplateID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RecordLifecycleActionHeartbeat Record Lifecycle Action Heartbeat
-//
-// Like AWS RecordLifecycleActionHeartbeat: the heartbeat timeout starts again
-//
-// Corresponds with POST /v2/lifecycle-actions/{token}/heartbeat (the `RecordLifecycleActionHeartbeat` operationId).
-func (c *rawClient) RecordLifecycleActionHeartbeat(ctx context.Context, token string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRecordLifecycleActionHeartbeatRequest(c.Server, token)
 	if err != nil {
 		return nil, err
 	}
@@ -3403,54 +3202,34 @@ func NewGetInstanceMetadataRequest(server string, vmid openapi_types.UUID) (*htt
 	return req, nil
 }
 
-// NewListKubernetesClustersRequest constructs an http.Request for the ListKubernetesClusters method
-func NewListKubernetesClustersRequest(server string) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/v2/kubernetes-clusters"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewCreateKubernetesClusterRequest calls the generic CreateKubernetesCluster builder with application/json body
-func NewCreateKubernetesClusterRequest(server string, body CreateKubernetesClusterJSONRequestBody) (*http.Request, error) {
+// NewRecordInstanceLifecycleActionHeartbeatRequest calls the generic RecordInstanceLifecycleActionHeartbeat builder with application/json body
+func NewRecordInstanceLifecycleActionHeartbeatRequest(server string, vmid openapi_types.UUID, body RecordInstanceLifecycleActionHeartbeatJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewCreateKubernetesClusterRequestWithBody(server, "application/json", bodyReader)
+	return NewRecordInstanceLifecycleActionHeartbeatRequestWithBody(server, vmid, "application/json", bodyReader)
 }
 
-// NewCreateKubernetesClusterRequestWithBody constructs an http.Request for the CreateKubernetesCluster method, with any body, and a specified content type
-func NewCreateKubernetesClusterRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+// NewRecordInstanceLifecycleActionHeartbeatRequestWithBody constructs an http.Request for the RecordInstanceLifecycleActionHeartbeat method, with any body, and a specified content type
+func NewRecordInstanceLifecycleActionHeartbeatRequestWithBody(server string, vmid openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "vm_id", vmid, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
 
 	serverURL, err := url.Parse(server)
 	if err != nil {
 		return nil, err
 	}
 
-	operationPath := "/v2/kubernetes-clusters"
+	operationPath := "/v2/instances/" + pathParam0 + "/record-lifecycle-action-heartbeat"
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -3461,121 +3240,6 @@ func NewCreateKubernetesClusterRequestWithBody(server string, contentType string
 	}
 
 	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
-// NewDeleteKubernetesClusterRequest constructs an http.Request for the DeleteKubernetesCluster method
-func NewDeleteKubernetesClusterRequest(server string, clusterID openapi_types.UUID) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cluster_id", clusterID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/v2/kubernetes-clusters/" + pathParam0
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewGetKubernetesClusterRequest constructs an http.Request for the GetKubernetesCluster method
-func NewGetKubernetesClusterRequest(server string, clusterID openapi_types.UUID) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cluster_id", clusterID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/v2/kubernetes-clusters/" + pathParam0
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewUpdateKubernetesClusterRequest calls the generic UpdateKubernetesCluster builder with application/json body
-func NewUpdateKubernetesClusterRequest(server string, clusterID openapi_types.UUID, body UpdateKubernetesClusterJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUpdateKubernetesClusterRequestWithBody(server, clusterID, "application/json", bodyReader)
-}
-
-// NewUpdateKubernetesClusterRequestWithBody constructs an http.Request for the UpdateKubernetesCluster method, with any body, and a specified content type
-func NewUpdateKubernetesClusterRequestWithBody(server string, clusterID openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cluster_id", clusterID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/v2/kubernetes-clusters/" + pathParam0
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -3767,40 +3431,6 @@ func NewCreateLaunchTemplateVersionRequestWithBody(server string, launchTemplate
 	return req, nil
 }
 
-// NewRecordLifecycleActionHeartbeatRequest constructs an http.Request for the RecordLifecycleActionHeartbeat method
-func NewRecordLifecycleActionHeartbeatRequest(server string, token string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "token", token, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/v2/lifecycle-actions/" + pathParam0 + "/heartbeat"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
 // NewListNotificationTargetsRequest constructs an http.Request for the ListNotificationTargets method
 func NewListNotificationTargetsRequest(server string) (*http.Request, error) {
 	var err error
@@ -3968,12 +3598,16 @@ type ClientWithResponsesInterface interface {
 
 	// CreateGroupWithBodyWithResponse Create Group
 	//
+	// The name is unique: a repeated request gets 409 instead of making a second group
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /v2/groups (the `CreateGroup` operationId).
 	CreateGroupWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateGroupResponse, error)
 
 	// CreateGroupWithResponse Create Group
+	//
+	// The name is unique: a repeated request gets 409 instead of making a second group
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4114,8 +3748,9 @@ type ClientWithResponsesInterface interface {
 	// scaled down by exactly this VM.
 	//
 	// - gracefully (force=false): an instance in service gets the termination notice of its group,
-	//   then the terminating lifecycle hooks run, a Kubernetes node is drained and the VM deleted
-	// - force=true: the VM is deleted right away, without notice, hooks and drain
+	//   then its load balancer members drain, the terminating lifecycle hooks run and the VM is deleted
+	// - force=true: the VM is deleted right away, without notice, drain and hooks; like every
+	//   removal, it ends with autoscaling:EC2_INSTANCE_TERMINATE to the targets of the group
 	// - decrement_desired_capacity=true: desired_capacity is lowered by one (409 at min_size);
 	//   otherwise the group launches a replacement
 	//
@@ -4176,66 +3811,27 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /v2/instances/{vm_id}/metadata (the `GetInstanceMetadata` operationId).
 	GetInstanceMetadataWithResponse(ctx context.Context, vmid openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetInstanceMetadataResponse, error)
 
-	// ListKubernetesClustersWithResponse List Kubernetes Clusters
+	// RecordInstanceLifecycleActionHeartbeatWithBodyWithResponse Record Instance Lifecycle Action Heartbeat
 	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with GET /v2/kubernetes-clusters (the `ListKubernetesClusters` operationId).
-	ListKubernetesClustersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListKubernetesClustersResponse, error)
-
-	// CreateKubernetesClusterWithBodyWithResponse Create Kubernetes Cluster
-	//
-	// A connection to a Kubernetes API for groups of its nodes. The cluster does not have to be
-	// reachable; without a token the connection is Pending and no request goes to the cluster.
+	// Like AWS RecordLifecycleActionHeartbeat with the instance id instead of the token: the
+	// heartbeat timeout of the open action starts again (never past its global timeout). For a
+	// client that did not get the message of the hook, e.g. to extend a long drain
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /v2/kubernetes-clusters (the `CreateKubernetesCluster` operationId).
-	CreateKubernetesClusterWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateKubernetesClusterResponse, error)
+	// Corresponds with POST /v2/instances/{vm_id}/record-lifecycle-action-heartbeat (the `RecordInstanceLifecycleActionHeartbeat` operationId).
+	RecordInstanceLifecycleActionHeartbeatWithBodyWithResponse(ctx context.Context, vmid openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RecordInstanceLifecycleActionHeartbeatResponse, error)
 
-	// CreateKubernetesClusterWithResponse Create Kubernetes Cluster
+	// RecordInstanceLifecycleActionHeartbeatWithResponse Record Instance Lifecycle Action Heartbeat
 	//
-	// A connection to a Kubernetes API for groups of its nodes. The cluster does not have to be
-	// reachable; without a token the connection is Pending and no request goes to the cluster.
+	// Like AWS RecordLifecycleActionHeartbeat with the instance id instead of the token: the
+	// heartbeat timeout of the open action starts again (never past its global timeout). For a
+	// client that did not get the message of the hook, e.g. to extend a long drain
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with POST /v2/kubernetes-clusters (the `CreateKubernetesCluster` operationId).
-	CreateKubernetesClusterWithResponse(ctx context.Context, body CreateKubernetesClusterJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateKubernetesClusterResponse, error)
-
-	// DeleteKubernetesClusterWithResponse Delete Kubernetes Cluster
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with DELETE /v2/kubernetes-clusters/{cluster_id} (the `DeleteKubernetesCluster` operationId).
-	DeleteKubernetesClusterWithResponse(ctx context.Context, clusterID openapi_types.UUID, reqEditors ...RequestEditorFn) (*DeleteKubernetesClusterResponse, error)
-
-	// GetKubernetesClusterWithResponse Get Kubernetes Cluster
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with GET /v2/kubernetes-clusters/{cluster_id} (the `GetKubernetesCluster` operationId).
-	GetKubernetesClusterWithResponse(ctx context.Context, clusterID openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetKubernetesClusterResponse, error)
-
-	// UpdateKubernetesClusterWithBodyWithResponse Update Kubernetes Cluster
-	//
-	// A new api_url, ca_data or token is used from the next request; requests under way end with
-	// the previous one. The UID of the cluster stays: another cluster needs a new connection.
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PATCH /v2/kubernetes-clusters/{cluster_id} (the `UpdateKubernetesCluster` operationId).
-	UpdateKubernetesClusterWithBodyWithResponse(ctx context.Context, clusterID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateKubernetesClusterResponse, error)
-
-	// UpdateKubernetesClusterWithResponse Update Kubernetes Cluster
-	//
-	// A new api_url, ca_data or token is used from the next request; requests under way end with
-	// the previous one. The UID of the cluster stays: another cluster needs a new connection.
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PATCH /v2/kubernetes-clusters/{cluster_id} (the `UpdateKubernetesCluster` operationId).
-	UpdateKubernetesClusterWithResponse(ctx context.Context, clusterID openapi_types.UUID, body UpdateKubernetesClusterJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateKubernetesClusterResponse, error)
+	// Corresponds with POST /v2/instances/{vm_id}/record-lifecycle-action-heartbeat (the `RecordInstanceLifecycleActionHeartbeat` operationId).
+	RecordInstanceLifecycleActionHeartbeatWithResponse(ctx context.Context, vmid openapi_types.UUID, body RecordInstanceLifecycleActionHeartbeatJSONRequestBody, reqEditors ...RequestEditorFn) (*RecordInstanceLifecycleActionHeartbeatResponse, error)
 
 	// ListLaunchTemplatesWithResponse List Launch Templates
 	//
@@ -4305,15 +3901,6 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /v2/launch-templates/{launch_template_id}/versions (the `CreateLaunchTemplateVersion` operationId).
 	CreateLaunchTemplateVersionWithResponse(ctx context.Context, launchTemplateID openapi_types.UUID, body CreateLaunchTemplateVersionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateLaunchTemplateVersionResponse, error)
-
-	// RecordLifecycleActionHeartbeatWithResponse Record Lifecycle Action Heartbeat
-	//
-	// Like AWS RecordLifecycleActionHeartbeat: the heartbeat timeout starts again
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with POST /v2/lifecycle-actions/{token}/heartbeat (the `RecordLifecycleActionHeartbeat` operationId).
-	RecordLifecycleActionHeartbeatWithResponse(ctx context.Context, token string, reqEditors ...RequestEditorFn) (*RecordLifecycleActionHeartbeatResponse, error)
 
 	// ListNotificationTargetsWithResponse List Notification Targets
 	//
@@ -4436,6 +4023,8 @@ type CreateGroupResponse struct {
 	JSON401 *Error
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
 	// JSON422 the response for an HTTP 422 `application/json` response
 	JSON422 *Error
 	// JSON502 the response for an HTTP 502 `application/json` response
@@ -4457,6 +4046,11 @@ func (r CreateGroupResponse) GetJSON401() *Error {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r CreateGroupResponse) GetJSON403() *Error {
 	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r CreateGroupResponse) GetJSON409() *Error {
+	return r.JSON409
 }
 
 // GetJSON422 returns the response for an HTTP 422 `application/json` response
@@ -5783,175 +5377,11 @@ func (r GetInstanceMetadataResponse) ContentType() string {
 	return ""
 }
 
-type ListKubernetesClustersResponse struct {
+type RecordInstanceLifecycleActionHeartbeatResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *[]KubernetesCluster
-	// JSON401 the response for an HTTP 401 `application/json` response
-	JSON401 *Error
-	// JSON403 the response for an HTTP 403 `application/json` response
-	JSON403 *Error
-	// JSON422 the response for an HTTP 422 `application/json` response
-	JSON422 *Error
-	// JSON502 the response for an HTTP 502 `application/json` response
-	JSON502 *Error
-	// JSON504 the response for an HTTP 504 `application/json` response
-	JSON504 *Error
-}
-
-// GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ListKubernetesClustersResponse) GetJSON200() *[]KubernetesCluster {
-	return r.JSON200
-}
-
-// GetJSON401 returns the response for an HTTP 401 `application/json` response
-func (r ListKubernetesClustersResponse) GetJSON401() *Error {
-	return r.JSON401
-}
-
-// GetJSON403 returns the response for an HTTP 403 `application/json` response
-func (r ListKubernetesClustersResponse) GetJSON403() *Error {
-	return r.JSON403
-}
-
-// GetJSON422 returns the response for an HTTP 422 `application/json` response
-func (r ListKubernetesClustersResponse) GetJSON422() *Error {
-	return r.JSON422
-}
-
-// GetJSON502 returns the response for an HTTP 502 `application/json` response
-func (r ListKubernetesClustersResponse) GetJSON502() *Error {
-	return r.JSON502
-}
-
-// GetJSON504 returns the response for an HTTP 504 `application/json` response
-func (r ListKubernetesClustersResponse) GetJSON504() *Error {
-	return r.JSON504
-}
-
-// GetBody returns the raw response body bytes
-func (r ListKubernetesClustersResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r ListKubernetesClustersResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r ListKubernetesClustersResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ListKubernetesClustersResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type CreateKubernetesClusterResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON201 the response for an HTTP 201 `application/json` response
-	JSON201 *KubernetesCluster
-	// JSON401 the response for an HTTP 401 `application/json` response
-	JSON401 *Error
-	// JSON403 the response for an HTTP 403 `application/json` response
-	JSON403 *Error
-	// JSON409 the response for an HTTP 409 `application/json` response
-	JSON409 *Error
-	// JSON422 the response for an HTTP 422 `application/json` response
-	JSON422 *Error
-	// JSON502 the response for an HTTP 502 `application/json` response
-	JSON502 *Error
-	// JSON503 the response for an HTTP 503 `application/json` response
-	JSON503 *Error
-	// JSON504 the response for an HTTP 504 `application/json` response
-	JSON504 *Error
-}
-
-// GetJSON201 returns the response for an HTTP 201 `application/json` response
-func (r CreateKubernetesClusterResponse) GetJSON201() *KubernetesCluster {
-	return r.JSON201
-}
-
-// GetJSON401 returns the response for an HTTP 401 `application/json` response
-func (r CreateKubernetesClusterResponse) GetJSON401() *Error {
-	return r.JSON401
-}
-
-// GetJSON403 returns the response for an HTTP 403 `application/json` response
-func (r CreateKubernetesClusterResponse) GetJSON403() *Error {
-	return r.JSON403
-}
-
-// GetJSON409 returns the response for an HTTP 409 `application/json` response
-func (r CreateKubernetesClusterResponse) GetJSON409() *Error {
-	return r.JSON409
-}
-
-// GetJSON422 returns the response for an HTTP 422 `application/json` response
-func (r CreateKubernetesClusterResponse) GetJSON422() *Error {
-	return r.JSON422
-}
-
-// GetJSON502 returns the response for an HTTP 502 `application/json` response
-func (r CreateKubernetesClusterResponse) GetJSON502() *Error {
-	return r.JSON502
-}
-
-// GetJSON503 returns the response for an HTTP 503 `application/json` response
-func (r CreateKubernetesClusterResponse) GetJSON503() *Error {
-	return r.JSON503
-}
-
-// GetJSON504 returns the response for an HTTP 504 `application/json` response
-func (r CreateKubernetesClusterResponse) GetJSON504() *Error {
-	return r.JSON504
-}
-
-// GetBody returns the raw response body bytes
-func (r CreateKubernetesClusterResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r CreateKubernetesClusterResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r CreateKubernetesClusterResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r CreateKubernetesClusterResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type DeleteKubernetesClusterResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
+	JSON200 *LifecycleAction
 	// JSON401 the response for an HTTP 401 `application/json` response
 	JSON401 *Error
 	// JSON403 the response for an HTTP 403 `application/json` response
@@ -5968,228 +5398,53 @@ type DeleteKubernetesClusterResponse struct {
 	JSON504 *Error
 }
 
-// GetJSON401 returns the response for an HTTP 401 `application/json` response
-func (r DeleteKubernetesClusterResponse) GetJSON401() *Error {
-	return r.JSON401
-}
-
-// GetJSON403 returns the response for an HTTP 403 `application/json` response
-func (r DeleteKubernetesClusterResponse) GetJSON403() *Error {
-	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r DeleteKubernetesClusterResponse) GetJSON404() *Error {
-	return r.JSON404
-}
-
-// GetJSON409 returns the response for an HTTP 409 `application/json` response
-func (r DeleteKubernetesClusterResponse) GetJSON409() *Error {
-	return r.JSON409
-}
-
-// GetJSON422 returns the response for an HTTP 422 `application/json` response
-func (r DeleteKubernetesClusterResponse) GetJSON422() *Error {
-	return r.JSON422
-}
-
-// GetJSON502 returns the response for an HTTP 502 `application/json` response
-func (r DeleteKubernetesClusterResponse) GetJSON502() *Error {
-	return r.JSON502
-}
-
-// GetJSON504 returns the response for an HTTP 504 `application/json` response
-func (r DeleteKubernetesClusterResponse) GetJSON504() *Error {
-	return r.JSON504
-}
-
-// GetBody returns the raw response body bytes
-func (r DeleteKubernetesClusterResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r DeleteKubernetesClusterResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r DeleteKubernetesClusterResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r DeleteKubernetesClusterResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type GetKubernetesClusterResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *KubernetesCluster
-	// JSON401 the response for an HTTP 401 `application/json` response
-	JSON401 *Error
-	// JSON403 the response for an HTTP 403 `application/json` response
-	JSON403 *Error
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *Error
-	// JSON422 the response for an HTTP 422 `application/json` response
-	JSON422 *Error
-	// JSON502 the response for an HTTP 502 `application/json` response
-	JSON502 *Error
-	// JSON504 the response for an HTTP 504 `application/json` response
-	JSON504 *Error
-}
-
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GetKubernetesClusterResponse) GetJSON200() *KubernetesCluster {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) GetJSON200() *LifecycleAction {
 	return r.JSON200
 }
 
 // GetJSON401 returns the response for an HTTP 401 `application/json` response
-func (r GetKubernetesClusterResponse) GetJSON401() *Error {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) GetJSON401() *Error {
 	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
-func (r GetKubernetesClusterResponse) GetJSON403() *Error {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) GetJSON403() *Error {
 	return r.JSON403
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r GetKubernetesClusterResponse) GetJSON404() *Error {
-	return r.JSON404
-}
-
-// GetJSON422 returns the response for an HTTP 422 `application/json` response
-func (r GetKubernetesClusterResponse) GetJSON422() *Error {
-	return r.JSON422
-}
-
-// GetJSON502 returns the response for an HTTP 502 `application/json` response
-func (r GetKubernetesClusterResponse) GetJSON502() *Error {
-	return r.JSON502
-}
-
-// GetJSON504 returns the response for an HTTP 504 `application/json` response
-func (r GetKubernetesClusterResponse) GetJSON504() *Error {
-	return r.JSON504
-}
-
-// GetBody returns the raw response body bytes
-func (r GetKubernetesClusterResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r GetKubernetesClusterResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r GetKubernetesClusterResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r GetKubernetesClusterResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type UpdateKubernetesClusterResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *KubernetesCluster
-	// JSON401 the response for an HTTP 401 `application/json` response
-	JSON401 *Error
-	// JSON403 the response for an HTTP 403 `application/json` response
-	JSON403 *Error
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *Error
-	// JSON409 the response for an HTTP 409 `application/json` response
-	JSON409 *Error
-	// JSON422 the response for an HTTP 422 `application/json` response
-	JSON422 *Error
-	// JSON502 the response for an HTTP 502 `application/json` response
-	JSON502 *Error
-	// JSON503 the response for an HTTP 503 `application/json` response
-	JSON503 *Error
-	// JSON504 the response for an HTTP 504 `application/json` response
-	JSON504 *Error
-}
-
-// GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r UpdateKubernetesClusterResponse) GetJSON200() *KubernetesCluster {
-	return r.JSON200
-}
-
-// GetJSON401 returns the response for an HTTP 401 `application/json` response
-func (r UpdateKubernetesClusterResponse) GetJSON401() *Error {
-	return r.JSON401
-}
-
-// GetJSON403 returns the response for an HTTP 403 `application/json` response
-func (r UpdateKubernetesClusterResponse) GetJSON403() *Error {
-	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r UpdateKubernetesClusterResponse) GetJSON404() *Error {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) GetJSON404() *Error {
 	return r.JSON404
 }
 
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
-func (r UpdateKubernetesClusterResponse) GetJSON409() *Error {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) GetJSON409() *Error {
 	return r.JSON409
 }
 
 // GetJSON422 returns the response for an HTTP 422 `application/json` response
-func (r UpdateKubernetesClusterResponse) GetJSON422() *Error {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) GetJSON422() *Error {
 	return r.JSON422
 }
 
 // GetJSON502 returns the response for an HTTP 502 `application/json` response
-func (r UpdateKubernetesClusterResponse) GetJSON502() *Error {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) GetJSON502() *Error {
 	return r.JSON502
 }
 
-// GetJSON503 returns the response for an HTTP 503 `application/json` response
-func (r UpdateKubernetesClusterResponse) GetJSON503() *Error {
-	return r.JSON503
-}
-
 // GetJSON504 returns the response for an HTTP 504 `application/json` response
-func (r UpdateKubernetesClusterResponse) GetJSON504() *Error {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) GetJSON504() *Error {
 	return r.JSON504
 }
 
 // GetBody returns the raw response body bytes
-func (r UpdateKubernetesClusterResponse) GetBody() []byte {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r UpdateKubernetesClusterResponse) Status() string {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -6197,7 +5452,7 @@ func (r UpdateKubernetesClusterResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UpdateKubernetesClusterResponse) StatusCode() int {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -6205,7 +5460,7 @@ func (r UpdateKubernetesClusterResponse) StatusCode() int {
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r UpdateKubernetesClusterResponse) ContentType() string {
+func (r RecordInstanceLifecycleActionHeartbeatResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -6620,68 +5875,6 @@ func (r CreateLaunchTemplateVersionResponse) ContentType() string {
 	return ""
 }
 
-type RecordLifecycleActionHeartbeatResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *LifecycleAction
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *Error
-	// JSON409 the response for an HTTP 409 `application/json` response
-	JSON409 *Error
-	// JSON422 the response for an HTTP 422 `application/json` response
-	JSON422 *Error
-}
-
-// GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r RecordLifecycleActionHeartbeatResponse) GetJSON200() *LifecycleAction {
-	return r.JSON200
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r RecordLifecycleActionHeartbeatResponse) GetJSON404() *Error {
-	return r.JSON404
-}
-
-// GetJSON409 returns the response for an HTTP 409 `application/json` response
-func (r RecordLifecycleActionHeartbeatResponse) GetJSON409() *Error {
-	return r.JSON409
-}
-
-// GetJSON422 returns the response for an HTTP 422 `application/json` response
-func (r RecordLifecycleActionHeartbeatResponse) GetJSON422() *Error {
-	return r.JSON422
-}
-
-// GetBody returns the raw response body bytes
-func (r RecordLifecycleActionHeartbeatResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r RecordLifecycleActionHeartbeatResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r RecordLifecycleActionHeartbeatResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r RecordLifecycleActionHeartbeatResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
 type ListNotificationTargetsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -6960,6 +6153,8 @@ func (c *ClientWithResponses) ListGroupsWithResponse(ctx context.Context, reqEdi
 
 // CreateGroupWithBodyWithResponse Create Group
 //
+// The name is unique: a repeated request gets 409 instead of making a second group
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /v2/groups (the `CreateGroup` operationId).
@@ -6972,6 +6167,8 @@ func (c *ClientWithResponses) CreateGroupWithBodyWithResponse(ctx context.Contex
 }
 
 // CreateGroupWithResponse Create Group
+//
+// The name is unique: a repeated request gets 409 instead of making a second group
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7202,8 +6399,9 @@ func (c *ClientWithResponses) GetInfoWithResponse(ctx context.Context, reqEditor
 // scaled down by exactly this VM.
 //
 //   - gracefully (force=false): an instance in service gets the termination notice of its group,
-//     then the terminating lifecycle hooks run, a Kubernetes node is drained and the VM deleted
-//   - force=true: the VM is deleted right away, without notice, hooks and drain
+//     then its load balancer members drain, the terminating lifecycle hooks run and the VM is deleted
+//   - force=true: the VM is deleted right away, without notice, drain and hooks; like every
+//     removal, it ends with autoscaling:EC2_INSTANCE_TERMINATE to the targets of the group
 //   - decrement_desired_capacity=true: desired_capacity is lowered by one (409 at min_size);
 //     otherwise the group launches a replacement
 //
@@ -7300,107 +6498,38 @@ func (c *ClientWithResponses) GetInstanceMetadataWithResponse(ctx context.Contex
 	return ParseGetInstanceMetadataResponse(rsp)
 }
 
-// ListKubernetesClustersWithResponse List Kubernetes Clusters
+// RecordInstanceLifecycleActionHeartbeatWithBodyWithResponse Record Instance Lifecycle Action Heartbeat
 //
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with GET /v2/kubernetes-clusters (the `ListKubernetesClusters` operationId).
-func (c *ClientWithResponses) ListKubernetesClustersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListKubernetesClustersResponse, error) {
-	rsp, err := c.ListKubernetesClusters(ctx, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseListKubernetesClustersResponse(rsp)
-}
-
-// CreateKubernetesClusterWithBodyWithResponse Create Kubernetes Cluster
-//
-// A connection to a Kubernetes API for groups of its nodes. The cluster does not have to be
-// reachable; without a token the connection is Pending and no request goes to the cluster.
+// Like AWS RecordLifecycleActionHeartbeat with the instance id instead of the token: the
+// heartbeat timeout of the open action starts again (never past its global timeout). For a
+// client that did not get the message of the hook, e.g. to extend a long drain
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /v2/kubernetes-clusters (the `CreateKubernetesCluster` operationId).
-func (c *ClientWithResponses) CreateKubernetesClusterWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateKubernetesClusterResponse, error) {
-	rsp, err := c.CreateKubernetesClusterWithBody(ctx, contentType, body, reqEditors...)
+// Corresponds with POST /v2/instances/{vm_id}/record-lifecycle-action-heartbeat (the `RecordInstanceLifecycleActionHeartbeat` operationId).
+func (c *ClientWithResponses) RecordInstanceLifecycleActionHeartbeatWithBodyWithResponse(ctx context.Context, vmid openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RecordInstanceLifecycleActionHeartbeatResponse, error) {
+	rsp, err := c.RecordInstanceLifecycleActionHeartbeatWithBody(ctx, vmid, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseCreateKubernetesClusterResponse(rsp)
+	return ParseRecordInstanceLifecycleActionHeartbeatResponse(rsp)
 }
 
-// CreateKubernetesClusterWithResponse Create Kubernetes Cluster
+// RecordInstanceLifecycleActionHeartbeatWithResponse Record Instance Lifecycle Action Heartbeat
 //
-// A connection to a Kubernetes API for groups of its nodes. The cluster does not have to be
-// reachable; without a token the connection is Pending and no request goes to the cluster.
+// Like AWS RecordLifecycleActionHeartbeat with the instance id instead of the token: the
+// heartbeat timeout of the open action starts again (never past its global timeout). For a
+// client that did not get the message of the hook, e.g. to extend a long drain
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with POST /v2/kubernetes-clusters (the `CreateKubernetesCluster` operationId).
-func (c *ClientWithResponses) CreateKubernetesClusterWithResponse(ctx context.Context, body CreateKubernetesClusterJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateKubernetesClusterResponse, error) {
-	rsp, err := c.CreateKubernetesCluster(ctx, body, reqEditors...)
+// Corresponds with POST /v2/instances/{vm_id}/record-lifecycle-action-heartbeat (the `RecordInstanceLifecycleActionHeartbeat` operationId).
+func (c *ClientWithResponses) RecordInstanceLifecycleActionHeartbeatWithResponse(ctx context.Context, vmid openapi_types.UUID, body RecordInstanceLifecycleActionHeartbeatJSONRequestBody, reqEditors ...RequestEditorFn) (*RecordInstanceLifecycleActionHeartbeatResponse, error) {
+	rsp, err := c.RecordInstanceLifecycleActionHeartbeat(ctx, vmid, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseCreateKubernetesClusterResponse(rsp)
-}
-
-// DeleteKubernetesClusterWithResponse Delete Kubernetes Cluster
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with DELETE /v2/kubernetes-clusters/{cluster_id} (the `DeleteKubernetesCluster` operationId).
-func (c *ClientWithResponses) DeleteKubernetesClusterWithResponse(ctx context.Context, clusterID openapi_types.UUID, reqEditors ...RequestEditorFn) (*DeleteKubernetesClusterResponse, error) {
-	rsp, err := c.DeleteKubernetesCluster(ctx, clusterID, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseDeleteKubernetesClusterResponse(rsp)
-}
-
-// GetKubernetesClusterWithResponse Get Kubernetes Cluster
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with GET /v2/kubernetes-clusters/{cluster_id} (the `GetKubernetesCluster` operationId).
-func (c *ClientWithResponses) GetKubernetesClusterWithResponse(ctx context.Context, clusterID openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetKubernetesClusterResponse, error) {
-	rsp, err := c.GetKubernetesCluster(ctx, clusterID, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseGetKubernetesClusterResponse(rsp)
-}
-
-// UpdateKubernetesClusterWithBodyWithResponse Update Kubernetes Cluster
-//
-// A new api_url, ca_data or token is used from the next request; requests under way end with
-// the previous one. The UID of the cluster stays: another cluster needs a new connection.
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PATCH /v2/kubernetes-clusters/{cluster_id} (the `UpdateKubernetesCluster` operationId).
-func (c *ClientWithResponses) UpdateKubernetesClusterWithBodyWithResponse(ctx context.Context, clusterID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateKubernetesClusterResponse, error) {
-	rsp, err := c.UpdateKubernetesClusterWithBody(ctx, clusterID, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUpdateKubernetesClusterResponse(rsp)
-}
-
-// UpdateKubernetesClusterWithResponse Update Kubernetes Cluster
-//
-// A new api_url, ca_data or token is used from the next request; requests under way end with
-// the previous one. The UID of the cluster stays: another cluster needs a new connection.
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PATCH /v2/kubernetes-clusters/{cluster_id} (the `UpdateKubernetesCluster` operationId).
-func (c *ClientWithResponses) UpdateKubernetesClusterWithResponse(ctx context.Context, clusterID openapi_types.UUID, body UpdateKubernetesClusterJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateKubernetesClusterResponse, error) {
-	rsp, err := c.UpdateKubernetesCluster(ctx, clusterID, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUpdateKubernetesClusterResponse(rsp)
+	return ParseRecordInstanceLifecycleActionHeartbeatResponse(rsp)
 }
 
 // ListLaunchTemplatesWithResponse List Launch Templates
@@ -7512,21 +6641,6 @@ func (c *ClientWithResponses) CreateLaunchTemplateVersionWithResponse(ctx contex
 		return nil, err
 	}
 	return ParseCreateLaunchTemplateVersionResponse(rsp)
-}
-
-// RecordLifecycleActionHeartbeatWithResponse Record Lifecycle Action Heartbeat
-//
-// Like AWS RecordLifecycleActionHeartbeat: the heartbeat timeout starts again
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with POST /v2/lifecycle-actions/{token}/heartbeat (the `RecordLifecycleActionHeartbeat` operationId).
-func (c *ClientWithResponses) RecordLifecycleActionHeartbeatWithResponse(ctx context.Context, token string, reqEditors ...RequestEditorFn) (*RecordLifecycleActionHeartbeatResponse, error) {
-	rsp, err := c.RecordLifecycleActionHeartbeat(ctx, token, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseRecordLifecycleActionHeartbeatResponse(rsp)
 }
 
 // ListNotificationTargetsWithResponse List Notification Targets
@@ -7689,6 +6803,13 @@ func ParseCreateGroupResponse(rsp *http.Response) (*CreateGroupResponse, error) 
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest Error
@@ -8771,297 +7892,22 @@ func ParseGetInstanceMetadataResponse(rsp *http.Response) (*GetInstanceMetadataR
 	return response, nil
 }
 
-// ParseListKubernetesClustersResponse parses an HTTP response from a ListKubernetesClustersWithResponse call
-func ParseListKubernetesClustersResponse(rsp *http.Response) (*ListKubernetesClustersResponse, error) {
+// ParseRecordInstanceLifecycleActionHeartbeatResponse parses an HTTP response from a RecordInstanceLifecycleActionHeartbeatWithResponse call
+func ParseRecordInstanceLifecycleActionHeartbeatResponse(rsp *http.Response) (*RecordInstanceLifecycleActionHeartbeatResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &ListKubernetesClustersResponse{
+	response := &RecordInstanceLifecycleActionHeartbeatResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest []KubernetesCluster
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON401 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON403 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON502 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON504 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseCreateKubernetesClusterResponse parses an HTTP response from a CreateKubernetesClusterWithResponse call
-func ParseCreateKubernetesClusterResponse(rsp *http.Response) (*CreateKubernetesClusterResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &CreateKubernetesClusterResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest KubernetesCluster
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON201 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON401 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON403 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON409 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON502 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON503 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON504 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseDeleteKubernetesClusterResponse parses an HTTP response from a DeleteKubernetesClusterWithResponse call
-func ParseDeleteKubernetesClusterResponse(rsp *http.Response) (*DeleteKubernetesClusterResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &DeleteKubernetesClusterResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON401 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON403 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON409 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON502 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON504 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseGetKubernetesClusterResponse parses an HTTP response from a GetKubernetesClusterWithResponse call
-func ParseGetKubernetesClusterResponse(rsp *http.Response) (*GetKubernetesClusterResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &GetKubernetesClusterResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest KubernetesCluster
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON401 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON403 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON502 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON504 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseUpdateKubernetesClusterResponse parses an HTTP response from a UpdateKubernetesClusterWithResponse call
-func ParseUpdateKubernetesClusterResponse(rsp *http.Response) (*UpdateKubernetesClusterResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &UpdateKubernetesClusterResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest KubernetesCluster
+		var dest LifecycleAction
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -9108,13 +7954,6 @@ func ParseUpdateKubernetesClusterResponse(rsp *http.Response) (*UpdateKubernetes
 			return nil, err
 		}
 		response.JSON502 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON503 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
 		var dest Error
@@ -9458,53 +8297,6 @@ func ParseCreateLaunchTemplateVersionResponse(rsp *http.Response) (*CreateLaunch
 			return nil, err
 		}
 		response.JSON504 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseRecordLifecycleActionHeartbeatResponse parses an HTTP response from a RecordLifecycleActionHeartbeatWithResponse call
-func ParseRecordLifecycleActionHeartbeatResponse(rsp *http.Response) (*RecordLifecycleActionHeartbeatResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &RecordLifecycleActionHeartbeatResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest LifecycleAction
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON409 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest Error
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
 
 	}
 

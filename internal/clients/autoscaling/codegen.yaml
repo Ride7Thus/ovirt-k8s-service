@@ -11,11 +11,6 @@ output-options:
   # what the service calls, see client.go
   include-operation-ids:
     - get_info
-    - list_kubernetes_clusters
-    - create_kubernetes_cluster
-    - get_kubernetes_cluster
-    - update_kubernetes_cluster
-    - delete_kubernetes_cluster
     - list_launch_templates
     - create_launch_template
     - delete_launch_template
@@ -40,6 +35,6 @@ output-options:
     - get_instance_metadata
     - list_instance_lifecycle_actions
     - complete_instance_lifecycle_action
-    - record_lifecycle_action_heartbeat
+    - record_instance_lifecycle_action_heartbeat
 compatibility:
   always-prefix-enum-values: true

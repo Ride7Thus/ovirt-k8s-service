@@ -109,6 +109,45 @@ func TestClusterNetwork(t *testing.T) {
 	}
 }
 
+func TestSecurityGroups(t *testing.T) {
+	server, client := start(t, clients.Timeout)
+	ctx := t.Context()
+	external, _ := server.AddNetwork("external", "192.0.2.0/24")
+	server.Change(external, map[string]any{"provider:physical_network": "physnet1", "provider:network_type": "flat"})
+	if got, err := client.Network(ctx, external); err != nil || got.Physical != "physnet1" || got.PortSecurity {
+		t.Errorf("network %+v, %v", got, err)
+	}
+
+	nodes, err := client.CreateSecurityGroup(ctx, ovn.SecurityGroupCreate{Name: "ovks-1", Description: "ovks 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []ovn.SecurityGroupRule{
+		{SecurityGroupID: nodes.ID, Direction: ovn.Ingress, RemoteGroupID: nodes.ID},
+		{SecurityGroupID: nodes.ID, Direction: ovn.Ingress, Protocol: "tcp", PortMin: 6443, PortMax: 6443},
+	} {
+		if created, err := client.CreateSecurityGroupRule(ctx, rule); err != nil || created.ID == "" || created.PortMin != rule.PortMin {
+			t.Errorf("rule %+v, %v", created, err)
+		}
+	}
+	found, err := client.SecurityGroups(ctx, ovn.Filter{"name": "ovks-1"})
+	if err != nil || len(found) != 1 || found[0].Description != "ovks 1" || len(found[0].Rules) != 4 {
+		t.Fatalf("security groups %+v, %v", found, err)
+	}
+	if rule := found[0].Rules[2]; rule.RemoteGroupID != nodes.ID || rule.EtherType != "IPv4" || rule.Protocol != "" {
+		t.Errorf("rule %+v", rule)
+	}
+	if err := client.DeleteSecurityGroup(ctx, nodes.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.DeleteSecurityGroup(ctx, nodes.ID); !clients.IsNotFound(err) {
+		t.Errorf("deleted twice: %v", err)
+	}
+	if objects := server.Objects(); len(objects) != 0 {
+		t.Errorf("left: %v", objects)
+	}
+}
+
 func TestExpiredToken(t *testing.T) {
 	server, client := start(t, clients.Timeout)
 	_, subnet := server.AddNetwork("k8s", "10.0.0.0/24")

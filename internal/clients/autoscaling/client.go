@@ -21,8 +21,8 @@ import (
 const (
 	// Name of the service.
 	Name = "autoscaling"
-	// MinVersion is the first one where a group has a Kubernetes cluster of its own. An older one
-	// knows a single cluster: it would drain the nodes of another one.
+	// MinVersion is the first one that leaves the nodes to its clients and has security groups. An
+	// older one drains nodes itself, in the one Kubernetes cluster it knows.
 	MinVersion = "2.1.0"
 )
 
@@ -59,8 +59,7 @@ func acceptJSON(_ context.Context, r *http.Request) error {
 type VersionError struct{ Found string }
 
 func (e *VersionError) Error() string {
-	return fmt.Sprintf("ovirt-autoscaling %s is too old: %s or later is needed, where every group has a "+
-		"Kubernetes cluster of its own", e.Found, MinVersion)
+	return fmt.Sprintf("ovirt-autoscaling %s is too old: %s or later is needed", e.Found, MinVersion)
 }
 
 // CheckVersion returns the version of the service, with a *VersionError when it is too old. No
@@ -107,31 +106,6 @@ func less(a, b [3]int) bool {
 	return false
 }
 
-// KubernetesClusters lists the connections to Kubernetes clusters. Their names are unique.
-func (c *Client) KubernetesClusters(ctx context.Context) ([]KubernetesCluster, error) {
-	return read[[]KubernetesCluster](c, one(c.api.ListKubernetesClusters(ctx)))
-}
-
-// CreateKubernetesCluster creates a connection to a Kubernetes cluster; it needs no token yet.
-func (c *Client) CreateKubernetesCluster(ctx context.Context, body KubernetesClusterCreate) (KubernetesCluster, error) {
-	return read[KubernetesCluster](c, one(c.api.CreateKubernetesCluster(ctx, body)))
-}
-
-// KubernetesCluster reads a connection.
-func (c *Client) KubernetesCluster(ctx context.Context, id uuid.UUID) (KubernetesCluster, error) {
-	return read[KubernetesCluster](c, one(c.api.GetKubernetesCluster(ctx, id)))
-}
-
-// UpdateKubernetesCluster changes the fields that are not nil.
-func (c *Client) UpdateKubernetesCluster(ctx context.Context, id uuid.UUID, body KubernetesClusterUpdate) (KubernetesCluster, error) {
-	return read[KubernetesCluster](c, one(c.api.UpdateKubernetesCluster(ctx, id, body)))
-}
-
-// DeleteKubernetesCluster is a conflict while a group uses it.
-func (c *Client) DeleteKubernetesCluster(ctx context.Context, id uuid.UUID) error {
-	return done(one(c.api.DeleteKubernetesCluster(ctx, id)))
-}
-
 // LaunchTemplates lists the launch templates. Their names are unique.
 func (c *Client) LaunchTemplates(ctx context.Context) ([]LaunchTemplate, error) {
 	return read[[]LaunchTemplate](c, one(c.api.ListLaunchTemplates(ctx)))
@@ -172,13 +146,14 @@ func (c *Client) UpdateNotificationTarget(ctx context.Context, id uuid.UUID, bod
 	return read[NotificationTarget](c, one(c.api.UpdateNotificationTarget(ctx, id, body)))
 }
 
-// Groups lists all groups. Their names are not unique: look for a tag.
+// Groups lists all groups. Their names are unique.
 func (c *Client) Groups(ctx context.Context) ([]Group, error) {
 	return read[[]Group](c, one(c.api.ListGroups(ctx)))
 }
 
 // CreateGroup creates a group. Create it empty: the lifecycle hooks do not apply to the machines
-// that are on their way already.
+// that are on their way already. The service accepts security groups only on a network of
+// ovirt-provider-ovn with port security.
 func (c *Client) CreateGroup(ctx context.Context, body GroupCreate) (Group, error) {
 	return read[Group](c, one(c.api.CreateGroup(ctx, body)))
 }
@@ -193,7 +168,8 @@ func (c *Client) UpdateGroup(ctx context.Context, id uuid.UUID, body GroupUpdate
 	return read[Group](c, one(c.api.UpdateGroup(ctx, id, body)))
 }
 
-// DeleteGroup marks a group for deletion: it is gone, "not found", when its machines are.
+// DeleteGroup marks a group for deletion: it is gone, "not found", when its machines are. They
+// are deleted without the terminating hooks.
 func (c *Client) DeleteGroup(ctx context.Context, id uuid.UUID) error {
 	return done(one(c.api.DeleteGroup(ctx, id)))
 }
@@ -233,8 +209,8 @@ func (c *Client) Instance(ctx context.Context, vm uuid.UUID) (Instance, error) {
 	return read[Instance](c, one(c.api.GetInstance(ctx, vm)))
 }
 
-// DeleteInstance removes an instance: with the termination notice, the hooks and the drain, or
-// at once with Force.
+// DeleteInstance removes an instance: with the termination notice and the hooks, or at once with
+// Force.
 func (c *Client) DeleteInstance(ctx context.Context, vm uuid.UUID, params DeleteInstanceParams) error {
 	return done(one(c.api.DeleteInstance(ctx, vm, &params)))
 }
@@ -261,10 +237,11 @@ func (c *Client) CompleteLifecycleAction(ctx context.Context, vm uuid.UUID, hook
 		InstanceLifecycleActionResult{LifecycleHookName: &hook, Result: result})))
 }
 
-// ExtendLifecycleAction gives a lifecycle action its heartbeat timeout once more. The token of the
-// action comes with the message of the hook only.
-func (c *Client) ExtendLifecycleAction(ctx context.Context, action secret.Text) (LifecycleAction, error) {
-	return read[LifecycleAction](c, one(c.api.RecordLifecycleActionHeartbeat(ctx, action.Reveal())))
+// ExtendLifecycleAction gives an instance that waits for a hook the heartbeat timeout once more,
+// up to the global timeout of the action. "Not found": it does not wait.
+func (c *Client) ExtendLifecycleAction(ctx context.Context, vm uuid.UUID, hook string) (LifecycleAction, error) {
+	return read[LifecycleAction](c, one(c.api.RecordInstanceLifecycleActionHeartbeat(ctx, vm,
+		InstanceLifecycleActionHeartbeat{LifecycleHookName: &hook})))
 }
 
 // answer is what a method of the generated client returns.

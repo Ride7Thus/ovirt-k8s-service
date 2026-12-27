@@ -32,7 +32,7 @@ const (
 )
 
 // Autoscaling is ovirt-autoscaling. Its controller works when Pass is called. The virtual
-// machines are entries of a list only: they start at once, and nothing drains their nodes.
+// machines are entries of a list only: they start at once, and a test plays their nodes.
 type Autoscaling struct {
 	server
 	// Profile is the id of the only cluster configuration profile
@@ -44,7 +44,6 @@ type Autoscaling struct {
 	// ahead is how far the clock of the service was moved
 	ahead time.Duration
 
-	clusters    []*autoscaling.KubernetesCluster
 	templates   []*launchTemplate
 	targets     []*target
 	groups      []*autoscaling.Group
@@ -102,12 +101,6 @@ func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
 		handlers: map[string]handler{
 			"get_info": a.getInfo,
 
-			"list_kubernetes_clusters":  func(*request) (int, any) { return http.StatusOK, filled(a.clusters) },
-			"create_kubernetes_cluster": a.createKubernetesCluster,
-			"get_kubernetes_cluster":    a.getKubernetesCluster,
-			"update_kubernetes_cluster": a.updateKubernetesCluster,
-			"delete_kubernetes_cluster": a.deleteKubernetesCluster,
-
 			"list_launch_templates":          a.listLaunchTemplates,
 			"create_launch_template":         a.createLaunchTemplate,
 			"delete_launch_template":         a.deleteLaunchTemplate,
@@ -131,12 +124,12 @@ func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
 			"list_load_balancers":   a.listLoadBalancers,
 			"attach_load_balancer":  a.attachLoadBalancer,
 
-			"get_instance":                       a.getInstance,
-			"delete_instance":                    a.deleteInstance,
-			"get_instance_metadata":              a.getInstanceMetadata,
-			"list_instance_lifecycle_actions":    a.listLifecycleActions,
-			"complete_instance_lifecycle_action": a.completeLifecycleAction,
-			"record_lifecycle_action_heartbeat":  a.heartbeat,
+			"get_instance":                               a.getInstance,
+			"delete_instance":                            a.deleteInstance,
+			"get_instance_metadata":                      a.getInstanceMetadata,
+			"list_instance_lifecycle_actions":            a.listLifecycleActions,
+			"complete_instance_lifecycle_action":         a.completeLifecycleAction,
+			"record_instance_lifecycle_action_heartbeat": a.heartbeat,
 		},
 	})
 	return a
@@ -160,11 +153,10 @@ func (a *Autoscaling) now() time.Time { return time.Now().Add(a.ahead).UTC() }
 
 func (a *Autoscaling) signedIn(operation string, r *http.Request) (int, string) {
 	switch {
-	case operation == "record_lifecycle_action_heartbeat": // the token of the action is enough
-		return 0, ""
 	case a.engine.accepts(r):
 		return 0, ""
-	case operation == "get_instance_metadata" || operation == "complete_instance_lifecycle_action":
+	case operation == "get_instance_metadata" || operation == "complete_instance_lifecycle_action" ||
+		operation == "record_instance_lifecycle_action_heartbeat":
 		token := r.Header.Get("X-Auth-Token")
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -231,78 +223,6 @@ func (a *Autoscaling) getInfo(*request) (int, any) {
 		AuthPlugin: "engine", Controller: autoscaling.ControllerInfo{Healthy: true, Leader: true},
 		MetricsSource: autoscaling.InfoMetricsSourceDwh, MinEvaluationPeriod: 60, Version: a.version,
 	}
-}
-
-// ---- Kubernetes clusters
-
-func (a *Autoscaling) cluster(id uuid.UUID) *autoscaling.KubernetesCluster {
-	return find(a.clusters, func(c *autoscaling.KubernetesCluster) bool { return c.ID == id })
-}
-
-func (a *Autoscaling) createKubernetesCluster(r *request) (int, any) {
-	body := decode[autoscaling.KubernetesClusterCreate](r)
-	if find(a.clusters, func(c *autoscaling.KubernetesCluster) bool { return c.Name == body.Name }) != nil {
-		return fail(http.StatusConflict, "A Kubernetes cluster named %s exists already", body.Name)
-	}
-	c := &autoscaling.KubernetesCluster{
-		ID: uuid.New(), Name: body.Name, Description: body.Description, APIURL: body.APIURL, CaData: body.CaData,
-		CreatedAt: a.now(),
-	}
-	a.connect(c, deref(body.Token) != "")
-	a.clusters = append(a.clusters, c)
-	return http.StatusCreated, c
-}
-
-// connect is after a change of the connection.
-func (a *Autoscaling) connect(c *autoscaling.KubernetesCluster, token bool) {
-	c.Revision, c.TokenSet, c.UpdatedAt = c.Revision+1, token, a.now()
-	reason := "Not checked yet"
-	c.Status = autoscaling.KubernetesClusterStatusReady
-	if !token {
-		c.Status, reason = autoscaling.KubernetesClusterStatusPending, "There is no token"
-	}
-	c.StatusReason = &reason
-}
-
-func (a *Autoscaling) getKubernetesCluster(r *request) (int, any) {
-	if c := a.cluster(idOf(r, "cluster_id")); c != nil {
-		return http.StatusOK, c
-	}
-	return fail(http.StatusNotFound, "Kubernetes cluster not found")
-}
-
-func (a *Autoscaling) updateKubernetesCluster(r *request) (int, any) {
-	c := a.cluster(idOf(r, "cluster_id"))
-	if c == nil {
-		return fail(http.StatusNotFound, "Kubernetes cluster not found")
-	}
-	body := decode[autoscaling.KubernetesClusterUpdate](r)
-	set(&c.Name, body.Name)
-	set(&c.APIURL, body.APIURL)
-	if body.CaData != nil {
-		c.CaData = body.CaData
-	}
-	if body.Description != nil {
-		c.Description = body.Description
-	}
-	token := c.TokenSet
-	if body.Token != nil {
-		token = *body.Token != ""
-	}
-	a.connect(c, token)
-	return http.StatusOK, c
-}
-
-func (a *Autoscaling) deleteKubernetesCluster(r *request) (int, any) {
-	id := idOf(r, "cluster_id")
-	if a.cluster(id) == nil {
-		return fail(http.StatusNotFound, "Kubernetes cluster not found")
-	}
-	if g := find(a.groups, func(g *autoscaling.Group) bool { return deref(g.KubernetesClusterID) == id }); g != nil {
-		return fail(http.StatusConflict, "The Kubernetes cluster is used by the group(s) %s", g.Name)
-	}
-	a.clusters = slices.DeleteFunc(a.clusters, func(c *autoscaling.KubernetesCluster) bool { return c.ID == id })
-	return http.StatusNoContent, nil
 }
 
 // ---- Launch templates
@@ -485,15 +405,33 @@ func (a *Autoscaling) checkGroup(g *autoscaling.Group) (int, any) {
 	if a.template(g.LaunchTemplateID) == nil {
 		return fail(http.StatusUnprocessableEntity, "Launch template %s does not exist", g.LaunchTemplateID)
 	}
-	if g.KubernetesClusterID != nil {
-		if !deref(g.KubernetesNode) {
-			return fail(http.StatusUnprocessableEntity, "kubernetes_cluster_id needs kubernetes_node: true")
+	if other := find(a.groups, func(o *autoscaling.Group) bool { return o.Name == g.Name && o.ID != g.ID }); other != nil {
+		ending := ""
+		if deref(other.MarkedForDeletion) {
+			ending = " (being deleted)"
 		}
-		if a.cluster(*g.KubernetesClusterID) == nil {
-			return fail(http.StatusUnprocessableEntity, "Kubernetes cluster %s does not exist", *g.KubernetesClusterID)
+		return fail(http.StatusConflict, "An autoscaling group named %s exists%s", g.Name, ending)
+	}
+	for _, nic := range deref(g.NetworkInterfaces) {
+		name := a.engine.networkName(nic.NetworkID.String())
+		if name == "" {
+			return fail(http.StatusUnprocessableEntity, "%s: network %s does not exist", nic.Nic, nic.NetworkID)
+		}
+		if nic.SecurityGroupIds == nil {
+			continue
+		}
+		if reason := a.ovn.refuses(name, *nic.SecurityGroupIds); reason != "" {
+			return fail(http.StatusUnprocessableEntity, "%s: %s", nic.Nic, reason)
 		}
 	}
 	return 0, nil
+}
+
+func (e *Engine) networkName(id string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	name, _ := e.networks[id]["name"].(string)
+	return name
 }
 
 func (a *Autoscaling) getGroup(r *request) (int, any) {
@@ -771,23 +709,33 @@ func (a *Autoscaling) listLifecycleActions(r *request) (int, any) {
 
 func (a *Autoscaling) completeLifecycleAction(r *request) (int, any) {
 	body := decode[autoscaling.InstanceLifecycleActionResult](r)
-	i := a.instance(r)
+	open, status, answer := a.open(r, body.LifecycleHookName)
+	if open == nil {
+		return status, answer
+	}
+	open.complete(string(body.Result), "api", a.now())
+	return http.StatusOK, open.LifecycleAction
+}
+
+// open returns the action an instance waits for, or the answer why there is none.
+func (a *Autoscaling) open(r *request, hook *string) (*action, int, any) {
 	var open []*action
-	if i != nil {
+	if i := a.instance(r); i != nil {
 		for _, action := range i.actions {
-			if action.Result == nil && (body.LifecycleHookName == nil || *body.LifecycleHookName == action.LifecycleHookName) {
+			if action.Result == nil && (hook == nil || *hook == action.LifecycleHookName) {
 				open = append(open, action)
 			}
 		}
 	}
 	switch len(open) {
 	case 0:
-		return fail(http.StatusNotFound, "The instance has no open lifecycle action")
+		status, answer := fail(http.StatusNotFound, "The instance has no open lifecycle action")
+		return nil, status, answer
 	case 1:
-		open[0].complete(string(body.Result), "api", a.now())
-		return http.StatusOK, open[0].LifecycleAction
+		return open[0], 0, nil
 	}
-	return fail(http.StatusConflict, "The instance waits for several lifecycle hooks: name the hook")
+	status, answer := fail(http.StatusConflict, "The instance waits for several lifecycle hooks: name the hook")
+	return nil, status, answer
 }
 
 func (l *action) complete(result, by string, now time.Time) {
@@ -796,22 +744,15 @@ func (l *action) complete(result, by string, now time.Time) {
 }
 
 func (a *Autoscaling) heartbeat(r *request) (int, any) {
-	for _, i := range a.instances {
-		for _, action := range i.actions {
-			if action.token != r.PathValue("token") {
-				continue
-			}
-			if action.Result != nil {
-				return fail(http.StatusConflict, "The lifecycle action was completed")
-			}
-			action.ExpiresAt = a.now().Add(action.timeout)
-			if action.ExpiresAt.After(action.GlobalTimeoutAt) {
-				action.ExpiresAt = action.GlobalTimeoutAt
-			}
-			return http.StatusOK, action.LifecycleAction
-		}
+	action, status, answer := a.open(r, decode[autoscaling.InstanceLifecycleActionHeartbeat](r).LifecycleHookName)
+	if action == nil {
+		return status, answer
 	}
-	return fail(http.StatusNotFound, "No such lifecycle action")
+	action.ExpiresAt = a.now().Add(action.timeout)
+	if action.ExpiresAt.After(action.GlobalTimeoutAt) {
+		action.ExpiresAt = action.GlobalTimeoutAt
+	}
+	return http.StatusOK, action.LifecycleAction
 }
 
 // ---- The controller
@@ -828,13 +769,14 @@ func (a *Autoscaling) Pass() {
 }
 
 func (a *Autoscaling) pass(g *autoscaling.Group) {
+	if deref(g.MarkedForDeletion) {
+		a.dissolve(g)
+		return
+	}
 	for _, i := range a.of(g) {
 		a.step(g, i)
 	}
 	want := g.DesiredCapacity
-	if deref(g.MarkedForDeletion) {
-		want = 0
-	}
 	var staying []*instance
 	for _, i := range a.of(g) {
 		if !strings.HasPrefix(i.state(), "Terminating") && i.TerminationRequested == nil {
@@ -847,7 +789,19 @@ func (a *Autoscaling) pass(g *autoscaling.Group) {
 	for n := len(staying); n > want; n-- {
 		a.terminate(g, staying[len(staying)-n])
 	}
-	if deref(g.MarkedForDeletion) && len(a.of(g)) == 0 {
+}
+
+// dissolve takes a group a step closer to its end. The machines go without the hooks.
+func (a *Autoscaling) dissolve(g *autoscaling.Group) {
+	for _, i := range a.of(g) {
+		if i.state() == "Terminating" {
+			a.remove(i)
+			continue
+		}
+		i.actions = nil
+		i.enter("Terminating", "terminating", a.now())
+	}
+	if len(a.of(g)) == 0 {
 		a.groups = slices.DeleteFunc(a.groups, func(x *autoscaling.Group) bool { return x == g })
 		a.hooks = slices.DeleteFunc(a.hooks, func(h *autoscaling.LifecycleHook) bool { return h.AutoscalingGroupID == g.ID })
 		a.attachments = slices.DeleteFunc(a.attachments, func(l *autoscaling.LoadBalancerAttachment) bool {
@@ -874,6 +828,9 @@ func (a *Autoscaling) launch(g *autoscaling.Group) {
 	}
 	i.enter("Pending", "launching", now)
 	a.instances = append(a.instances, i)
+	for _, nic := range deref(g.NetworkInterfaces) {
+		a.ovn.plug(id.String(), a.engine.networkName(nic.NetworkID.String()), deref(nic.SecurityGroupIds))
+	}
 }
 
 func (a *Autoscaling) terminate(g *autoscaling.Group, i *instance) {
@@ -888,6 +845,7 @@ func (a *Autoscaling) terminate(g *autoscaling.Group, i *instance) {
 
 func (a *Autoscaling) remove(i *instance) {
 	a.instances = slices.DeleteFunc(a.instances, func(x *instance) bool { return x == i })
+	a.ovn.unplug(i.InstanceID.String())
 }
 
 // step takes an instance to its next state.
@@ -1056,9 +1014,6 @@ func (a *Autoscaling) Objects() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var names []string
-	for _, c := range a.clusters {
-		names = append(names, "Kubernetes cluster "+c.Name)
-	}
 	for _, t := range a.templates {
 		names = append(names, "launch template "+t.Name)
 	}

@@ -207,7 +207,7 @@ func TestInfoTellsTheController(t *testing.T) {
 	}
 }
 
-// With an autoscaling that is too old, a node could be drained in the cluster of somebody else.
+// An autoscaling that is too old drains nodes itself, in a cluster that may be somebody else's.
 func TestNoClusterWithOldAutoscaling(t *testing.T) {
 	engine, provider := fake.NewEngine(t), fake.NewOVN(t)
 	scaling := fake.NewAutoscaling(t, engine, provider)

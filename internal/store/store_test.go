@@ -234,7 +234,7 @@ func TestRowsComeBack(t *testing.T) {
 	if !reflect.DeepEqual(gotGroup.Labels, group.Labels) || !reflect.DeepEqual(gotGroup.Taints, group.Taints) {
 		t.Errorf("%+v", gotGroup)
 	}
-	if *gotNode.NodeGroupID != group.ID || !bytes.Equal(gotNode.BootstrapKeyHash, node.BootstrapKeyHash) || gotNode.LifecycleToken != nil {
+	if *gotNode.NodeGroupID != group.ID || !bytes.Equal(gotNode.BootstrapKeyHash, node.BootstrapKeyHash) {
 		t.Errorf("%+v", gotNode)
 	}
 }

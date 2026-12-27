@@ -197,6 +197,42 @@ func (c *Client) DeleteFloatingIP(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodDelete, networking, "/floatingips/"+url.PathEscape(id), nil, nil, nil)
 }
 
+// SecurityGroups lists security groups with their rules.
+func (c *Client) SecurityGroups(ctx context.Context, filter Filter) ([]SecurityGroup, error) {
+	var answer struct {
+		Items []SecurityGroup `json:"security_groups"`
+	}
+	err := c.call(ctx, http.MethodGet, networking, "/security-groups", filter, nil, &answer)
+	return answer.Items, err
+}
+
+// CreateSecurityGroup creates a security group.
+func (c *Client) CreateSecurityGroup(ctx context.Context, body SecurityGroupCreate) (SecurityGroup, error) {
+	request := map[string]any{"security_group": body}
+	var answer struct {
+		Item SecurityGroup `json:"security_group"`
+	}
+	err := c.call(ctx, http.MethodPost, networking, "/security-groups", nil, request, &answer)
+	return answer.Item, err
+}
+
+// CreateSecurityGroupRule adds a rule to a security group. The provider does not look for an equal
+// one.
+func (c *Client) CreateSecurityGroupRule(ctx context.Context, body SecurityGroupRule) (SecurityGroupRule, error) {
+	request := map[string]any{"security_group_rule": body}
+	var answer struct {
+		Item SecurityGroupRule `json:"security_group_rule"`
+	}
+	err := c.call(ctx, http.MethodPost, networking, "/security-group-rules", nil, request, &answer)
+	return answer.Item, err
+}
+
+// DeleteSecurityGroup deletes a security group with its rules. It is refused with 400 while a
+// port is in it.
+func (c *Client) DeleteSecurityGroup(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodDelete, networking, "/security-groups/"+url.PathEscape(id), nil, nil, nil)
+}
+
 func (c *Client) call(ctx context.Context, method, service, path string, query Filter, in, out any) error {
 	// the first token brings the addresses
 	if c.catalog.Load() == nil {

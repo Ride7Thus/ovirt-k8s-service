@@ -115,13 +115,11 @@ type Node struct {
 	// BootstrapKeyHash is the SHA-256 of the bootstrap key
 	BootstrapKeyHash []byte
 	LifecycleState   *string
-	// LifecycleToken is the one of the open lifecycle action, encrypted (internal/seal)
-	LifecycleToken  []byte
-	KubernetesReady bool
-	KubeletVersion  *string
-	InternalIP      *string `gorm:"column:internal_ip"`
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	KubernetesReady  bool
+	KubeletVersion   *string
+	InternalIP       *string `gorm:"column:internal_ip"`
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // Resource is an object in another service. It is stored before the object is created, without

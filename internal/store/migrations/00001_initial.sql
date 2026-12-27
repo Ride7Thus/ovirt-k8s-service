@@ -104,7 +104,6 @@ CREATE TABLE node (
     bootstrap_key_hash bytea,
     lifecycle_state    text,
     -- the token of the open lifecycle action, encrypted (internal/seal)
-    lifecycle_token    bytea,
     kubernetes_ready   boolean NOT NULL DEFAULT false,
     kubelet_version    text,
     internal_ip        text,

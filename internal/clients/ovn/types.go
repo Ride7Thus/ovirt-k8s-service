@@ -66,6 +66,11 @@ const (
 type Network struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// PortSecurity: the ports have security groups, the default one when they are given none.
+	// Without it everything is let through, and security groups are refused.
+	PortSecurity bool `json:"port_security_enabled"`
+	// Physical is "" for a network of its own. The floating IPs of such a network do not answer.
+	Physical string `json:"provider:physical_network"`
 }
 
 // Subnet is a subnet of a network.
@@ -116,3 +121,37 @@ type FloatingIPCreate struct {
 	PortID            string `json:"port_id,omitempty"`
 	Description       string `json:"description,omitempty"`
 }
+
+// SecurityGroup is a set of rules for the ports in it. A new one lets everything out and nothing
+// in.
+type SecurityGroup struct {
+	ID          string              `json:"id"`
+	Name        string              `json:"name"`
+	Description string              `json:"description"`
+	Rules       []SecurityGroupRule `json:"security_group_rules"`
+}
+
+// SecurityGroupCreate is a new security group. The names are not unique, and there are no tags.
+type SecurityGroupCreate struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// SecurityGroupRule lets traffic through. A field that is not set does not narrow it.
+type SecurityGroupRule struct {
+	ID              string `json:"id,omitempty"`
+	SecurityGroupID string `json:"security_group_id"`
+	// Direction is Ingress or "egress"
+	Direction string `json:"direction"`
+	// EtherType is "IPv4" or "IPv6"; "" of a new rule: IPv4
+	EtherType string `json:"ethertype,omitempty"`
+	// Protocol is "tcp", "udp" or "icmp"
+	Protocol string `json:"protocol,omitempty"`
+	PortMin  int    `json:"port_range_min,omitempty"`
+	PortMax  int    `json:"port_range_max,omitempty"`
+	// RemoteGroupID: the traffic of the ports in this group
+	RemoteGroupID string `json:"remote_group_id,omitempty"`
+}
+
+// Ingress is the direction to the port.
+const Ingress = "ingress"

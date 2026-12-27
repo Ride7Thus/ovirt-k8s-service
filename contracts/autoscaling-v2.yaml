@@ -316,6 +316,83 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v2/instances/{vm_id}/record-lifecycle-action-heartbeat:
+    post:
+      tags:
+      - lifecycle
+      summary: Record Instance Lifecycle Action Heartbeat
+      description: |-
+        Like AWS RecordLifecycleActionHeartbeat with the instance id instead of the token: the
+        heartbeat timeout of the open action starts again (never past its global timeout). For a
+        client that did not get the message of the hook, e.g. to extend a long drain
+      operationId: record_instance_lifecycle_action_heartbeat
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
+      parameters:
+      - name: vm_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Vm Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InstanceLifecycleActionHeartbeat'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LifecycleAction'
+        '401':
+          description: No token, or neither the engine nor the instance accepts it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The user may not do this, or the token is the one of another instance
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'The request is outside the schema (detail: the list of problems), or a value is
+            not allowed (detail: the message)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The engine is not reachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: The engine did not answer in time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such object
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'Already completed, or several hooks wait: name one'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v2/info:
     get:
       tags:
@@ -417,6 +494,7 @@ paths:
       tags:
       - groups
       summary: Create Group
+      description: 'The name is unique: a repeated request gets 409 instead of making a second group'
       operationId: create_group
       requestBody:
         content:
@@ -451,13 +529,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '502':
-          description: The engine is not reachable
+          description: The engine or ovirt-provider-ovn could not be asked
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '504':
           description: The engine did not answer in time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: An autoscaling group has the name (also one being deleted), or a vNIC profile of
+            its name is on a network of the group
           content:
             application/json:
               schema:
@@ -593,9 +678,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: The launch template or the Kubernetes cluster cannot change while an instance refresh
-            has not ended; the Kubernetes cluster cannot change while instances are launched or terminated,
-            or when nodes of the group are not in the new cluster
+          description: Another autoscaling group has the name (nothing changes), or the launch template
+            cannot change while an instance refresh has not ended
           content:
             application/json:
               schema:
@@ -626,6 +710,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Group'
+        '401':
+          description: No token, or the engine does not accept it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The user is not allowed to manage autoscaling
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'The request is outside the schema (detail: the list of problems), or a value is
+            not allowed (detail: the message)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The engine is not reachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: The engine did not answer in time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such object
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v2/groups/{group_id}/vnic-profiles:
+    get:
+      tags:
+      - groups
+      summary: List Group Vnic Profiles
+      description: |-
+        The vNIC profiles the service keeps for the NICs of the group (network_interfaces): the
+        current ones, and those of a former network or NIC still used by VMs
+      operationId: list_group_vnic_profiles
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
+      parameters:
+      - name: group_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Group Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GroupVnicProfile'
+                title: Response List Group Vnic Profiles
         '401':
           description: No token, or the engine does not accept it
           content:
@@ -2125,8 +2276,9 @@ paths:
         scaled down by exactly this VM.
 
         - gracefully (force=false): an instance in service gets the termination notice of its group,
-          then the terminating lifecycle hooks run, a Kubernetes node is drained and the VM deleted
-        - force=true: the VM is deleted right away, without notice, hooks and drain
+          then its load balancer members drain, the terminating lifecycle hooks run and the VM is deleted
+        - force=true: the VM is deleted right away, without notice, drain and hooks; like every
+          removal, it ends with autoscaling:EC2_INSTANCE_TERMINATE to the targets of the group
         - decrement_desired_capacity=true: desired_capacity is lowered by one (409 at min_size);
           otherwise the group launches a replacement
 
@@ -2283,8 +2435,8 @@ paths:
       - instances
       summary: Detach Instance
       description: |-
-        Like AWS DetachInstances: the VM keeps running in oVirt but leaves the group (a
-        Kubernetes node is not touched, no lifecycle hooks run). Only an instance in service.
+        Like AWS DetachInstances: the VM keeps running in oVirt but leaves the group (no
+        lifecycle hooks run). Only an instance in service.
         Answers the instance as it was; an instance in load balancer pools is Detaching until its
         members have drained for the deregistration delay and are deleted.
       operationId: detach_instance
@@ -4042,391 +4194,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-  /v2/kubernetes-clusters:
-    get:
-      tags:
-      - kubernetes
-      summary: List Kubernetes Clusters
-      operationId: list_kubernetes_clusters
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                items:
-                  $ref: '#/components/schemas/KubernetesCluster'
-                type: array
-                title: Response List Kubernetes Clusters
-        '401':
-          description: No token, or the engine does not accept it
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: The user is not allowed to manage autoscaling
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: 'The request is outside the schema (detail: the list of problems), or a value is
-            not allowed (detail: the message)'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '502':
-          description: The engine is not reachable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '504':
-          description: The engine did not answer in time
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
-    post:
-      tags:
-      - kubernetes
-      summary: Create Kubernetes Cluster
-      description: |-
-        A connection to a Kubernetes API for groups of its nodes. The cluster does not have to be
-        reachable; without a token the connection is Pending and no request goes to the cluster.
-      operationId: create_kubernetes_cluster
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/KubernetesClusterCreate'
-        required: true
-      responses:
-        '201':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KubernetesCluster'
-        '401':
-          description: No token, or the engine does not accept it
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: The user is not allowed to manage autoscaling
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: 'The request is outside the schema (detail: the list of problems), or a value is
-            not allowed (detail: the message)'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '502':
-          description: The engine is not reachable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '504':
-          description: The engine did not answer in time
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: The name is taken
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: A secret is given, but the service has no key to encrypt it with ([DATABASE] secret-key-file)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
-  /v2/kubernetes-clusters/{cluster_id}:
-    get:
-      tags:
-      - kubernetes
-      summary: Get Kubernetes Cluster
-      operationId: get_kubernetes_cluster
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
-      parameters:
-      - name: cluster_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Cluster Id
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KubernetesCluster'
-        '401':
-          description: No token, or the engine does not accept it
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: The user is not allowed to manage autoscaling
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: 'The request is outside the schema (detail: the list of problems), or a value is
-            not allowed (detail: the message)'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '502':
-          description: The engine is not reachable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '504':
-          description: The engine did not answer in time
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: No such object
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    patch:
-      tags:
-      - kubernetes
-      summary: Update Kubernetes Cluster
-      description: |-
-        A new api_url, ca_data or token is used from the next request; requests under way end with
-        the previous one. The UID of the cluster stays: another cluster needs a new connection.
-      operationId: update_kubernetes_cluster
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
-      parameters:
-      - name: cluster_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Cluster Id
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/KubernetesClusterUpdate'
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KubernetesCluster'
-        '401':
-          description: No token, or the engine does not accept it
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: The user is not allowed to manage autoscaling
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: 'The request is outside the schema (detail: the list of problems), or a value is
-            not allowed (detail: the message)'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '502':
-          description: The engine is not reachable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '504':
-          description: The engine did not answer in time
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: No such object
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: The name is taken
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: A secret is given, but the service has no key to encrypt it with ([DATABASE] secret-key-file)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    delete:
-      tags:
-      - kubernetes
-      summary: Delete Kubernetes Cluster
-      operationId: delete_kubernetes_cluster
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
-      parameters:
-      - name: cluster_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Cluster Id
-      responses:
-        '204':
-          description: Successful Response
-        '401':
-          description: No token, or the engine does not accept it
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: The user is not allowed to manage autoscaling
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: 'The request is outside the schema (detail: the list of problems), or a value is
-            not allowed (detail: the message)'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '502':
-          description: The engine is not reachable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '504':
-          description: The engine did not answer in time
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: No such object
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: A group (one being deleted too) uses it
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-  /v2/kubernetes-clusters/{cluster_id}/test:
-    post:
-      tags:
-      - kubernetes
-      summary: Test Kubernetes Cluster
-      description: |-
-        Check the connection now and store the result: /version, the UID of kube-system and the
-        rights of the token (SelfSubjectAccessReview)
-      operationId: test_kubernetes_cluster
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
-      parameters:
-      - name: cluster_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Cluster Id
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KubernetesClusterTestResult'
-        '401':
-          description: No token, or the engine does not accept it
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: The user is not allowed to manage autoscaling
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: 'The request is outside the schema (detail: the list of problems), or a value is
-            not allowed (detail: the message)'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '502':
-          description: The engine is not reachable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '504':
-          description: The engine did not answer in time
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: No such object
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
   /v2/groups/{group_id}/notifications:
     get:
       tags:
@@ -5002,18 +4769,6 @@ components:
           type: boolean
           title: Soft Scale Down Enabled
           default: true
-        kubernetes_node:
-          type: boolean
-          title: Kubernetes Node
-          default: false
-        kubernetes_cluster_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: Kubernetes Cluster Id
-          description: 'With kubernetes_node: the connection (/v2/kubernetes-clusters) of the cluster
-            of the nodes; null: the cluster of [KUBERNETES] of the service'
         termination_notice_seconds:
           type: integer
           maximum: 3600.0
@@ -5056,6 +4811,15 @@ components:
               86400..31536000'
           - type: 'null'
           title: Max Instance Lifetime
+        network_interfaces:
+          items:
+            $ref: '#/components/schemas/NetworkInterface'
+          type: array
+          title: Network Interfaces
+          description: The service makes a vNIC profile asg-<group>-<nic> per NIC on its network, with
+            its security groups, and new VMs get it instead of the vNIC profile of the launch template.
+            Security groups changed here apply to the running VMs at once; VMs on a former network are
+            replaced by an instance refresh
         id:
           type: string
           format: uuid
@@ -5089,8 +4853,10 @@ components:
       properties:
         name:
           type: string
+          maxLength: 255
           minLength: 1
           title: Name
+          description: Unique among the groups
         launch_template_id:
           type: string
           format: uuid
@@ -5141,18 +4907,6 @@ components:
           type: boolean
           title: Soft Scale Down Enabled
           default: true
-        kubernetes_node:
-          type: boolean
-          title: Kubernetes Node
-          default: false
-        kubernetes_cluster_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: Kubernetes Cluster Id
-          description: 'With kubernetes_node: the connection (/v2/kubernetes-clusters) of the cluster
-            of the nodes; null: the cluster of [KUBERNETES] of the service'
         termination_notice_seconds:
           type: integer
           maximum: 3600.0
@@ -5195,6 +4949,15 @@ components:
               86400..31536000'
           - type: 'null'
           title: Max Instance Lifetime
+        network_interfaces:
+          items:
+            $ref: '#/components/schemas/NetworkInterface'
+          type: array
+          title: Network Interfaces
+          description: The service makes a vNIC profile asg-<group>-<nic> per NIC on its network, with
+            its security groups, and new VMs get it instead of the vNIC profile of the launch template.
+            Security groups changed here apply to the running VMs at once; VMs on a former network are
+            replaced by an instance refresh
       type: object
       required:
       - name
@@ -5269,9 +5032,11 @@ components:
         name:
           anyOf:
           - type: string
+            maxLength: 255
             minLength: 1
           - type: 'null'
           title: Name
+          description: Unique among the groups
         launch_template_id:
           anyOf:
           - type: string
@@ -5339,19 +5104,6 @@ components:
           - type: boolean
           - type: 'null'
           title: Soft Scale Down Enabled
-        kubernetes_node:
-          anyOf:
-          - type: boolean
-          - type: 'null'
-          title: Kubernetes Node
-        kubernetes_cluster_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: Kubernetes Cluster Id
-          description: 'null: the cluster of [KUBERNETES]; on a group with instances, every node of its
-            instances in service has to be found in the new cluster'
         termination_notice_seconds:
           anyOf:
           - type: integer
@@ -5396,9 +5148,74 @@ components:
           - type: 'null'
           title: Max Instance Lifetime
           description: '0 or null: no limit'
+        network_interfaces:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/NetworkInterface'
+            type: array
+          - type: 'null'
+          title: Network Interfaces
+          description: 'All of them ([]: none; the vNIC profiles of the launch template again)'
       type: object
       title: GroupUpdate
       description: Only the fields given change
+    GroupVnicProfile:
+      properties:
+        nic:
+          type: string
+          title: Nic
+        network_id:
+          type: string
+          format: uuid
+          title: Network Id
+        vnic_profile_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Vnic Profile Id
+          description: null until it is made in the engine
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: asg-<group>-<nic>
+        security_group_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+          - type: 'null'
+          title: Security Group Ids
+          description: 'Of the profile; null: the default of the provider'
+        ports_security_group_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+          - type: 'null'
+          title: Ports Security Group Ids
+          description: What the ports of the running VMs were last given (the profile applies at their
+            next start, the service changes them at once)
+        current:
+          type: boolean
+          title: Current
+          description: 'False: of a former network or NIC; removed once no VM uses it'
+        instances:
+          type: integer
+          title: Instances
+          description: Instances of the group launched with it
+          default: 0
+      type: object
+      required:
+      - nic
+      - network_id
+      - current
+      title: GroupVnicProfile
+      description: A vNIC profile the service keeps for a NIC of a group
     Info:
       properties:
         version:
@@ -5417,6 +5234,13 @@ components:
         auth_plugin:
           type: string
           title: Auth Plugin
+        engine_user:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Engine User
+          description: The engine user the service works as ([OVIRT] username); `ovirt-autoscaling-setup
+            engine-user` makes one of its own
         controller:
           $ref: '#/components/schemas/ControllerInfo'
       type: object
@@ -5425,6 +5249,7 @@ components:
       - metrics_source
       - min_evaluation_period
       - auth_plugin
+      - engine_user
       - controller
       title: Info
     Initialization:
@@ -5585,6 +5410,16 @@ components:
           title: Rebalance Recommended At
           description: Since when the instance is scheduled to be replaced (instance refresh, maximum
             instance lifetime)
+        vnic_profile_ids:
+          anyOf:
+          - additionalProperties:
+              type: string
+              format: uuid
+            type: object
+          - type: 'null'
+          title: Vnic Profile Ids
+          description: 'NIC name -> the vNIC profile of the group it was launched with (null: the group
+            named no NICs); a profile no longer current means a former network'
         created_at:
           type: string
           format: date-time
@@ -5623,6 +5458,19 @@ components:
       - health_status
       title: InstanceHealth
       description: Like AWS SetInstanceHealth
+    InstanceLifecycleActionHeartbeat:
+      properties:
+        lifecycle_hook_name:
+          anyOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+            pattern: ^[A-Za-z0-9\-_/.]+$
+          - type: 'null'
+          title: Lifecycle Hook Name
+          description: Needed when the instance waits for several hooks
+      type: object
+      title: InstanceLifecycleActionHeartbeat
     InstanceLifecycleActionResult:
       properties:
         result:
@@ -5815,222 +5663,6 @@ components:
           $ref: '#/components/schemas/RefreshPreferences'
       type: object
       title: InstanceRefreshCreate
-    KubernetesCluster:
-      properties:
-        name:
-          type: string
-          maxLength: 128
-          minLength: 1
-          title: Name
-        description:
-          anyOf:
-          - type: string
-            maxLength: 4096
-          - type: 'null'
-          title: Description
-        api_url:
-          type: string
-          maxLength: 2048
-          title: Api Url
-          description: https://host[:port] of the Kubernetes API, no path
-        ca_data:
-          anyOf:
-          - type: string
-            maxLength: 262144
-          - type: 'null'
-          title: Ca Data
-          description: 'base64 of the PEM CA certificates, as certificate-authority-data of a kubeconfig;
-            null: the CA of the system'
-        id:
-          type: string
-          format: uuid
-          title: Id
-        token_set:
-          type: boolean
-          title: Token Set
-          description: A token is stored
-        token_expires_at:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Token Expires At
-          description: 'exp of the token (a JWT); null: no expiry or not a JWT'
-        revision:
-          type: integer
-          title: Revision
-          description: Grows when api_url, ca_data or the token change
-        cluster_uid:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Cluster Uid
-          description: UID of the namespace kube-system, remembered at the first connection
-        status:
-          type: string
-          enum:
-          - Pending
-          - Ready
-          - Unreachable
-          - Unauthorized
-          - Forbidden
-          - Mismatch
-          title: Status
-        status_reason:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Status Reason
-        kubernetes_version:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Kubernetes Version
-        checked_at:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
-          title: Checked At
-        used_by:
-          items:
-            type: string
-          type: array
-          title: Used By
-          description: Groups of its nodes
-        created_at:
-          type: string
-          format: date-time
-          title: Created At
-        updated_at:
-          type: string
-          format: date-time
-          title: Updated At
-      type: object
-      required:
-      - name
-      - api_url
-      - id
-      - token_set
-      - revision
-      - status
-      - created_at
-      - updated_at
-      title: KubernetesCluster
-    KubernetesClusterCreate:
-      properties:
-        name:
-          type: string
-          maxLength: 128
-          minLength: 1
-          title: Name
-        description:
-          anyOf:
-          - type: string
-            maxLength: 4096
-          - type: 'null'
-          title: Description
-        api_url:
-          type: string
-          maxLength: 2048
-          title: Api Url
-          description: https://host[:port] of the Kubernetes API, no path
-        ca_data:
-          anyOf:
-          - type: string
-            maxLength: 262144
-          - type: 'null'
-          title: Ca Data
-          description: 'base64 of the PEM CA certificates, as certificate-authority-data of a kubeconfig;
-            null: the CA of the system'
-        token:
-          anyOf:
-          - type: string
-            maxLength: 16384
-          - type: 'null'
-          title: Token
-          description: ServiceAccount token; stored encrypted, never read back
-      type: object
-      required:
-      - name
-      - api_url
-      title: KubernetesClusterCreate
-    KubernetesClusterTestResult:
-      properties:
-        status:
-          type: string
-          enum:
-          - Pending
-          - Ready
-          - Unreachable
-          - Unauthorized
-          - Forbidden
-          - Mismatch
-          title: Status
-        status_reason:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Status Reason
-        kubernetes_version:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Kubernetes Version
-        cluster_uid:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Cluster Uid
-        missing_permissions:
-          items:
-            type: string
-          type: array
-          title: Missing Permissions
-      type: object
-      required:
-      - status
-      title: KubernetesClusterTestResult
-    KubernetesClusterUpdate:
-      properties:
-        name:
-          anyOf:
-          - type: string
-            maxLength: 128
-            minLength: 1
-          - type: 'null'
-          title: Name
-        description:
-          anyOf:
-          - type: string
-            maxLength: 4096
-          - type: 'null'
-          title: Description
-        api_url:
-          anyOf:
-          - type: string
-            maxLength: 2048
-          - type: 'null'
-          title: Api Url
-        ca_data:
-          anyOf:
-          - type: string
-            maxLength: 262144
-          - type: 'null'
-          title: Ca Data
-          description: 'base64 of the PEM CA certificates, as certificate-authority-data of a kubeconfig;
-            null: the CA of the system'
-        token:
-          anyOf:
-          - type: string
-            maxLength: 16384
-          - type: 'null'
-          title: Token
-          description: ServiceAccount token; stored encrypted, never read back
-      type: object
-      title: KubernetesClusterUpdate
-      description: 'The fields given change; token: a new one, '''' removes it (Pending), missing keeps
-        it'
     LaunchTemplate:
       properties:
         id:
@@ -6646,7 +6278,7 @@ components:
       description: |-
         Like an AWS lifecycle hook. Instances wait in Pending:Wait (launching: after the VM got its
         address, before it is in service) or Terminating:Wait (terminating: after the termination
-        notice, before a Kubernetes node is drained and the VM deleted) until the action is
+        notice and the load balancer drain, before the VM is deleted) until the action is
         completed, or its heartbeat timeout runs out (then default_result applies). ABANDON of a
         launching action deletes the VM; the group launches another one.
     LifecycleHookUpdate:
@@ -7012,6 +6644,37 @@ components:
       - termination-time
       title: MetadataSpot
       description: 'Like meta-data/spot/: while the instance is warned of its termination'
+    NetworkInterface:
+      properties:
+        nic:
+          type: string
+          maxLength: 50
+          minLength: 1
+          title: Nic
+          description: NIC name of the template or launch template version, e.g. nic1
+        network_id:
+          type: string
+          format: uuid
+          title: Network Id
+          description: An engine network of the cluster the VMs are launched in
+        security_group_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+            minItems: 1
+          - type: 'null'
+          title: Security Group Ids
+          description: 'Security groups of ovirt-provider-ovn for the ports of the NIC (an external network
+            with port security); null: the default of the provider'
+      type: object
+      required:
+      - nic
+      - network_id
+      title: NetworkInterface
+      description: A NIC of the VMs of a group on a network of the group, like the subnets and security
+        groups in AWS
     NicConfiguration:
       properties:
         name:
@@ -7357,8 +7020,6 @@ components:
           enum:
           - cpu
           - ram
-          - cpu_requests
-          - ram_requests
           title: Metric Name
         comparison_operator:
           type: string
@@ -7420,8 +7081,6 @@ components:
           enum:
           - cpu
           - ram
-          - cpu_requests
-          - ram_requests
           title: Metric Name
         comparison_operator:
           type: string
@@ -7465,8 +7124,6 @@ components:
             enum:
             - cpu
             - ram
-            - cpu_requests
-            - ram_requests
           - type: 'null'
           title: Metric Name
         comparison_operator:
@@ -7669,6 +7326,6 @@ components:
     APIKeyHeader:
       type: apiKey
       description: SSO token of the engine; on /v2/instances/{vm_id}/metadata and complete-lifecycle-action
-        also the instance token of that VM
+        / record-lifecycle-action-heartbeat also the instance token of that VM
       in: header
       name: X-Auth-Token

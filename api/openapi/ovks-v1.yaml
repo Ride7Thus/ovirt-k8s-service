@@ -1024,20 +1024,21 @@ components:
           x-go-type-name: ClusterStepName
           enum:
             - Certificates
+            - SecurityGroups
             - LoadBalancer
             - FloatingIP
-            - AutoscalingConnection
             - ControlPlaneGroup
             - ControlPlaneInit
             - ApiAvailable
             - ClusterNetwork
-            - AutoscalingAccess
             - ControlPlaneJoin
             - Ready
         state:
           type: string
           x-go-type-name: ClusterStepState
-          description: '`Skipped`: `ControlPlaneJoin` with one control plane node'
+          description: >-
+            `Skipped`: `SecurityGroups` on a network without port security, `ControlPlaneJoin` with
+            one control plane node
           enum: [Pending, Running, Done, Failed, Skipped]
         started_at: {type: string, format: date-time, nullable: true}
         finished_at: {type: string, format: date-time, nullable: true}
@@ -1045,12 +1046,11 @@ components:
     ClusterResources:
       type: object
       description: The objects of the cluster in the other services; null until they are created
-      required: [autoscaling_group_id, load_balancer_id, floating_ip_id, kubernetes_cluster_id]
+      required: [autoscaling_group_id, load_balancer_id, floating_ip_id]
       properties:
         autoscaling_group_id: {type: string, nullable: true}
         load_balancer_id: {type: string, nullable: true}
         floating_ip_id: {type: string, nullable: true}
-        kubernetes_cluster_id: {type: string, nullable: true}
     KubeconfigRequest:
       type: object
       additionalProperties: false

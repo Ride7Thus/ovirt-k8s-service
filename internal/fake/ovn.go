@@ -3,6 +3,7 @@ package fake
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -26,6 +27,7 @@ type OVN struct {
 
 	networks, subnets, ports, routers, floatingIPs  collection
 	loadBalancers, listeners, pools, healthMonitors collection
+	securityGroups                                  collection
 }
 
 // collection keeps objects in the order of their creation, as they are answered.
@@ -80,6 +82,11 @@ func NewOVN(t testing.TB) *OVN {
 			"listFloatingIps":  list("floatingips", &o.floatingIPs),
 			"createFloatingIp": o.createFloatingIP,
 			"deleteFloatingIp": o.deleteFloatingIP,
+
+			"listSecurityGroups":      list("security_groups", &o.securityGroups),
+			"createSecurityGroup":     o.createSecurityGroup,
+			"deleteSecurityGroup":     o.deleteSecurityGroup,
+			"createSecurityGroupRule": o.createSecurityGroupRule,
 		}},
 		api{prefix: "/octavia/v2", contract: contracts.LoadBalancer, signedIn: o.signedIn, handlers: map[string]handler{
 			"listProviders": func(*request) (int, any) {
@@ -185,6 +192,14 @@ func (o *OVN) AddNetwork(name, cidr string) (network, subnet string) {
 		"gateway_ip": prefix.Addr().Next().String(), "tags": []any{}, "service_types": []any{}, "host_routes": []any{},
 	})
 	return network, subnet
+}
+
+// Change sets attributes of a network: "port_security_enabled", "provider:physical_network" and
+// others.
+func (o *OVN) Change(network string, attributes map[string]any) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	maps.Copy(o.networks.get(network), attributes)
 }
 
 // AddRouter adds a router with interfaces in subnets and returns its id. external is the network
@@ -434,6 +449,114 @@ func (o *OVN) deleteFloatingIP(r *request) (int, any) {
 	return http.StatusNoContent, nil
 }
 
+func (o *OVN) createSecurityGroup(r *request) (int, any) {
+	body := decode[struct {
+		SecurityGroup struct{ Name, Description string } `json:"security_group"`
+	}](r).SecurityGroup
+	if strings.EqualFold(body.Name, "default") {
+		return fail(http.StatusConflict, "The name %q is reserved for the default security group", body.Name)
+	}
+	// the names are not unique
+	g := object{
+		"id": uuid.NewString(), "name": body.Name, "description": body.Description, "tenant_id": tenant,
+		"project_id": tenant, "revision_number": 1, "created_at": timestamp, "updated_at": timestamp, "tags": []any{},
+		"security_group_rules": []object{},
+	}
+	for _, version := range []string{"IPv4", "IPv6"} {
+		addRule(g, object{"direction": "egress", "ethertype": version})
+	}
+	o.securityGroups.add(g)
+	return http.StatusCreated, object{"security_group": g}
+}
+
+func addRule(group, given object) object {
+	rule := object{
+		"id": uuid.NewString(), "security_group_id": group["id"], "description": nil, "ethertype": "IPv4",
+		"remote_ip_prefix": nil, "port_range_min": nil, "port_range_max": nil, "protocol": nil, "remote_group_id": nil,
+	}
+	maps.Copy(rule, given)
+	group["security_group_rules"] = append(group["security_group_rules"].([]object), rule)
+	return rule
+}
+
+func (o *OVN) createSecurityGroupRule(r *request) (int, any) {
+	given := decode[struct {
+		Rule object `json:"security_group_rule"`
+	}](r).Rule
+	for _, name := range []string{"security_group_id", "remote_group_id"} {
+		if id := given[name]; id != nil && o.securityGroups.get(id) == nil {
+			return fail(http.StatusNotFound, "Security Group %v does not exist", id)
+		}
+	}
+	return http.StatusCreated, object{"security_group_rule": addRule(o.securityGroups.get(given["security_group_id"]), given)}
+}
+
+func (o *OVN) deleteSecurityGroup(r *request) (int, any) {
+	id := r.PathValue("security_group_id")
+	if o.securityGroups.get(id) == nil {
+		return fail(http.StatusNotFound, "Security Group %s does not exist", id)
+	}
+	for _, p := range o.ports.items {
+		if slices.Contains(p["security_groups"].([]any), any(id)) {
+			return fail(http.StatusBadRequest, "Security Group %s in use", id)
+		}
+	}
+	o.securityGroups.remove(id)
+	return http.StatusNoContent, nil
+}
+
+// refuses tells why the ports of a network cannot get security groups, "" when they can.
+func (o *OVN) refuses(network string, groups []uuid.UUID) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := o.networkNamed(network)
+	if n == nil {
+		return "ovirt-provider-ovn has no network " + network
+	}
+	if n["port_security_enabled"] != true {
+		return "network " + network + " has no port security"
+	}
+	for _, id := range groups {
+		if o.securityGroups.get(id.String()) == nil {
+			return "Security group " + id.String() + " does not exist"
+		}
+	}
+	return ""
+}
+
+func (o *OVN) networkNamed(name string) object {
+	for _, n := range o.networks.items {
+		if n["name"] == name {
+			return n
+		}
+	}
+	return nil
+}
+
+// plug adds the port of a virtual machine, unplug removes its ports.
+func (o *OVN) plug(vm, network string, groups []uuid.UUID) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := o.networkNamed(network)
+	if n == nil {
+		return
+	}
+	subnet := o.subnetOf(n["id"])
+	port := o.addPort("nic1", subnet, o.freeAddress(subnet), vm, "oVirt")
+	port["port_security_enabled"] = n["port_security_enabled"]
+	ids := []any{}
+	for _, id := range groups {
+		ids = append(ids, id.String())
+	}
+	port["security_groups"] = ids
+}
+
+func (o *OVN) unplug(vm string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ports.items = slices.DeleteFunc(o.ports.items, func(p object) bool { return p["device_id"] == vm })
+}
+
 // Objects names what clients have created and not deleted.
 func (o *OVN) Objects() []string {
 	o.mu.Lock()
@@ -441,7 +564,7 @@ func (o *OVN) Objects() []string {
 	var names []string
 	for kind, c := range map[string]*collection{
 		"load balancer": &o.loadBalancers, "listener": &o.listeners, "pool": &o.pools,
-		"health monitor": &o.healthMonitors,
+		"health monitor": &o.healthMonitors, "security group": &o.securityGroups,
 	} {
 		for _, item := range c.items {
 			names = append(names, fmt.Sprintf("%s %v", kind, item["name"]))

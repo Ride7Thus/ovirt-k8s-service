@@ -94,27 +94,22 @@ func (e ClusterStepState) Valid() bool {
 
 // Defines values for ClusterStepName.
 const (
-	ClusterStepNameAPIAvailable          ClusterStepName = "ApiAvailable"
-	ClusterStepNameAutoscalingAccess     ClusterStepName = "AutoscalingAccess"
-	ClusterStepNameAutoscalingConnection ClusterStepName = "AutoscalingConnection"
-	ClusterStepNameCertificates          ClusterStepName = "Certificates"
-	ClusterStepNameClusterNetwork        ClusterStepName = "ClusterNetwork"
-	ClusterStepNameControlPlaneGroup     ClusterStepName = "ControlPlaneGroup"
-	ClusterStepNameControlPlaneInit      ClusterStepName = "ControlPlaneInit"
-	ClusterStepNameControlPlaneJoin      ClusterStepName = "ControlPlaneJoin"
-	ClusterStepNameFloatingIP            ClusterStepName = "FloatingIP"
-	ClusterStepNameLoadBalancer          ClusterStepName = "LoadBalancer"
-	ClusterStepNameReady                 ClusterStepName = "Ready"
+	ClusterStepNameAPIAvailable      ClusterStepName = "ApiAvailable"
+	ClusterStepNameCertificates      ClusterStepName = "Certificates"
+	ClusterStepNameClusterNetwork    ClusterStepName = "ClusterNetwork"
+	ClusterStepNameControlPlaneGroup ClusterStepName = "ControlPlaneGroup"
+	ClusterStepNameControlPlaneInit  ClusterStepName = "ControlPlaneInit"
+	ClusterStepNameControlPlaneJoin  ClusterStepName = "ControlPlaneJoin"
+	ClusterStepNameFloatingIP        ClusterStepName = "FloatingIP"
+	ClusterStepNameLoadBalancer      ClusterStepName = "LoadBalancer"
+	ClusterStepNameReady             ClusterStepName = "Ready"
+	ClusterStepNameSecurityGroups    ClusterStepName = "SecurityGroups"
 )
 
 // Valid indicates whether the value is a known member of the ClusterStepName enum.
 func (e ClusterStepName) Valid() bool {
 	switch e {
 	case ClusterStepNameAPIAvailable:
-		return true
-	case ClusterStepNameAutoscalingAccess:
-		return true
-	case ClusterStepNameAutoscalingConnection:
 		return true
 	case ClusterStepNameCertificates:
 		return true
@@ -131,6 +126,8 @@ func (e ClusterStepName) Valid() bool {
 	case ClusterStepNameLoadBalancer:
 		return true
 	case ClusterStepNameReady:
+		return true
+	case ClusterStepNameSecurityGroups:
 		return true
 	default:
 		return false
@@ -544,10 +541,9 @@ type ClusterNetworkCreate struct {
 
 // ClusterResources The objects of the cluster in the other services; null until they are created
 type ClusterResources struct {
-	AutoscalingGroupID  *string `json:"autoscaling_group_id"`
-	FloatingIPID        *string `json:"floating_ip_id"`
-	KubernetesClusterID *string `json:"kubernetes_cluster_id"`
-	LoadBalancerID      *string `json:"load_balancer_id"`
+	AutoscalingGroupID *string `json:"autoscaling_group_id"`
+	FloatingIPID       *string `json:"floating_ip_id"`
+	LoadBalancerID     *string `json:"load_balancer_id"`
 }
 
 // ClusterStatus - `CREATING`: `progress` tells the step
@@ -563,12 +559,12 @@ type ClusterStep struct {
 	Message    *string    `json:"message"`
 	StartedAt  *time.Time `json:"started_at"`
 
-	// State `Skipped`: `ControlPlaneJoin` with one control plane node
+	// State `Skipped`: `SecurityGroups` on a network without port security, `ControlPlaneJoin` with one control plane node
 	State ClusterStepState `json:"state"`
 	Step  ClusterStepName  `json:"step"`
 }
 
-// ClusterStepState `Skipped`: `ControlPlaneJoin` with one control plane node
+// ClusterStepState `Skipped`: `SecurityGroups` on a network without port security, `ControlPlaneJoin` with one control plane node
 type ClusterStepState string
 
 // ClusterStepName defines model for ClusterStep.step.

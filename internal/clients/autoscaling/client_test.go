@@ -28,6 +28,7 @@ type world struct {
 	engine      *fake.Engine
 	ovn         *fake.OVN
 	autoscaling *fake.Autoscaling
+	account     *engine.Client
 	provider    *ovn.Client
 	client      *autoscaling.Client
 	template    uuid.UUID
@@ -41,9 +42,9 @@ func start(t *testing.T, timeout time.Duration) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	account := engine.New(w.engine.URL, fake.Username, fake.Password, web)
+	w.account = engine.New(w.engine.URL, fake.Username, fake.Password, web)
 	w.provider = ovn.New(w.ovn.Keystone(), fake.Username, fake.Password, web)
-	if w.client, err = autoscaling.New(w.autoscaling.URL, account.Token(), web); err != nil {
+	if w.client, err = autoscaling.New(w.autoscaling.URL, w.account.Token(), web); err != nil {
 		t.Fatal(err)
 	}
 	w.template = uuid.MustParse(w.engine.AddTemplate("ovks-1.37"))
@@ -67,19 +68,12 @@ func must[T any](t *testing.T) func(T, error) T {
 func (w *world) group(t *testing.T) autoscaling.Group {
 	t.Helper()
 	ctx := t.Context()
-	cluster := must[autoscaling.KubernetesCluster](t)(w.client.CreateKubernetesCluster(ctx, autoscaling.KubernetesClusterCreate{
-		Name: "prod", APIURL: "https://192.0.2.10:6443",
-	}))
-	if cluster.Status != autoscaling.KubernetesClusterStatusPending {
-		t.Errorf("a cluster without a token is %s", cluster.Status)
-	}
 	template := must[autoscaling.LaunchTemplate](t)(w.client.CreateLaunchTemplate(ctx, autoscaling.LaunchTemplateCreate{
 		Name: "prod-master", Version: autoscaling.LaunchTemplateData{TemplateID: w.template, CPU: to(2), MemoryGb: to(4)},
 	}))
 	return must[autoscaling.Group](t)(w.client.CreateGroup(ctx, autoscaling.GroupCreate{
 		Name: "prod-master", NamingTemplate: "prod-master", ClusterConfigurationProfileID: w.autoscaling.Profile,
-		LaunchTemplateID: template.ID, KubernetesNode: to(true), KubernetesClusterID: &cluster.ID,
-		MinSize: 0, MaxSize: 1, DesiredCapacity: 0, Tags: &map[string]string{"ovks-cluster": "1"},
+		LaunchTemplateID: template.ID, MinSize: 0, MaxSize: 1, DesiredCapacity: 0, Tags: &map[string]string{"ovks-cluster": "1"},
 	}))
 }
 
@@ -113,7 +107,6 @@ type received struct {
 	LifecycleTransition string
 	LifecycleHookName   string
 	EC2InstanceID       uuid.UUID `json:"EC2InstanceId"`
-	Token               string    `json:"LifecycleActionToken"`
 	InstanceToken       string
 }
 
@@ -199,7 +192,7 @@ func TestLifeOfAGroup(t *testing.T) {
 
 	// extended, the action outlives its first deadline
 	w.autoscaling.Advance(5 * time.Minute)
-	must[autoscaling.LifecycleAction](t)(w.client.ExtendLifecycleAction(ctx, secret.New(got[0].Token)))
+	must[autoscaling.LifecycleAction](t)(w.client.ExtendLifecycleAction(ctx, vm, "ovks-launching"))
 	w.autoscaling.Advance(6 * time.Minute)
 	w.autoscaling.Pass()
 	if got := w.states(t, group.ID); !slices.Equal(got, []string{"Pending:Wait"}) {
@@ -214,27 +207,44 @@ func TestLifeOfAGroup(t *testing.T) {
 	if got := w.states(t, group.ID); !slices.Equal(got, []string{"InService"}) {
 		t.Fatalf("states %v", got)
 	}
+	if _, err := w.client.ExtendLifecycleAction(ctx, vm, "ovks-launching"); !clients.IsNotFound(err) {
+		t.Errorf("extended after the end: %v", err)
+	}
 
-	if err := w.client.DeleteGroup(ctx, group.ID); err != nil {
+	if err := w.client.DeleteInstance(ctx, vm, autoscaling.DeleteInstanceParams{DecrementDesiredCapacity: to(true)}); err != nil {
 		t.Fatal(err)
 	}
 	w.autoscaling.Pass()
 	if got := messages(); len(got) != 1 || got[0].LifecycleHookName != "ovks-terminating" || got[0].EC2InstanceID != vm {
 		t.Errorf("messages: %+v", got)
 	}
-	if err := w.client.DeleteKubernetesCluster(ctx, *group.KubernetesClusterID); !clients.IsConflict(err) {
-		t.Errorf("a cluster in use was deleted: %v", err)
-	}
 	must[autoscaling.LifecycleAction](t)(w.client.CompleteLifecycleAction(ctx, vm, "ovks-terminating", "CONTINUE"))
 	w.autoscaling.Pass()
 	w.autoscaling.Pass()
+	if got := w.states(t, group.ID); len(got) != 0 {
+		t.Errorf("states %v", got)
+	}
+
+	// the machines of a deleted group go without the hooks
+	must[autoscaling.Group](t)(w.client.SetDesiredCapacity(ctx, group.ID, 1))
+	w.autoscaling.Pass()
+	if err := w.client.DeleteGroup(ctx, group.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.client.CreateGroup(ctx, autoscaling.GroupCreate{
+		Name: group.Name, NamingTemplate: "x", ClusterConfigurationProfileID: w.autoscaling.Profile, LaunchTemplateID: group.LaunchTemplateID,
+	}); !clients.IsConflict(err) || !strings.HasSuffix(err.Error(), "(being deleted)") {
+		t.Errorf("the name of a group being deleted: %v", err)
+	}
+	w.autoscaling.Pass()
+	w.autoscaling.Pass()
+	if got := messages(); len(got) != 0 {
+		t.Errorf("messages: %+v", got)
+	}
 	if _, err := w.client.Group(ctx, group.ID); !clients.IsNotFound(err) {
 		t.Errorf("the group is still there: %v", err)
 	}
 	if err := w.client.DeleteLaunchTemplate(ctx, group.LaunchTemplateID); err != nil {
-		t.Error(err)
-	}
-	if err := w.client.DeleteKubernetesCluster(ctx, *group.KubernetesClusterID); err != nil {
 		t.Error(err)
 	}
 	if objects := w.autoscaling.Objects(); len(objects) != 0 {
@@ -261,23 +271,56 @@ func TestAbandoned(t *testing.T) {
 	}
 }
 
+func TestSecurityGroups(t *testing.T) {
+	w := start(t, clients.Timeout)
+	ctx := t.Context()
+	network, _ := w.ovn.AddNetwork("k8s", "10.0.0.0/24")
+	profile := must[engine.VnicProfile](t)(w.account.VnicProfile(ctx, w.engine.AddVnicProfile("nodes", "k8s")))
+	nodes := must[ovn.SecurityGroup](t)(w.provider.CreateSecurityGroup(ctx, ovn.SecurityGroupCreate{Name: "prod"}))
+	group := w.group(t)
+	interfaces := func(group string) autoscaling.GroupUpdate {
+		return autoscaling.GroupUpdate{NetworkInterfaces: &[]autoscaling.NetworkInterface{{
+			Nic: "nic1", NetworkID: uuid.MustParse(profile.NetworkID), SecurityGroupIds: &[]uuid.UUID{uuid.MustParse(group)},
+		}}}
+	}
+	if _, err := w.client.UpdateGroup(ctx, group.ID, interfaces(nodes.ID)); err == nil || !strings.Contains(err.Error(), "no port security") {
+		t.Errorf("a network without port security: %v", err)
+	}
+	w.ovn.Change(network, map[string]any{"port_security_enabled": true})
+	if _, err := w.client.UpdateGroup(ctx, group.ID, interfaces(uuid.NewString())); err == nil {
+		t.Error("an unknown security group is accepted")
+	}
+	must[autoscaling.Group](t)(w.client.UpdateGroup(ctx, group.ID, interfaces(nodes.ID)))
+	must[autoscaling.Group](t)(w.client.SetDesiredCapacity(ctx, group.ID, 1))
+	w.autoscaling.Pass()
+
+	vm := must[[]autoscaling.Instance](t)(w.client.GroupInstances(ctx, group.ID))[0].InstanceID
+	if ports := must[[]ovn.Port](t)(w.provider.Ports(ctx, ovn.Filter{"device_id": vm.String()})); len(ports) != 1 {
+		t.Errorf("ports %+v", ports)
+	}
+	if err := w.provider.DeleteSecurityGroup(ctx, nodes.ID); err == nil {
+		t.Error("a security group in use was deleted")
+	}
+	if err := w.client.DeleteGroup(ctx, group.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.autoscaling.Pass()
+	w.autoscaling.Pass()
+	if err := w.provider.DeleteSecurityGroup(ctx, nodes.ID); err != nil {
+		t.Error(err)
+	}
+}
+
 // A field that is not given must not be sent: null has a meaning of its own.
 func TestUpdateChangesWhatIsGiven(t *testing.T) {
 	w := start(t, clients.Timeout)
 	group := w.group(t)
 	changed := must[autoscaling.Group](t)(w.client.UpdateGroup(t.Context(), group.ID, autoscaling.GroupUpdate{MaxSize: to(5)}))
-	if changed.MaxSize != 5 || changed.KubernetesClusterID == nil || changed.Tags == nil || (*changed.Tags)["ovks-cluster"] != "1" {
+	if changed.MaxSize != 5 || changed.NamingTemplate != "prod-master" || changed.Tags == nil || (*changed.Tags)["ovks-cluster"] != "1" {
 		t.Errorf("group %+v", changed)
 	}
-	cluster := must[autoscaling.KubernetesCluster](t)(w.client.UpdateKubernetesCluster(t.Context(), *group.KubernetesClusterID,
-		autoscaling.KubernetesClusterUpdate{Token: to("made-up")}))
-	if cluster.Status != autoscaling.KubernetesClusterStatusReady || !cluster.TokenSet || cluster.Name != "prod" {
-		t.Errorf("cluster %+v", cluster)
-	}
-	encoded, err := json.Marshal([]any{
-		autoscaling.GroupUpdate{}, autoscaling.KubernetesClusterUpdate{}, autoscaling.NotificationTargetUpdate{},
-	})
-	if err != nil || string(encoded) != "[{},{},{}]" {
+	encoded, err := json.Marshal([]any{autoscaling.GroupUpdate{}, autoscaling.NotificationTargetUpdate{}})
+	if err != nil || string(encoded) != "[{},{}]" {
 		t.Errorf("empty changes are sent as %s", encoded)
 	}
 }
@@ -307,8 +350,8 @@ func TestExpiredToken(t *testing.T) {
 	w.engine.ExpireTokens()
 	w.engine.Forget()
 	w.autoscaling.Forget()
-	if _, err := w.client.CreateKubernetesCluster(t.Context(), autoscaling.KubernetesClusterCreate{
-		Name: "second", APIURL: "https://192.0.2.11:6443",
+	if _, err := w.client.CreateLaunchTemplate(t.Context(), autoscaling.LaunchTemplateCreate{
+		Name: "second", Version: autoscaling.LaunchTemplateData{TemplateID: w.template},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -326,18 +369,18 @@ func TestFailures(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := start(t, 300*time.Millisecond)
-			w.autoscaling.Fail("create_kubernetes_cluster", fault)
-			body := autoscaling.KubernetesClusterCreate{Name: "prod", APIURL: "https://192.0.2.10:6443"}
-			if _, err := w.client.CreateKubernetesCluster(t.Context(), body); !clients.OutcomeUnknown(err) {
+			w.autoscaling.Fail("create_launch_template", fault)
+			body := autoscaling.LaunchTemplateCreate{Name: "prod", Version: autoscaling.LaunchTemplateData{TemplateID: w.template}}
+			if _, err := w.client.CreateLaunchTemplate(t.Context(), body); !clients.OutcomeUnknown(err) {
 				t.Errorf("got %v", err)
 			}
 			if got := w.autoscaling.Changes(); len(got) != 1 {
 				t.Errorf("sent %d times", len(got))
 			}
-			if got := must[[]autoscaling.KubernetesCluster](t)(w.client.KubernetesClusters(t.Context())); len(got) != 1 {
-				t.Errorf("clusters %+v", got)
+			if got := must[[]autoscaling.LaunchTemplate](t)(w.client.LaunchTemplates(t.Context())); len(got) != 1 {
+				t.Errorf("templates %+v", got)
 			}
-			if _, err := w.client.CreateKubernetesCluster(t.Context(), body); !clients.IsConflict(err) || clients.OutcomeUnknown(err) {
+			if _, err := w.client.CreateLaunchTemplate(t.Context(), body); !clients.IsConflict(err) || clients.OutcomeUnknown(err) {
 				t.Errorf("once more: %v", err)
 			}
 		})
