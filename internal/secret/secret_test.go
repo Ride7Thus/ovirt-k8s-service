@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/sirupsen/logrus"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 )
 
@@ -20,15 +22,23 @@ func TestSecretIsNeverPrinted(t *testing.T) {
 	h := holder{Token: secret.New(value)}
 
 	var logs bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	logger.Info("direct", "token", h.Token)
-	logger.Info("nested", "holder", h)
+	logger, err := logging.New(&logs, "info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger.WithField("token", h.Token).Info("direct")
+	logger.WithField("holder", h).Info("nested")
+	logger.Infof("in the message: %v %+v", h.Token, h)
+	var text bytes.Buffer // the other format of logrus
+	logger.SetOutput(&text)
+	logger.SetFormatter(&logrus.TextFormatter{})
+	logger.WithField("token", h.Token).WithField("holder", h).Info("text")
 
 	encoded, err := json.Marshal(h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	outputs := map[string]string{"log": logs.String(), "json": string(encoded)}
+	outputs := map[string]string{"log": logs.String(), "text log": text.String(), "json": string(encoded)}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x"} {
 		outputs[verb] = fmt.Sprintf(verb, h.Token)
 		outputs["struct "+verb] = fmt.Sprintf(verb, h)

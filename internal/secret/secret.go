@@ -1,10 +1,7 @@
 // Package secret keeps passwords, tokens and keys out of logs, errors and JSON.
 package secret
 
-import (
-	"fmt"
-	"log/slog"
-)
+import "fmt"
 
 const mask = "***"
 
@@ -34,8 +31,5 @@ func (t Text) String() string { return t.masked() }
 // Format masks the secret for every verb of fmt, %#v and %x included.
 func (t Text) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(t.masked())) }
 
-// MarshalText masks the secret in JSON and other encodings.
+// MarshalText masks the secret in JSON, the log included, and in other encodings.
 func (t Text) MarshalText() ([]byte, error) { return []byte(t.masked()), nil }
-
-// LogValue masks the secret in slog.
-func (t Text) LogValue() slog.Value { return slog.StringValue(t.masked()) }

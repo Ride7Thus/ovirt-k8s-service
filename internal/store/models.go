@@ -1,0 +1,158 @@
+package store
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+)
+
+// The rows of the tables. The migrations define the tables, not these models (no AutoMigrate): a
+// change needs both, and a test compares them.
+//
+// A field with a default takes it when it is zero at an insert. An update by a struct leaves out
+// its zero fields: name the columns, Select("status", "status_reason").Updates(&row).
+
+// KubernetesVersion is a version of the catalog.
+type KubernetesVersion struct {
+	Version    string `gorm:"primaryKey"`
+	Patch      string
+	TemplateID uuid.UUID
+	Status     openapi.KubernetesVersionStatus
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+// Cluster is a cluster: what the user wants and what there is.
+type Cluster struct {
+	ID uuid.UUID `gorm:"primaryKey"`
+	// ShortID names the objects in the other services: ovks-<ShortID>-...
+	ShortID string
+	Name    string
+
+	KubernetesVersion      string
+	ControlPlaneReplicas   int32
+	ControlPlaneCPU        int32
+	ControlPlaneMemoryGB   int32 `gorm:"column:control_plane_memory_gb"`
+	ControlPlaneDiskSizeGB int32 `gorm:"column:control_plane_disk_size_gb"`
+	VnicProfileID          uuid.UUID
+	SubnetID               uuid.UUID
+	VipSubnetID            *uuid.UUID
+	ExternalNetworkID      uuid.UUID
+	PodCIDR                string `gorm:"column:pod_cidr"`
+	ServiceCIDR            string `gorm:"column:service_cidr"`
+	OvirtClusterID         *uuid.UUID
+	SSHAuthorizedKeys      []string `gorm:"column:ssh_authorized_keys;serializer:json;default:'[]'"`
+	DeletionProtection     bool
+	Tags                   map[string]string `gorm:"serializer:json;default:'{}'"`
+
+	Status          openapi.ClusterStatus
+	StatusReason    *string
+	Endpoint        *string
+	CACertificate   *string `gorm:"column:ca_certificate"`
+	PlatformVersion *string
+	Issues          []openapi.HealthIssue `gorm:"serializer:json;default:'[]'"`
+	// APISeenAt is the first answer of the Kubernetes API; from then on the init role never moves
+	APISeenAt *time.Time `gorm:"column:api_seen_at"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// ClusterStep is a step of the creation of a cluster.
+type ClusterStep struct {
+	ClusterID  uuid.UUID               `gorm:"primaryKey"`
+	Step       openapi.ClusterStepName `gorm:"primaryKey"`
+	State      openapi.ClusterStepState
+	StartedAt  *time.Time
+	FinishedAt *time.Time
+	Message    *string
+}
+
+// clusterSecret is a private key or a token of a cluster. Only this package sees the row: use
+// SetClusterSecret and ClusterSecret.
+type clusterSecret struct {
+	ClusterID uuid.UUID `gorm:"primaryKey"`
+	Name      string    `gorm:"primaryKey"`
+	// Value is encrypted (internal/seal)
+	Value     []byte
+	UpdatedAt time.Time
+}
+
+// NodeGroup is a group of workers.
+type NodeGroup struct {
+	ID             uuid.UUID `gorm:"primaryKey"`
+	ClusterID      uuid.UUID
+	Name           string
+	MinSize        int32
+	DesiredSize    int32
+	MaxSize        int32
+	CPU            int32
+	MemoryGB       int32             `gorm:"column:memory_gb"`
+	DiskSizeGB     int32             `gorm:"column:disk_size_gb"`
+	Labels         map[string]string `gorm:"serializer:json;default:'{}'"`
+	Taints         []openapi.Taint   `gorm:"serializer:json;default:'[]'"`
+	OvirtClusterID *uuid.UUID
+	VnicProfileID  *uuid.UUID
+	Status         openapi.NodeGroupStatus
+	StatusReason   *string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// Node is a VM of a cluster.
+type Node struct {
+	VMID      uuid.UUID `gorm:"column:vm_id;primaryKey"`
+	ClusterID uuid.UUID
+	// NodeGroupID is nil for the control plane
+	NodeGroupID *uuid.UUID
+	Name        string
+	Role        openapi.NodeRole
+	// IsInit marks the control plane node that runs `kubeadm init`; the database allows one
+	IsInit           bool
+	BootstrapState   openapi.NodeBootstrapState
+	BootstrapMessage *string
+	// BootstrapKeyHash is the SHA-256 of the bootstrap key
+	BootstrapKeyHash []byte
+	LifecycleState   *string
+	// LifecycleToken is the one of the open lifecycle action, encrypted (internal/seal)
+	LifecycleToken  []byte
+	KubernetesReady bool
+	KubeletVersion  *string
+	InternalIP      *string `gorm:"column:internal_ip"`
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// Resource is an object in another service. It is stored before the object is created, without
+// ExternalID.
+type Resource struct {
+	ID        int64 `gorm:"primaryKey"`
+	ClusterID uuid.UUID
+	// NodeGroupID is nil for an object of the cluster itself
+	NodeGroupID *uuid.UUID
+	Kind        string
+	Name        string
+	ExternalID  *string
+	Step        string
+	CreatedAt   time.Time
+}
+
+// Event is something that happened to a cluster.
+type Event struct {
+	ID         int64 `gorm:"primaryKey"`
+	ClusterID  uuid.UUID
+	Time       time.Time `gorm:"default:now()"`
+	Type       openapi.EventType
+	Reason     string
+	Message    string
+	ResourceID *string
+	UserName   *string
+}
+
+// controllerLease is the one row that names the active controller, see Lease.
+type controllerLease struct {
+	ID        int16 `gorm:"primaryKey;autoIncrement:false"`
+	Holder    string
+	ExpiresAt time.Time
+}

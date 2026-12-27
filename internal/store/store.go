@@ -1,0 +1,179 @@
+// Package store keeps the state of the service in PostgreSQL. The queries go through GORM
+// with the models of models.go; the tables come from the migrations.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
+	"gorm.io/gorm/schema"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/seal"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
+)
+
+// ErrNotFound tells that there is no such row.
+var ErrNotFound = errors.New("not found")
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+var validSchema = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
+// a table is named as its model: Cluster is cluster, not clusters
+var namingStrategy = schema.NamingStrategy{SingularTable: true}
+
+// Store is the database of the service.
+type Store struct {
+	pool   *sql.DB
+	db     *gorm.DB
+	schema string
+	keys   *seal.Keys
+}
+
+// Open connects to the database. The tables are in a schema of their own, so that the database
+// may be the one of the engine.
+func Open(ctx context.Context, url secret.Text, schemaName string, keys *seal.Keys) (*Store, error) {
+	if !url.IsSet() {
+		return nil, errors.New("[DATABASE] url is not set")
+	}
+	if !validSchema.MatchString(schemaName) {
+		return nil, errors.New("[DATABASE] schema must be lowercase letters, digits and '_'")
+	}
+	config, err := pgx.ParseConfig(url.Reveal())
+	if err != nil {
+		// the error itself may show a part of the URL
+		return nil, errors.New("[DATABASE] url is not a PostgreSQL URL: postgresql://<user>:<password>@<host>/<database>")
+	}
+	config.RuntimeParams["search_path"] = schemaName
+	config.RuntimeParams["application_name"] = "ovirt-k8s-service"
+	pool := stdlib.OpenDB(*config)
+	// more than one: migrate holds one connection and works on another
+	pool.SetMaxOpenConns(10)
+	pool.SetMaxIdleConns(4)
+	pool.SetConnMaxLifetime(time.Hour)
+	if err := pool.PingContext(ctx); err != nil {
+		_ = pool.Close()
+		return nil, fmt.Errorf("the database: %w", err)
+	}
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{
+		NamingStrategy: namingStrategy,
+		// every error is returned; the log of GORM would show the values of the queries
+		Logger: logger.Discard,
+		// what the database keeps
+		NowFunc: func() time.Time { return time.Now().UTC().Truncate(time.Microsecond) },
+		// gorm.ErrDuplicatedKey instead of a code of PostgreSQL
+		TranslateError:       true,
+		DisableAutomaticPing: true,
+	})
+	if err != nil {
+		_ = pool.Close()
+		return nil, fmt.Errorf("the database: %w", err)
+	}
+	return &Store{pool: pool, db: db, schema: schemaName, keys: keys}, nil
+}
+
+// Close closes the connections.
+func (s *Store) Close() { _ = s.pool.Close() }
+
+// Migrate brings the tables to the version of this service. Instances that start together do it
+// one after another.
+func (s *Store) Migrate(ctx context.Context) error {
+	return s.migrate(ctx, func(p *goose.Provider) error {
+		current, target, err := p.GetVersions(ctx)
+		if err != nil {
+			return err
+		}
+		if current > target {
+			return fmt.Errorf("the tables are of a newer version of the service (%d, this one knows %d): "+
+				"install that version or restore a backup", current, target)
+		}
+		_, err = p.Up(ctx)
+		return err
+	})
+}
+
+func (s *Store) migrate(ctx context.Context, action func(*goose.Provider) error) error {
+	conn, err := s.pool.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("the database: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock(hashtext($1))", "ovirt-k8s-service/"+s.schema); err != nil {
+		return fmt.Errorf("the lock of the migrations: %w", err)
+	}
+	// without the lock the connection must not go back to the pool as if nothing had happened
+	defer func() {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock_all()"); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+
+	// CREATE SCHEMA IF NOT EXISTS needs the right to create one even when it is there
+	var exists bool
+	if err := conn.QueryRowContext(ctx, "SELECT to_regnamespace($1) IS NOT NULL", s.schema).Scan(&exists); err != nil {
+		return fmt.Errorf("the schema %s: %w", s.schema, err)
+	}
+	if !exists {
+		if _, err := conn.ExecContext(ctx, "CREATE SCHEMA "+pgx.Identifier{s.schema}.Sanitize()); err != nil {
+			return fmt.Errorf("the schema %s: %w", s.schema, err)
+		}
+	}
+
+	files, err := fs.Sub(migrations, "migrations")
+	if err != nil {
+		return err
+	}
+	provider, err := goose.NewProvider(goose.DialectPostgres, s.pool, files)
+	if err != nil {
+		return fmt.Errorf("the migrations: %w", err)
+	}
+	if err := action(provider); err != nil {
+		return fmt.Errorf("the migrations: %w", err)
+	}
+	return nil
+}
+
+// SetClusterSecret stores a secret of a cluster, encrypted.
+func (s *Store) SetClusterSecret(ctx context.Context, cluster uuid.UUID, name string, value secret.Text) error {
+	row := clusterSecret{
+		ClusterID: cluster, Name: name,
+		Value: s.keys.Seal([]byte(value.Reveal()), "cluster_secret", cluster.String(), name),
+	}
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "cluster_id"}, {Name: "name"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
+	}).Create(&row).Error
+}
+
+// ClusterSecret returns a secret of a cluster, or ErrNotFound.
+func (s *Store) ClusterSecret(ctx context.Context, cluster uuid.UUID, name string) (secret.Text, error) {
+	var row clusterSecret
+	err := s.db.WithContext(ctx).Where("cluster_id = ? AND name = ?", cluster, name).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return secret.Text{}, ErrNotFound
+	}
+	if err != nil {
+		return secret.Text{}, err
+	}
+	value, err := s.keys.Open(row.Value, "cluster_secret", cluster.String(), name)
+	if err != nil {
+		return secret.Text{}, err
+	}
+	return secret.New(string(value)), nil
+}

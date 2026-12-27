@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +44,14 @@ func open() map[string]Authenticator {
 	return map[string]Authenticator{"userToken": pass, "instanceToken": pass, "webhookSignature": pass}
 }
 
+// info are handlers that can answer /v1/info.
+func info(active bool, err error) handlers {
+	return handlers{Options: Options{
+		Logger:           logging.Discard(),
+		ControllerActive: func(context.Context) (bool, error) { return active, err },
+	}}
+}
+
 func newTest(t *testing.T, logs io.Writer, authenticators map[string]Authenticator, s openapi.StrictServerInterface) http.Handler {
 	t.Helper()
 	logger, err := logging.New(logs, "debug")
@@ -69,7 +79,7 @@ func call(t *testing.T, handler http.Handler, method, path, body string) *httpte
 
 func TestPaths(t *testing.T) {
 	var logs bytes.Buffer
-	handler := newTest(t, &logs, nil, handlers{})
+	handler := newTest(t, &logs, nil, info(true, nil))
 	for _, c := range []struct {
 		path   string
 		status int
@@ -92,7 +102,7 @@ func TestPaths(t *testing.T) {
 
 // Without an authenticator nothing but the information is open, whatever the request looks like.
 func TestClosedWithoutAuthorization(t *testing.T) {
-	handler := newTest(t, io.Discard, nil, handlers{})
+	handler := newTest(t, io.Discard, nil, info(true, nil))
 	all, err := operations()
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +155,7 @@ func (s *userServer) ListClusters(ctx context.Context, _ openapi.ListClustersReq
 }
 
 func TestInfoMatchesContract(t *testing.T) {
-	answer := call(t, newTest(t, io.Discard, nil, handlers{}), http.MethodGet, "/v1/info", "")
+	answer := call(t, newTest(t, io.Discard, nil, info(true, nil)), http.MethodGet, "/v1/info", "")
 	all, err := operations()
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +175,18 @@ func TestInfoMatchesContract(t *testing.T) {
 		return
 	}
 	t.Error("no getInfo")
+}
+
+func TestInfoTellsTheController(t *testing.T) {
+	for _, c := range []struct {
+		active bool
+		err    error
+	}{{true, nil}, {false, nil}, {false, errors.New("no database")}} {
+		answer := call(t, newTest(t, io.Discard, nil, info(c.active, c.err)), http.MethodGet, "/v1/info", "")
+		if want := fmt.Sprintf(`"healthy":%t`, c.active); answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), want) {
+			t.Errorf("%v: %d %s", c, answer.Code, answer.Body)
+		}
+	}
 }
 
 const minimalCluster = `{"name":"prod","kubernetes_version":"1.37","network":{"vnic_profile_id":"` + id +

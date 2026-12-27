@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
@@ -13,14 +14,24 @@ import (
 var controlPlaneReplicas = []int32{1}
 
 // handlers are the operations of the contract. A request reaches them authorized and valid.
-type handlers struct{ unimplemented }
+type handlers struct {
+	unimplemented
+	Options
+}
 
-// GetInfo tells the truth about today: there is no controller and no client of another service.
-func (handlers) GetInfo(context.Context, openapi.GetInfoRequestObject) (openapi.GetInfoResponseObject, error) {
+// GetInfo answers without the database too: then no controller can be active. There is no client
+// of another service yet, so no dependencies.
+func (h handlers) GetInfo(ctx context.Context, _ openapi.GetInfoRequestObject) (openapi.GetInfoResponseObject, error) {
+	asking, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	active, err := h.ControllerActive(asking)
+	if err != nil {
+		h.Logger.WithError(err).Warn("the state of the controller is not known")
+	}
 	return openapi.GetInfo200JSONResponse{
 		Version:              version.Version,
 		Commit:               version.Commit,
-		Controller:           openapi.ControllerInfo{Healthy: false},
+		Controller:           openapi.ControllerInfo{Healthy: active},
 		Dependencies:         []openapi.Dependency{},
 		ControlPlaneReplicas: controlPlaneReplicas,
 	}, nil

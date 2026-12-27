@@ -3,12 +3,14 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/sirupsen/logrus"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
@@ -20,9 +22,11 @@ const maxBody = 1 << 20
 
 // Options is what the API works with.
 type Options struct {
-	Logger *slog.Logger
+	Logger *logrus.Logger
 	// Started is when the service started
 	Started time.Time
+	// ControllerActive tells whether an instance of the service has the active controller
+	ControllerActive func(context.Context) (bool, error)
 	// Authenticators by the name of a security scheme of the contract. An operation none of
 	// whose schemes is here cannot be called.
 	Authenticators map[string]Authenticator
@@ -45,7 +49,9 @@ type api struct {
 }
 
 // New returns the handler of all paths.
-func New(options Options) (http.Handler, error) { return newHandler(options, handlers{}) }
+func New(options Options) (http.Handler, error) {
+	return newHandler(options, handlers{Options: options})
+}
 
 func newHandler(options Options, server openapi.StrictServerInterface) (http.Handler, error) {
 	a := &api{Options: options}
@@ -137,7 +143,7 @@ func (a *api) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &tooLarge):
 		a.writeJSON(w, http.StatusRequestEntityTooLarge, openapi.Error{Detail: "The request is too large"})
 	default:
-		a.Logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		a.Logger.WithError(err).WithFields(logrus.Fields{"method": r.Method, "path": r.URL.Path}).Error("request failed")
 		a.writeJSON(w, http.StatusInternalServerError, openapi.Error{Detail: "Internal error"})
 	}
 }
@@ -146,7 +152,7 @@ func (a *api) writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
-		a.Logger.Debug("the answer was not sent", "error", err)
+		a.Logger.WithError(err).Debug("the answer was not sent")
 	}
 }
 
@@ -163,16 +169,18 @@ func (r *statusRecorder) WriteHeader(status int) {
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // logRequests logs the path without the query, and never headers or bodies: they hold tokens.
-func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
+func logRequests(logger *logrus.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(recorder, r)
-		level := slog.LevelInfo
+		level := logrus.InfoLevel
 		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
-			level = slog.LevelDebug
+			level = logrus.DebugLevel
 		}
-		logger.Log(r.Context(), level, "request", "method", r.Method, "path", r.URL.Path,
-			"status", recorder.status, "duration_ms", time.Since(start).Milliseconds())
+		logger.WithFields(logrus.Fields{
+			"method": r.Method, "path": r.URL.Path,
+			"status": recorder.status, "duration_ms": time.Since(start).Milliseconds(),
+		}).Log(level, "request")
 	})
 }

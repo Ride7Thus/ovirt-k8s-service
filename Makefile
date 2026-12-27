@@ -17,6 +17,8 @@ GOARCH ?=
 
 GO_IMAGE ?= docker.io/library/golang:1.27
 LINT_IMAGE ?= docker.io/golangci/golangci-lint:v2.16
+# the oldest one an engine comes with, and the newest
+PG_VERSIONS := 12 18
 OAPI_CODEGEN := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.9.0
 
 # The caches: a named volume, or .cache/ with docker on Linux, where the container runs as the
@@ -42,12 +44,12 @@ run = $(ENGINE) run --rm $(TTY) $(USER_FLAGS) -v $(CURDIR):/work:z -v $(CACHE):/
 	-e GOFLAGS=-buildvcs=false $(if $(GOARCH),-e GOARCH=$(GOARCH)) $(1)
 
 .DEFAULT_GOAL := help
-.PHONY: help check lint generate fmt test build image rpm shell clean
+.PHONY: help check lint generate fmt test test-db build image rpm shell clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
 
-check: lint test ## Lint and tests, as CI runs them
+check: lint test test-db ## Lint and tests, as CI runs them
 
 # $(call generate,<file>): the Go code of the contract
 generate = go run $(OAPI_CODEGEN) -config api/openapi/codegen.yaml -o $(1) api/openapi/ovks-v1.yaml
@@ -66,6 +68,18 @@ fmt: ## Format the Go code
 
 test: ## Unit tests with the race detector
 	$(call run,$(GO_IMAGE)) go test -race ./...
+
+test-db: $(PG_VERSIONS:%=test-db-%) ## Tests of the database, with PostgreSQL $(PG_VERSIONS)
+
+# the tests share the network of a PostgreSQL that lives as long as they run
+test-db-%:
+	@pg=$$($(ENGINE) run -d --rm -e POSTGRES_HOST_AUTH_METHOD=trust docker.io/library/postgres:$* -c fsync=off) && \
+	trap "$(ENGINE) rm -f -v $$pg > /dev/null" EXIT && \
+	i=0; until $(ENGINE) exec $$pg pg_isready -q -h 127.0.0.1; do \
+		i=$$((i + 1)); [ $$i -lt 60 ] || { $(ENGINE) logs $$pg; exit 1; }; sleep 0.5; done; \
+	echo "PostgreSQL $*"; \
+	$(call run,--network container:$$pg -e OVKS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1/postgres \
+		$(GO_IMAGE)) go test -race -count=1 ./internal/store
 
 build: ## Static binaries in dist/ (GOARCH=amd64 to cross-build)
 	$(call run,$(GO_IMAGE)) sh -euc 'mkdir -p dist; for c in $(CMDS); do \

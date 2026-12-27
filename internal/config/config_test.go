@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +52,24 @@ func TestLaterSourcesWin(t *testing.T) {
 	write(t, filepath.Join(dir, "conf.d", "99-ignored.conf.rpmsave"), "[API]\nport = 9\n")
 	check("10.0.0.1:1004")
 	check("10.0.0.1:1005", "OVIRT_K8S_SERVICE__API__PORT=1005", "PATH=/bin")
+}
+
+func TestDatabase(t *testing.T) {
+	c, _, err := config.Load(t.TempDir(), t.TempDir(), []string{
+		"OVIRT_K8S_SERVICE__DATABASE__URL=postgresql://u:hunter2@h/db?sslmode=disable",
+		"OVIRT_K8S_SERVICE__DATABASE__SECRET_KEY_FILE=/run/secrets/key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.Database
+	if d.URL.Reveal() != "postgresql://u:hunter2@h/db?sslmode=disable" || d.SecretKeyFile != "/run/secrets/key" ||
+		d.Schema != "ovirt_k8s_service" {
+		t.Errorf("%+v", d)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", c), "hunter2") {
+		t.Error("the configuration shows the password")
+	}
 }
 
 func TestUnknownOptionsAreWarnings(t *testing.T) {

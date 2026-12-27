@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -19,13 +18,22 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
+
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/httpapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/seal"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/version"
 )
 
-const shutdownTimeout = 20 * time.Second
+const (
+	startTimeout    = time.Minute
+	shutdownTimeout = 20 * time.Second
+	leaseTTL        = 30 * time.Second
+)
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -69,8 +77,15 @@ func run(args []string) error {
 	return serve(ctx, logger, cfg)
 }
 
-func serve(ctx context.Context, logger *slog.Logger, cfg *config.Config) error {
-	handler, err := httpapi.New(httpapi.Options{Logger: logger, Started: time.Now()})
+func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error {
+	database, err := openStore(ctx, cfg.Database)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	handler, err := httpapi.New(httpapi.Options{
+		Logger: logger, Started: time.Now(), ControllerActive: database.ControllerActive,
+	})
 	if err != nil {
 		return err
 	}
@@ -78,14 +93,26 @@ func serve(ctx context.Context, logger *slog.Logger, cfg *config.Config) error {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
-		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+		ErrorLog:          logging.Standard(logger),
 	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.API.Address())
 	if err != nil {
 		return err
 	}
-	logger.Info("started", "version", version.Version, "commit", version.Commit,
-		"address", listener.Addr().String())
+	logger.WithFields(logrus.Fields{
+		"version": version.Version, "commit": version.Commit, "address": listener.Addr().String(),
+	}).Info("started")
+
+	controlling, stopController := context.WithCancel(ctx)
+	controllerDone := make(chan struct{})
+	go func() {
+		defer close(controllerDone)
+		lease := &store.Lease{Store: database, Logger: logger, Holder: holder(), TTL: leaseTTL}
+		// the passes over the clusters come here
+		lease.Run(controlling, func(ctx context.Context) { <-ctx.Done() })
+	}()
+	// before the database is closed: the lease is given up in it
+	defer func() { stopController(); <-controllerDone }()
 
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()
@@ -99,6 +126,34 @@ func serve(ctx context.Context, logger *slog.Logger, cfg *config.Config) error {
 	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 	return server.Shutdown(stopping)
+}
+
+// openStore opens the database and brings its tables up to date.
+func openStore(ctx context.Context, cfg config.Database) (*store.Store, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	keys, err := seal.Load(cfg.SecretKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	database, err := store.Open(ctx, cfg.URL, cfg.Schema, keys)
+	if err != nil {
+		return nil, err
+	}
+	if err := database.Migrate(ctx); err != nil {
+		database.Close()
+		return nil, err
+	}
+	return database, nil
+}
+
+// holder names this run of the service in the controller lease.
+func holder() string {
+	host, err := os.Hostname()
+	if err != nil {
+		host = "unknown"
+	}
+	return host + "/" + uuid.NewString()
 }
 
 func healthcheck(ctx context.Context, api config.API) error {

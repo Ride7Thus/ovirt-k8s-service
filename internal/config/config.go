@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 )
 
 const (
@@ -31,8 +33,9 @@ const (
 
 // Config is all settings of the service.
 type Config struct {
-	API     API
-	Logging Logging
+	API      API
+	Database Database
+	Logging  Logging
 }
 
 // API is where the HTTP API listens.
@@ -43,6 +46,15 @@ type API struct {
 
 // Address is the listen address.
 func (a API) Address() string { return net.JoinHostPort(a.Host, strconv.Itoa(a.Port)) }
+
+// Database is where the service keeps its state.
+type Database struct {
+	// URL has the password
+	URL    secret.Text
+	Schema string
+	// SecretKeyFile has the keys of the secrets in the database
+	SecretKeyFile string
+}
 
 // Logging is the log of the service.
 type Logging struct{ Level string }
@@ -66,6 +78,18 @@ var settings = map[string]setter{
 		c.API.Port = port
 		return nil
 	},
+	"database/url": func(c *Config, v string) error {
+		c.Database.URL = secret.New(v)
+		return nil
+	},
+	"database/schema": func(c *Config, v string) error {
+		c.Database.Schema = v
+		return nil
+	},
+	"database/secret-key-file": func(c *Config, v string) error {
+		c.Database.SecretKeyFile = v
+		return nil
+	},
 	"logging/level": func(c *Config, v string) error {
 		c.Logging.Level = v
 		return nil
@@ -75,8 +99,9 @@ var settings = map[string]setter{
 func defaults() *Config {
 	return &Config{
 		// behind the Apache of the engine at /ovirt-k8s-service-api/
-		API:     API{Host: "127.0.0.1", Port: 8096},
-		Logging: Logging{Level: "info"},
+		API:      API{Host: "127.0.0.1", Port: 8096},
+		Database: Database{Schema: "ovirt_k8s_service", SecretKeyFile: filepath.Join(DefaultDir, "secret.key")},
+		Logging:  Logging{Level: "info"},
 	}
 }
 

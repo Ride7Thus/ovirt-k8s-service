@@ -18,7 +18,7 @@ Kubernetes API from [ovirt-provider-ovn](https://github.com/Ride7Thus/ovirt-prov
 Everything runs in containers: the host needs only `make` and podman or docker.
 
 ```bash
-make check                  # lint and tests
+make check                  # lint and tests, with PostgreSQL 12 and 18 in containers
 make generate               # Go code of the API contract, after a change of it
 make build                  # static binaries in dist/
 make image                  # the service image
@@ -35,9 +35,21 @@ Releases have RPMs for EL9 (x86_64 and aarch64) with `SHA256SUMS`, and the image
 
 ```bash
 dnf install ./ovirt-k8s-service-<version>-1.el9.x86_64.rpm
+# the key of the secrets in the database
+(umask 077; echo "1 $(openssl rand -base64 32)" > /etc/ovirt-k8s-service/secret.key)
+chown ovirt-k8s-service: /etc/ovirt-k8s-service/secret.key
+# [DATABASE] url
+vi /etc/ovirt-k8s-service/ovirt-k8s-service.conf
 systemctl enable --now ovirt-k8s-service
 curl --cacert /etc/pki/ovirt-engine/ca.pem https://$(hostname -f)/ovirt-k8s-service-api/healthz
 ```
+
+The service needs a PostgreSQL database, 12 or later, and creates its schema and tables there
+itself. Several instances may share a database; the controller of one of them is active.
+
+**Back up `secret.key`** apart from the database: the private keys and tokens of the clusters are
+encrypted with it (AES-256-GCM) and lost without it. To rotate, add a line with a higher number,
+`2 <32 random bytes in base64>`: new secrets use it, the old ones still need the old line.
 
 ## Configuration
 
@@ -47,6 +59,9 @@ curl --cacert /etc/pki/ovirt-engine/ca.pem https://$(hostname -f)/ovirt-k8s-serv
 | Section | Key | Default | |
 |---|---|---|---|
 | `API` | `host`, `port` | `127.0.0.1`, `8096` | where the API listens, behind the engine's Apache at `/ovirt-k8s-service-api/` |
+| `DATABASE` | `url` | | `postgresql://<user>:<password>@<host>/<database>`, required |
+| | `schema` | `ovirt_k8s_service` | |
+| | `secret-key-file` | `/etc/ovirt-k8s-service/secret.key` | mode `0600`, owned by the user of the service |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
 
 ## License
