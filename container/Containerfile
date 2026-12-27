@@ -1,0 +1,40 @@
+# Image of ovirt-k8s-service. It listens on 127.0.0.1:8096 by default and is meant for the host
+# network of the engine host, behind its Apache; elsewhere: -e OVIRT_K8S_SERVICE__API__HOST=0.0.0.0
+
+# ---- build: runs on the architecture of the builder and cross-compiles
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27 AS build
+ARG TARGETARCH
+ARG APP_VERSION=0.0.0
+ARG APP_COMMIT=unknown
+ARG APP_BUILD_DATE=
+WORKDIR /src
+COPY go.* ./
+RUN go mod download
+COPY api api
+COPY cmd cmd
+COPY internal internal
+RUN v=github.com/Ride7Thus/ovirt-k8s-service/internal/version \
+ && CGO_ENABLED=0 GOARCH=$TARGETARCH go build -buildvcs=false -trimpath \
+      -ldflags "-s -w -X $v.Version=$APP_VERSION -X $v.Commit=$APP_COMMIT -X $v.BuildDate=$APP_BUILD_DATE" \
+      -o /ovks-server ./cmd/ovks-server
+
+# ---- runtime
+FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
+ARG APP_VERSION=0.0.0
+ARG APP_COMMIT=unknown
+ARG APP_BUILD_DATE=
+LABEL name="ovirt-k8s-service" \
+      version="${APP_VERSION}" \
+      summary="Kubernetes clusters in oVirt" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${APP_COMMIT}" \
+      org.opencontainers.image.created="${APP_BUILD_DATE}" \
+      org.opencontainers.image.source="https://github.com/Ride7Thus/ovirt-k8s-service" \
+      org.opencontainers.image.licenses="GPL-2.0-or-later"
+COPY LICENSE /licenses/LICENSE
+COPY --from=build /ovks-server /usr/bin/ovks-server
+USER 1001
+EXPOSE 8096
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD ["/usr/bin/ovks-server", "healthcheck"]
+ENTRYPOINT []
+CMD ["/usr/bin/ovks-server"]

@@ -1,0 +1,89 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
+)
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDefaultsWithoutFiles(t *testing.T) {
+	c, warnings, err := config.Load(t.TempDir(), t.TempDir(), nil)
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("err %v, warnings %v", err, warnings)
+	}
+	if got := c.API.Address(); got != "127.0.0.1:8096" {
+		t.Errorf("address %s", got)
+	}
+}
+
+// Each source sets the port and leaves the rest to the ones before it.
+func TestLaterSourcesWin(t *testing.T) {
+	dir, run := t.TempDir(), t.TempDir()
+	check := func(want string, environ ...string) {
+		t.Helper()
+		c, _, err := config.Load(dir, run, environ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.API.Address(); got != want {
+			t.Errorf("address %s, want %s", got, want)
+		}
+	}
+	write(t, filepath.Join(run, "auto.conf"), "[API]\nhost = 10.0.0.1\nport = 1001\n")
+	check("10.0.0.1:1001")
+	write(t, filepath.Join(dir, "ovirt-k8s-service.conf"), "# comment\n; comment\n\n[api]\nPort: 1002\n")
+	check("10.0.0.1:1002")
+	write(t, filepath.Join(dir, "conf.d", "20-b.conf"), "[API]\nport = 1004\n")
+	write(t, filepath.Join(dir, "conf.d", "10-a.conf"), "[API]\nport = 1003\n")
+	write(t, filepath.Join(dir, "conf.d", "99-ignored.conf.rpmsave"), "[API]\nport = 9\n")
+	check("10.0.0.1:1004")
+	check("10.0.0.1:1005", "OVIRT_K8S_SERVICE__API__PORT=1005", "PATH=/bin")
+}
+
+func TestUnknownOptionsAreWarnings(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "ovirt-k8s-service.conf"), "[NEW]\npassword = hidden\n")
+	_, warnings, err := config.Load(dir, t.TempDir(), []string{"OVIRT_K8S_SERVICE__NEW__TOKEN=hidden"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 2 {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if strings.Contains(strings.Join(warnings, " "), "hidden") {
+		t.Errorf("a warning shows a value: %v", warnings)
+	}
+}
+
+func TestErrorsNameTheOptionAndHideTheLine(t *testing.T) {
+	for content, want := range map[string]string{
+		"[API]\nport = 70000\n": "[API] port",
+		"[API]\nhost =\n":       "[API] host",
+		"port = 1\n":            "line 1",
+		"[API\n":                "line 1",
+		"[API]\nhunter2\n":      "line 2",
+	} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "ovirt-k8s-service.conf"), content)
+		_, _, err := config.Load(dir, t.TempDir(), nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: error %v, want %q", content, err, want)
+		}
+		if err != nil && strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("the error shows the line: %v", err)
+		}
+	}
+}

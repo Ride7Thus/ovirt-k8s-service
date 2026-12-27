@@ -1,0 +1,55 @@
+# oVirt Kubernetes Service
+
+ovirt-k8s-service (oVKS) creates Kubernetes clusters in oVirt and operates them, in the way of
+AWS EKS: a cluster, its node groups and a kubeconfig. The VMs come from groups of
+[ovirt-autoscaling](https://github.com/Ride7Thus/ovirt-autoscaling), the load balancer of the
+Kubernetes API from [ovirt-provider-ovn](https://github.com/Ride7Thus/ovirt-provider-ovn).
+
+**Status: early development.** The service starts and answers `/healthz`, `/metrics` and
+`/v1/info`. The rest of the API is specified, but not implemented: it does not create clusters yet.
+
+| Program | |
+|---|---|
+| `ovks-server` | the service, on the engine host |
+| `ovks-node` | the node agent, in the image of the cluster VMs |
+
+## Development
+
+Everything runs in containers: the host needs only `make` and podman or docker.
+
+```bash
+make check                  # lint and tests
+make generate               # Go code of the API contract, after a change of it
+make build                  # static binaries in dist/
+make image                  # the service image
+make rpm GOARCH=amd64       # RPMs for EL9 in dist/rpmbuild/RPMS/
+```
+
+The API is described in [api/openapi/ovks-v1.yaml](api/openapi/ovks-v1.yaml). The Go types and the
+server interface are generated from it, and the service checks every request against it.
+
+## Installation
+
+Releases have RPMs for EL9 (x86_64 and aarch64) with `SHA256SUMS`, and the image
+`ghcr.io/ride7thus/ovirt-k8s-service:<version>`.
+
+```bash
+dnf install ./ovirt-k8s-service-<version>-1.el9.x86_64.rpm
+systemctl enable --now ovirt-k8s-service
+curl --cacert /etc/pki/ovirt-engine/ca.pem https://$(hostname -f)/ovirt-k8s-service-api/healthz
+```
+
+## Configuration
+
+`/etc/ovirt-k8s-service/ovirt-k8s-service.conf` and `conf.d/*.conf`; a variable
+`OVIRT_K8S_SERVICE__<SECTION>__<KEY>` overrides an option.
+
+| Section | Key | Default | |
+|---|---|---|---|
+| `API` | `host`, `port` | `127.0.0.1`, `8096` | where the API listens, behind the engine's Apache at `/ovirt-k8s-service-api/` |
+| `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
+
+## License
+
+GNU General Public License, version 2 or (at your option) any later version
+(`GPL-2.0-or-later`, [LICENSE](LICENSE)).

@@ -1,0 +1,87 @@
+# Builds run in containers: the host needs only podman (or docker) and make.
+
+ENGINE ?= $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null)
+ifeq ($(ENGINE),)
+$(error neither podman nor docker found in PATH)
+endif
+
+VERSION := $(shell cat VERSION)
+COMMIT := $(shell git describe --always --dirty --abbrev=7 2>/dev/null || echo unknown)
+BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+MODULE := github.com/Ride7Thus/ovirt-k8s-service
+CMDS := ovks-server ovks-node
+# local image name without registry; to publish: make image IMAGE=<registry>/...
+IMAGE ?= ovirt-k8s-service:$(VERSION)
+# architecture of the binaries, the image and the RPMs: amd64 or arm64; that of the host when empty
+GOARCH ?=
+
+GO_IMAGE ?= docker.io/library/golang:1.27
+LINT_IMAGE ?= docker.io/golangci/golangci-lint:v2.16
+OAPI_CODEGEN := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.9.0
+
+# The caches: a named volume, or .cache/ with docker on Linux, where the container runs as the
+# user of the host and could not write to the volume.
+CACHE := ovirt-k8s-service-go-cache
+ifneq ($(findstring docker,$(ENGINE)),)
+ifeq ($(shell uname -s),Linux)
+USER_FLAGS := --user $(shell id -u):$(shell id -g)
+CACHE := $(CURDIR)/.cache
+$(shell mkdir -p $(CACHE))
+endif
+# podman builds OCI images by default, which drop HEALTHCHECK
+else
+BUILD_FLAGS := --format docker
+endif
+
+LDFLAGS := -s -w -X $(MODULE)/internal/version.Version=$(VERSION) \
+	-X $(MODULE)/internal/version.Commit=$(COMMIT) -X $(MODULE)/internal/version.BuildDate=$(BUILD_DATE)
+TTY := $(shell [ -t 0 ] && echo -it)
+# $(call run,<image>) <command>
+run = $(ENGINE) run --rm $(TTY) $(USER_FLAGS) -v $(CURDIR):/work:z -v $(CACHE):/cache -w /work \
+	-e HOME=/tmp -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -e GOLANGCI_LINT_CACHE=/cache/lint \
+	-e GOFLAGS=-buildvcs=false $(if $(GOARCH),-e GOARCH=$(GOARCH)) $(1)
+
+.DEFAULT_GOAL := help
+.PHONY: help check lint generate fmt test build image rpm shell clean
+
+help:
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
+
+check: lint test ## Lint and tests, as CI runs them
+
+# $(call generate,<file>): the Go code of the contract
+generate = go run $(OAPI_CODEGEN) -config api/openapi/codegen.yaml -o $(1) api/openapi/ovks-v1.yaml
+
+lint: ## golangci-lint (.golangci.yml), go.mod and the generated code
+	$(call run,$(LINT_IMAGE)) golangci-lint run ./...
+	$(call run,$(GO_IMAGE)) go mod tidy -diff
+	$(call run,$(GO_IMAGE)) sh -euc '$(call generate,/tmp/ovks.gen.go); \
+		diff -u api/openapi/ovks.gen.go /tmp/ovks.gen.go || { echo "run make generate" >&2; exit 1; }'
+
+generate: ## Go code of the API contract (api/openapi)
+	$(call run,$(GO_IMAGE)) $(call generate,api/openapi/ovks.gen.go)
+
+fmt: ## Format the Go code
+	$(call run,$(LINT_IMAGE)) golangci-lint fmt ./...
+
+test: ## Unit tests with the race detector
+	$(call run,$(GO_IMAGE)) go test -race ./...
+
+build: ## Static binaries in dist/ (GOARCH=amd64 to cross-build)
+	$(call run,$(GO_IMAGE)) sh -euc 'mkdir -p dist; for c in $(CMDS); do \
+		CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$$c ./cmd/$$c; done'
+
+image: ## Service image $(IMAGE)
+	$(ENGINE) build $(if $(GOARCH),--platform linux/$(GOARCH)) $(BUILD_FLAGS) --build-arg APP_VERSION=$(VERSION) \
+		--build-arg APP_COMMIT=$(COMMIT) --build-arg APP_BUILD_DATE=$(BUILD_DATE) \
+		-t $(IMAGE) -f container/Containerfile .
+
+rpm: build ## RPMs in an EL9 container (GOARCH=amd64 for x86_64)
+	$(ENGINE) run --rm -v $(CURDIR):/work:z -w /work quay.io/centos/centos:stream9 \
+		packaging/rpmbuild.sh $(VERSION) $(GOARCH)
+
+shell: ## Shell in the Go container
+	$(call run,$(GO_IMAGE)) bash
+
+clean: ## Remove build output
+	rm -rf dist

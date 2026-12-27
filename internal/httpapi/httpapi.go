@@ -1,0 +1,178 @@
+// Package httpapi is the HTTP API of the service. The paths, who may call them and what a request
+// looks like come from the contract in api/openapi.
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/version"
+)
+
+// maxBody is far more than any request of the contract needs.
+const maxBody = 1 << 20
+
+// Options is what the API works with.
+type Options struct {
+	Logger *slog.Logger
+	// Started is when the service started
+	Started time.Time
+	// Authenticators by the name of a security scheme of the contract. An operation none of
+	// whose schemes is here cannot be called.
+	Authenticators map[string]Authenticator
+}
+
+// Authenticator checks the credentials of a request and returns the request to go on with, which
+// may carry the caller in its context. A refusal is an *Error with 401 or 403.
+type Authenticator func(*http.Request) (*http.Request, error)
+
+// Error is an answer other than success; handlers return it.
+type Error struct {
+	Status int
+	Detail string
+}
+
+func (e *Error) Error() string { return e.Detail }
+
+type api struct {
+	Options
+}
+
+// New returns the handler of all paths.
+func New(options Options) (http.Handler, error) { return newHandler(options, handlers{}) }
+
+func newHandler(options Options, server openapi.StrictServerInterface) (http.Handler, error) {
+	a := &api{Options: options}
+	operations, err := operations()
+	if err != nil {
+		return nil, err
+	}
+	generated := openapi.Handler(openapi.NewStrictHandlerWithOptions(server,
+		[]openapi.StrictMiddlewareFunc{checkRules}, openapi.StrictHTTPServerOptions{
+			RequestErrorHandlerFunc:  a.writeError,
+			ResponseErrorHandlerFunc: a.writeError,
+		}))
+
+	mux := http.NewServeMux()
+	for _, op := range operations {
+		mux.Handle(op.route.Method+" "+op.route.Path, a.guard(op, generated))
+	}
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		a.writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `# HELP ovirt_k8s_service_build_info Version of the service.
+# TYPE ovirt_k8s_service_build_info gauge
+ovirt_k8s_service_build_info{version=%q,commit=%q} 1
+# HELP ovirt_k8s_service_start_time_seconds When the service started, Unix time.
+# TYPE ovirt_k8s_service_start_time_seconds gauge
+ovirt_k8s_service_start_time_seconds %d
+`, version.Version, version.Commit, options.Started.Unix())
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		a.writeError(w, r, &Error{Status: http.StatusNotFound, Detail: "Not found"})
+	})
+	return logRequests(options.Logger, mux), nil
+}
+
+// guard lets a request through to next when the caller is allowed and, only then looked at, the
+// request is valid.
+func (a *api) guard(op operation, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// answers hold tokens and kubeconfigs
+		w.Header().Set("Cache-Control", "no-store")
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		r, err := a.authenticate(op, r)
+		if err == nil {
+			err = op.validate(r)
+		}
+		if err != nil {
+			a.writeError(w, r, err)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *api) authenticate(op operation, r *http.Request) (*http.Request, error) {
+	if len(op.security) == 0 {
+		return r, nil
+	}
+	for _, scheme := range op.security {
+		if check := a.Authenticators[scheme]; check != nil {
+			authenticated, err := check(r)
+			if err != nil {
+				return r, err
+			}
+			return authenticated, nil
+		}
+	}
+	// Until the SSO of the engine is in place: it tells no more than /metrics.
+	if op.route.Operation.OperationID == "getInfo" {
+		return r, nil
+	}
+	return r, &Error{Status: http.StatusServiceUnavailable, Detail: "The authorization of this path is not set up"}
+}
+
+// writeError answers with an error. One that is not meant for the client only goes to the log.
+func (a *api) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	var (
+		answer   *Error
+		invalid  validation.Errors
+		tooLarge *http.MaxBytesError
+	)
+	switch {
+	case errors.As(err, &answer):
+		a.writeJSON(w, answer.Status, openapi.Error{Detail: answer.Detail})
+	case errors.As(err, &invalid):
+		fields := []openapi.FieldError(invalid)
+		a.writeJSON(w, http.StatusUnprocessableEntity, openapi.Error{Detail: invalid.Error(), Errors: &fields})
+	case errors.As(err, &tooLarge):
+		a.writeJSON(w, http.StatusRequestEntityTooLarge, openapi.Error{Detail: "The request is too large"})
+	default:
+		a.Logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		a.writeJSON(w, http.StatusInternalServerError, openapi.Error{Detail: "Internal error"})
+	}
+}
+
+func (a *api) writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		a.Logger.Debug("the answer was not sent", "error", err)
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// logRequests logs the path without the query, and never headers or bodies: they hold tokens.
+func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(recorder, r)
+		level := slog.LevelInfo
+		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
+			level = slog.LevelDebug
+		}
+		logger.Log(r.Context(), level, "request", "method", r.Method, "path", r.URL.Path,
+			"status", recorder.status, "duration_ms", time.Since(start).Milliseconds())
+	})
+}

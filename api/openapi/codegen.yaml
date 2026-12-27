@@ -1,0 +1,12 @@
+# oapi-codegen, run by `make generate`
+package: openapi
+generate:
+  models: true
+  std-http-server: true
+  strict-server: true
+output-options:
+  name-normalizer: ToCamelCaseWithInitialisms
+  # a schema no path uses is a mistake in the contract, not something to drop silently
+  skip-prune: true
+compatibility:
+  always-prefix-enum-values: true

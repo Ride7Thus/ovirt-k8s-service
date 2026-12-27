@@ -1,0 +1,10 @@
+.cache/
+dist/
+.env
+.DS_Store
+
+# Working documents (Russian): kept locally, not published.
+/NAME.md
+/docs/architecture.md
+/docs/api.md
+/docs/tasks/

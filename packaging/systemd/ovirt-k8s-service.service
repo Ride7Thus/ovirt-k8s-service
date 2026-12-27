@@ -1,0 +1,23 @@
+# The API listens on 127.0.0.1:8096, behind the engine's Apache at /ovirt-k8s-service-api/.
+[Unit]
+Description=oVirt Kubernetes Service
+Documentation=https://github.com/Ride7Thus/ovirt-k8s-service
+Wants=network-online.target
+After=network-online.target postgresql.service ovirt-engine.service
+
+[Service]
+User=ovirt-k8s-service
+Group=ovirt-k8s-service
+ExecStart=/usr/bin/ovks-server
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target
