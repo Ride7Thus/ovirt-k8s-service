@@ -1,0 +1,176 @@
+// Package engine is the client of the oVirt engine: the sign-in, and what the parameters of a
+// cluster are checked against.
+package engine
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
+)
+
+const (
+	// Name of the service.
+	Name = "engine"
+
+	// scope lets the services check the token
+	scope = "ovirt-app-api ovirt-ext=token-info:validate"
+)
+
+// Client calls the engine with one account.
+type Client struct {
+	base  string
+	token *clients.Token
+	api   clients.Transport
+	sso   clients.Transport
+}
+
+// Template is a template of virtual machines.
+type Template struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	// Cluster is absent for a template of the whole data center.
+	Cluster struct {
+		ID string `json:"id"`
+	} `json:"cluster"`
+}
+
+// VnicProfile is a vNIC profile with the name of its network. For a network of
+// ovirt-provider-ovn it is the name there too, the only thing the two have in common.
+type VnicProfile struct {
+	ID          string
+	Name        string
+	NetworkID   string
+	NetworkName string
+}
+
+// New makes the client. address is the one of the engine, https://<host>/ovirt-engine.
+func New(address, username string, password secret.Text, web *http.Client) *Client {
+	c := &Client{base: strings.TrimRight(address, "/")}
+	c.token = clients.NewToken(func(ctx context.Context) (secret.Text, error) {
+		return c.SignIn(ctx, username, password)
+	})
+	c.sso = clients.Transport{Service: Name, HTTP: web, Message: message}
+	c.api = clients.Transport{
+		Service: Name, HTTP: web, Message: message,
+		Token: c.token, Refused: http.StatusUnauthorized, Authorize: Authorize,
+	}
+	return c
+}
+
+// Authorize puts an engine token into a request.
+func Authorize(r *http.Request, token secret.Text) {
+	r.Header.Set("Authorization", "Bearer "+token.Reveal())
+}
+
+// Token is the token of the account, for the services that accept the ones of the engine.
+func (c *Client) Token() *clients.Token { return c.token }
+
+// SignIn gets a token for a user, "admin@internal" for one.
+func (c *Client) SignIn(ctx context.Context, username string, password secret.Text) (secret.Text, error) {
+	form := url.Values{
+		"grant_type": {"password"},
+		"scope":      {scope},
+		"username":   {username},
+		"password":   {password.Reveal()},
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/sso/oauth/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return secret.Text{}, err
+	}
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Accept", "application/json")
+	response, err := c.sso.Do(r)
+	if err != nil {
+		return secret.Text{}, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	var answer struct {
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	if err := c.sso.Decode(response, &answer); err != nil {
+		return secret.Text{}, err
+	}
+	// the engine may refuse with 200
+	if answer.Error != "" {
+		return secret.Text{}, &clients.Error{
+			Service: Name, Status: http.StatusUnauthorized, Message: cmp.Or(answer.Description, answer.Error),
+		}
+	}
+	if answer.AccessToken == "" {
+		return secret.Text{}, &clients.UnansweredError{Service: Name, Err: errors.New("the answer has no token")}
+	}
+	return secret.New(answer.AccessToken), nil
+}
+
+// Version of the engine.
+func (c *Client) Version(ctx context.Context) (string, error) {
+	var api struct {
+		ProductInfo struct {
+			Version struct {
+				FullVersion string `json:"full_version"`
+			} `json:"version"`
+		} `json:"product_info"`
+	}
+	if err := c.get(ctx, "", &api); err != nil {
+		return "", err
+	}
+	return api.ProductInfo.Version.FullVersion, nil
+}
+
+// Template reads a template.
+func (c *Client) Template(ctx context.Context, id string) (Template, error) {
+	var t Template
+	err := c.get(ctx, "/templates/"+url.PathEscape(id), &t)
+	return t, err
+}
+
+// VnicProfile reads a vNIC profile and the name of its network.
+func (c *Client) VnicProfile(ctx context.Context, id string) (VnicProfile, error) {
+	var profile struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Network struct {
+			ID string `json:"id"`
+		} `json:"network"`
+	}
+	if err := c.get(ctx, "/vnicprofiles/"+url.PathEscape(id), &profile); err != nil {
+		return VnicProfile{}, err
+	}
+	var network struct {
+		Name string `json:"name"`
+	}
+	if err := c.get(ctx, "/networks/"+url.PathEscape(profile.Network.ID), &network); err != nil {
+		return VnicProfile{}, err
+	}
+	return VnicProfile{
+		ID: profile.ID, Name: profile.Name, NetworkID: profile.Network.ID, NetworkName: network.Name,
+	}, nil
+}
+
+func (c *Client) get(ctx context.Context, path string, out any) error {
+	return c.api.JSON(ctx, http.MethodGet, c.base+"/api"+path, nil, out)
+}
+
+// message reads the errors of the REST API and of the SSO.
+func message(body []byte) string {
+	var fault struct {
+		Reason      string `json:"reason"`
+		Detail      string `json:"detail"`
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	if json.Unmarshal(body, &fault) != nil {
+		return ""
+	}
+	return cmp.Or(fault.Detail, fault.Reason, fault.Description, fault.Error)
+}

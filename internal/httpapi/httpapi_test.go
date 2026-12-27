@@ -16,7 +16,10 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
 )
 
 const id = "0000000a-000a-000a-000a-000000000398" // as the engine makes them, not RFC 4122
@@ -49,8 +52,19 @@ func info(active bool, err error) handlers {
 	return handlers{Options: Options{
 		Logger:           logging.Discard(),
 		ControllerActive: func(context.Context) (bool, error) { return active, err },
+		Neighbours:       stub{},
 	}}
 }
+
+// stub is a neighbour nobody has configured, which does not matter to the test.
+type stub struct{}
+
+func (stub) Dependencies() []openapi.Dependency {
+	message := "not configured"
+	return []openapi.Dependency{{Name: "engine", State: "Unavailable", Message: &message}}
+}
+
+func (stub) Ready() error { return nil }
 
 func newTest(t *testing.T, logs io.Writer, authenticators map[string]Authenticator, s openapi.StrictServerInterface) http.Handler {
 	t.Helper()
@@ -189,6 +203,33 @@ func TestInfoTellsTheController(t *testing.T) {
 	}
 }
 
+// With an autoscaling that is too old, a node could be drained in the cluster of somebody else.
+func TestNoClusterWithOldAutoscaling(t *testing.T) {
+	engine, provider := fake.NewEngine(t), fake.NewOVN(t)
+	scaling := fake.NewAutoscaling(t, engine, provider)
+	services, err := neighbours.New(&config.Config{
+		Engine:      config.Engine{URL: engine.URL, Username: fake.Username, Password: fake.Password},
+		Autoscaling: config.Autoscaling{URL: scaling.URL},
+		ProviderOVN: config.ProviderOVN{KeystoneURL: provider.Keystone()},
+	}, logging.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := info(true, nil)
+	h.Neighbours = services
+	handler := newTest(t, io.Discard, open(), h)
+	scaling.SetVersion("2.0.0")
+	answer := call(t, handler, http.MethodPost, "/v1/clusters", minimalCluster)
+	if answer.Code != http.StatusBadGateway ||
+		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.1.0 or later is needed") {
+		t.Errorf("%d %s", answer.Code, answer.Body)
+	}
+	scaling.SetVersion("2.1.0")
+	if answer := call(t, handler, http.MethodPost, "/v1/clusters", minimalCluster); answer.Code != http.StatusNotImplemented {
+		t.Errorf("%d %s", answer.Code, answer.Body)
+	}
+}
+
 const minimalCluster = `{"name":"prod","kubernetes_version":"1.37","network":{"vnic_profile_id":"` + id +
 	`","subnet_id":"` + id + `","external_network_id":"` + id + `"}}`
 
@@ -258,7 +299,7 @@ func TestInvalid(t *testing.T) {
 		report:     `{"vm_id":"` + id + `","bootstrap_key":"` + key + `","state":"Running","step":"kubeadm","message":"m"}`,
 		hook:       `{"Event":"autoscaling:TEST_NOTIFICATION","Service":"oVirt Autoscaling"}`,
 	}
-	handler := newTest(t, io.Discard, open(), handlers{})
+	handler := newTest(t, io.Discard, open(), info(true, nil))
 	send := func(t *testing.T, target, body string) *httptest.ResponseRecorder {
 		method, path, _ := strings.Cut(target, " ")
 		return call(t, handler, method, path, body)
@@ -444,7 +485,7 @@ func change(t *testing.T, body, path string, value any) string {
 }
 
 func TestAllErrorsAtOnce(t *testing.T) {
-	handler := newTest(t, io.Discard, open(), handlers{})
+	handler := newTest(t, io.Discard, open(), info(true, nil))
 	answer := call(t, handler, http.MethodPost, "/v1/clusters", `{"name":"X","network":{"subnet_id":"x"}}`)
 	for _, field := range []string{"name", "kubernetes_version", "network.subnet_id", "network.vnic_profile_id", "network.external_network_id"} {
 		if !strings.Contains(answer.Body.String(), `"field":"`+field+`"`) {
@@ -454,7 +495,7 @@ func TestAllErrorsAtOnce(t *testing.T) {
 }
 
 func TestBodyLimitAndType(t *testing.T) {
-	handler := newTest(t, io.Discard, open(), handlers{})
+	handler := newTest(t, io.Discard, open(), info(true, nil))
 	if answer := call(t, handler, http.MethodPost, "/v1/clusters", strings.Repeat(" ", maxBody+1)); answer.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("%d %s", answer.Code, answer.Body)
 	}

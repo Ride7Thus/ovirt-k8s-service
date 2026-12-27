@@ -1,0 +1,138 @@
+# What the service uses of the engine, which has no contract of its own. In the format its REST API
+# and SSO answer in; the engine sends more fields.
+openapi: 3.0.3
+info: {title: oVirt engine, version: '4.5'}
+paths:
+  /sso/oauth/token:
+    post:
+      operationId: signIn
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type, scope, username, password]
+              properties:
+                grant_type: {type: string, enum: [password]}
+                scope: {type: string}
+                username: {type: string}
+                password: {type: string}
+      responses:
+        '200':
+          description: The token. Some refusals come with 200 too
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [access_token, token_type, exp]
+                    properties:
+                      access_token: {type: string}
+                      token_type: {type: string}
+                      scope: {type: string}
+                      exp: {type: string}
+                  - {$ref: '#/components/schemas/SsoError'}
+        default:
+          description: Refused
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SsoError'}
+  /api:
+    get:
+      operationId: getApi
+      responses:
+        '200':
+          description: The product
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [product_info]
+                properties:
+                  product_info:
+                    type: object
+                    required: [version]
+                    properties:
+                      version:
+                        type: object
+                        required: [full_version]
+                        properties:
+                          full_version: {type: string}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/templates/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getTemplate
+      responses:
+        '200':
+          description: A template
+          content:
+            application/json:
+              schema:
+                allOf: [{$ref: '#/components/schemas/Named'}]
+                properties:
+                  status: {type: string}
+                  cluster: {$ref: '#/components/schemas/Link'}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/vnicprofiles/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getVnicProfile
+      responses:
+        '200':
+          description: A vNIC profile
+          content:
+            application/json:
+              schema:
+                allOf: [{$ref: '#/components/schemas/Named'}]
+                required: [network]
+                properties:
+                  network: {$ref: '#/components/schemas/Link'}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/networks/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getNetwork
+      responses:
+        '200':
+          description: A network
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Named'}
+        default: {$ref: '#/components/responses/Fault'}
+components:
+  parameters:
+    Id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+  responses:
+    Fault:
+      description: An error; without a body when there is no such object
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [reason]
+            properties:
+              reason: {type: string}
+              detail: {type: string}
+  schemas:
+    SsoError:
+      type: object
+      required: [error, error_code]
+      properties:
+        error: {type: string}
+        error_code: {type: string}
+        error_description: {type: string}
+    Link:
+      type: object
+      required: [id]
+      properties:
+        href: {type: string}
+        id: {type: string}
+    Named:
+      type: object
+      required: [id, name]
+      properties:
+        href: {type: string}
+        id: {type: string}
+        name: {type: string}

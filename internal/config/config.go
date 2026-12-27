@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,9 +34,12 @@ const (
 
 // Config is all settings of the service.
 type Config struct {
-	API      API
-	Database Database
-	Logging  Logging
+	API         API
+	Database    Database
+	Engine      Engine
+	Autoscaling Autoscaling
+	ProviderOVN ProviderOVN
+	Logging     Logging
 }
 
 // API is where the HTTP API listens.
@@ -54,6 +58,29 @@ type Database struct {
 	Schema string
 	// SecretKeyFile has the keys of the secrets in the database
 	SecretKeyFile string
+}
+
+// Engine is the oVirt engine and the account of the service in it, which ovirt-autoscaling and
+// ovirt-provider-ovn accept too.
+type Engine struct {
+	// URL is https://<host>/ovirt-engine
+	URL string
+	// CAFile has the certificate authorities of the three services; "": the ones of the system
+	CAFile   string
+	Username string
+	Password secret.Text
+}
+
+// Autoscaling is ovirt-autoscaling.
+type Autoscaling struct {
+	// URL is what comes before /v2
+	URL string
+}
+
+// ProviderOVN is ovirt-provider-ovn.
+type ProviderOVN struct {
+	// KeystoneURL is the identity service, which tells the addresses of the others
+	KeystoneURL string
 }
 
 // Logging is the log of the service.
@@ -90,10 +117,38 @@ var settings = map[string]setter{
 		c.Database.SecretKeyFile = v
 		return nil
 	},
+	"engine/url": func(c *Config, v string) error { return setURL(&c.Engine.URL, v) },
+	"engine/ca-file": func(c *Config, v string) error {
+		c.Engine.CAFile = v
+		return nil
+	},
+	"engine/username": func(c *Config, v string) error {
+		c.Engine.Username = v
+		return nil
+	},
+	"engine/password": func(c *Config, v string) error {
+		c.Engine.Password = secret.New(v)
+		return nil
+	},
+	"autoscaling/url":           func(c *Config, v string) error { return setURL(&c.Autoscaling.URL, v) },
+	"provider_ovn/keystone-url": func(c *Config, v string) error { return setURL(&c.ProviderOVN.KeystoneURL, v) },
 	"logging/level": func(c *Config, v string) error {
 		c.Logging.Level = v
 		return nil
 	},
+}
+
+// setURL takes the address of a service, or "" for none.
+func setURL(field *string, value string) error {
+	if value != "" {
+		u, err := url.Parse(value)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("must be an address like https://<host>/<path>")
+		}
+	}
+	*field = value
+	return nil
 }
 
 func defaults() *Config {

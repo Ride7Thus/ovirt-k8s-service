@@ -72,6 +72,30 @@ func TestDatabase(t *testing.T) {
 	}
 }
 
+func TestNeighbours(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "ovirt-k8s-service.conf"), "[ENGINE]\nurl = https://engine/ovirt-engine\n"+
+		"username = ovks@internal\npassword = hunter2\n[PROVIDER_OVN]\nkeystone-url = https://engine:35357/v2.0\n")
+	c, warnings, err := config.Load(dir, t.TempDir(), []string{
+		"OVIRT_K8S_SERVICE__AUTOSCALING__URL=http://127.0.0.1:8095",
+		"OVIRT_K8S_SERVICE__PROVIDER_OVN__KEYSTONE_URL=https://ovn:35357",
+	})
+	if err != nil || len(warnings) != 0 {
+		t.Fatal(err, warnings)
+	}
+	if c.Engine.URL != "https://engine/ovirt-engine" || c.Engine.Username != "ovks@internal" ||
+		c.Engine.Password.Reveal() != "hunter2" || c.Autoscaling.URL != "http://127.0.0.1:8095" ||
+		c.ProviderOVN.KeystoneURL != "https://ovn:35357" {
+		t.Errorf("%+v", c)
+	}
+	for _, wrong := range []string{"engine", "ftp://engine", "https://", "https://user:hunter2@engine", "https://engine?a=b"} {
+		_, _, err := config.Load(t.TempDir(), t.TempDir(), []string{"OVIRT_K8S_SERVICE__ENGINE__URL=" + wrong})
+		if err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: %v", wrong, err)
+		}
+	}
+}
+
 func TestUnknownOptionsAreWarnings(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "ovirt-k8s-service.conf"), "[NEW]\npassword = hidden\n")

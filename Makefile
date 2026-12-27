@@ -19,6 +19,8 @@ GO_IMAGE ?= docker.io/library/golang:1.27
 LINT_IMAGE ?= docker.io/golangci/golangci-lint:v2.16
 # the oldest one an engine comes with, and the newest
 PG_VERSIONS := 12 18
+# where the neighbours are checked out, for contracts-sync
+NEIGHBOURS ?= ..
 OAPI_CODEGEN := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.9.0
 
 # The caches: a named volume, or .cache/ with docker on Linux, where the container runs as the
@@ -44,24 +46,37 @@ run = $(ENGINE) run --rm $(TTY) $(USER_FLAGS) -v $(CURDIR):/work:z -v $(CACHE):/
 	-e GOFLAGS=-buildvcs=false $(if $(GOARCH),-e GOARCH=$(GOARCH)) $(1)
 
 .DEFAULT_GOAL := help
-.PHONY: help check lint generate fmt test test-db build image rpm shell clean
+.PHONY: help check lint generate contracts-sync fmt test test-db build image rpm shell clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
 
 check: lint test test-db ## Lint and tests, as CI runs them
 
-# $(call generate,<file>): the Go code of the contract
-generate = go run $(OAPI_CODEGEN) -config api/openapi/codegen.yaml -o $(1) api/openapi/ovks-v1.yaml
+# $(call generate,<directory>): the Go code of the contracts, below the directory
+generate = go run $(OAPI_CODEGEN) -config api/openapi/codegen.yaml -o $(1)/api/openapi/ovks.gen.go \
+		api/openapi/ovks-v1.yaml && \
+	go run $(OAPI_CODEGEN) -config internal/clients/autoscaling/codegen.yaml \
+		-o $(1)/internal/clients/autoscaling/autoscaling.gen.go contracts/autoscaling-v2.yaml
+GENERATED := api/openapi/ovks.gen.go internal/clients/autoscaling/autoscaling.gen.go
 
 lint: ## golangci-lint (.golangci.yml), go.mod and the generated code
 	$(call run,$(LINT_IMAGE)) golangci-lint run ./...
 	$(call run,$(GO_IMAGE)) go mod tidy -diff
-	$(call run,$(GO_IMAGE)) sh -euc '$(call generate,/tmp/ovks.gen.go); \
-		diff -u api/openapi/ovks.gen.go /tmp/ovks.gen.go || { echo "run make generate" >&2; exit 1; }'
+	$(call run,$(GO_IMAGE)) sh -euc 'mkdir -p /tmp/gen/api/openapi /tmp/gen/internal/clients/autoscaling; \
+		$(call generate,/tmp/gen); for f in $(GENERATED); do \
+		diff -u $$f /tmp/gen/$$f || { echo "run make generate" >&2; exit 1; }; done'
 
-generate: ## Go code of the API contract (api/openapi)
-	$(call run,$(GO_IMAGE)) $(call generate,api/openapi/ovks.gen.go)
+generate: ## Go code of the API contracts (api/openapi, contracts)
+	$(call run,$(GO_IMAGE)) sh -euc '$(call generate,.)'
+
+contracts-sync: ## Copy the contracts of the neighbours from ../ovirt-autoscaling and ../ovirt-provider-ovn
+	cp $(NEIGHBOURS)/ovirt-autoscaling/docs/openapi/autoscaling-v2.yaml contracts/
+	cd $(NEIGHBOURS)/ovirt-provider-ovn/docs/openapi && \
+		cp identity-v2.yaml load-balancer-v2.yaml network-v2.yaml $(CURDIR)/contracts/
+	for r in ovirt-autoscaling ovirt-provider-ovn; do \
+		echo "$$r $$(git -C $(NEIGHBOURS)/$$r describe --always --dirty --abbrev=12 --exclude '*')"; \
+	done > contracts/SOURCES
 
 fmt: ## Format the Go code
 	$(call run,$(LINT_IMAGE)) golangci-lint fmt ./...

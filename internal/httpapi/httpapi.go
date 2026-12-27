@@ -20,6 +20,13 @@ import (
 // maxBody is far more than any request of the contract needs.
 const maxBody = 1 << 20
 
+// Neighbours tells how the services are that this one works with.
+type Neighbours interface {
+	Dependencies() []openapi.Dependency
+	// Ready tells why no cluster can be created now; anybody may read the text
+	Ready() error
+}
+
 // Options is what the API works with.
 type Options struct {
 	Logger *logrus.Logger
@@ -27,6 +34,8 @@ type Options struct {
 	Started time.Time
 	// ControllerActive tells whether an instance of the service has the active controller
 	ControllerActive func(context.Context) (bool, error)
+	// Neighbours are the services this one works with
+	Neighbours Neighbours
 	// Authenticators by the name of a security scheme of the contract. An operation none of
 	// whose schemes is here cannot be called.
 	Authenticators map[string]Authenticator

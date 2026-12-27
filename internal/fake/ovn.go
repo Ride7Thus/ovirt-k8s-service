@@ -1,0 +1,471 @@
+package fake
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/contracts"
+)
+
+const (
+	tenant    = "00000000-0000-0000-0000-000000000001"
+	timestamp = "2026-01-01T00:00:00Z"
+)
+
+// OVN is ovirt-provider-ovn.
+type OVN struct {
+	server
+	tokens map[string]bool
+
+	networks, subnets, ports, routers, floatingIPs  collection
+	loadBalancers, listeners, pools, healthMonitors collection
+}
+
+// collection keeps objects in the order of their creation, as they are answered.
+type collection struct{ items []object }
+
+func (c *collection) add(o object) object { c.items = append(c.items, o); return o }
+
+func (c *collection) get(id any) object {
+	for _, o := range c.items {
+		if o["id"] == id {
+			return o
+		}
+	}
+	return nil
+}
+
+func (c *collection) remove(id any) {
+	c.items = slices.DeleteFunc(c.items, func(o object) bool { return o["id"] == id })
+}
+
+// NewOVN starts a provider without networks.
+func NewOVN(t testing.TB) *OVN {
+	o := &OVN{tokens: map[string]bool{}}
+	o.errorBody = func(operation string, status int, message string) any {
+		fault := object{"message": message, "code": status, "title": http.StatusText(status)}
+		body := object{"error": fault}
+		if strings.Contains(operation, "LoadBalancer") || strings.Contains(operation, "Provider") {
+			body["faultcode"], body["faultstring"], body["debuginfo"] = "Client", message, nil
+		}
+		return body
+	}
+	list := func(name string, c *collection) handler {
+		return func(r *request) (int, any) { return http.StatusOK, object{name: c.filter(r)} }
+	}
+	show := func(name, param string, c *collection) handler {
+		return func(r *request) (int, any) {
+			if item := c.get(r.PathValue(param)); item != nil {
+				return http.StatusOK, object{name: item}
+			}
+			return fail(http.StatusNotFound, "%s %s does not exist", name, r.PathValue(param))
+		}
+	}
+	o.start(t, "provider-ovn",
+		api{prefix: "/identity/v2.0", contract: contracts.Identity, signedIn: anybody,
+			handlers: map[string]handler{"createToken": o.signIn}},
+		api{prefix: "/neutron/v2.0", contract: contracts.Network, signedIn: o.signedIn, handlers: map[string]handler{
+			"listNetworks":     list("networks", &o.networks),
+			"showNetwork":      show("network", "network_id", &o.networks),
+			"showSubnet":       show("subnet", "subnet_id", &o.subnets),
+			"listPorts":        list("ports", &o.ports),
+			"showRouter":       show("router", "router_id", &o.routers),
+			"listFloatingIps":  list("floatingips", &o.floatingIPs),
+			"createFloatingIp": o.createFloatingIP,
+			"deleteFloatingIp": o.deleteFloatingIP,
+		}},
+		api{prefix: "/octavia/v2", contract: contracts.LoadBalancer, signedIn: o.signedIn, handlers: map[string]handler{
+			"listProviders": func(*request) (int, any) {
+				return http.StatusOK, object{"providers": []object{{"name": "ovn", "description": "OVN"}}}
+			},
+			"listLoadBalancers":  list("loadbalancers", &o.loadBalancers),
+			"showLoadBalancer":   show("loadbalancer", "loadbalancer_id", &o.loadBalancers),
+			"createLoadBalancer": o.createLoadBalancer,
+			"deleteLoadBalancer": o.deleteLoadBalancer,
+		}},
+	)
+	return o
+}
+
+// Keystone is the address for the client.
+func (o *OVN) Keystone() string { return o.URL + "/identity/v2.0" }
+
+// filter returns the objects with the attributes of the query.
+func (c *collection) filter(r *request) []object {
+	found := []object{}
+	for _, item := range c.items {
+		matches := true
+		for name, values := range r.URL.Query() {
+			if name == "tags" {
+				for tag := range strings.SplitSeq(values[0], ",") {
+					tags, _ := item["tags"].([]string)
+					matches = matches && slices.Contains(tags, tag)
+				}
+				continue
+			}
+			value, has := item[name]
+			matches = matches && has && fmt.Sprint(value) == values[0]
+		}
+		if matches {
+			found = append(found, item)
+		}
+	}
+	return found
+}
+
+func anybody(string, *http.Request) (int, string) { return 0, "" }
+
+func (o *OVN) signedIn(_ string, r *http.Request) (int, string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.tokens[r.Header.Get("X-Auth-Token")] {
+		return 0, ""
+	}
+	return http.StatusForbidden, "Invalid token"
+}
+
+func (o *OVN) signIn(r *request) (int, any) {
+	account := decode[struct {
+		Auth struct {
+			PasswordCredentials struct{ Username, Password string }
+		}
+	}](r).Auth.PasswordCredentials
+	if account.Username != Username || account.Password != password {
+		return fail(http.StatusUnauthorized, "The username or password is not right")
+	}
+	token := uuid.NewString()
+	o.tokens[token] = true
+	service := func(kind, name, path string) object {
+		address := o.URL + path
+		return object{"type": kind, "name": name, "endpoints_links": []any{}, "endpoints": []object{{
+			"adminURL": address, "internalURL": address, "publicURL": address, "region": "RegionOne", "id": name,
+		}}}
+	}
+	return http.StatusOK, object{"access": object{
+		"token": object{"id": token, "expires": nil},
+		"user": object{
+			"username": "admin", "name": "admin", "id": "", "roles_links": []any{}, "roles": []object{{"name": "admin"}},
+		},
+		"serviceCatalog": []object{
+			service("network", "neutron", "/neutron/"),
+			service("identity", "keystone", "/identity/"),
+			service("load-balancer", "octavia", "/octavia/"),
+		},
+	}}
+}
+
+// ExpireTokens ends all tokens.
+func (o *OVN) ExpireTokens() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	clear(o.tokens)
+}
+
+// AddNetwork adds a network with one subnet and returns their ids.
+func (o *OVN) AddNetwork(name, cidr string) (network, subnet string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	prefix := netip.MustParsePrefix(cidr)
+	network, subnet = uuid.NewString(), uuid.NewString()
+	o.networks.add(object{
+		"id": network, "name": name, "tenant_id": tenant, "status": "ACTIVE", "admin_state_up": true,
+		"router:external": false, "port_security_enabled": false, "mtu": 1442, "description": "",
+		"ovn_metadata_enabled": true,
+	})
+	o.subnets.add(object{
+		"id": subnet, "name": name, "description": "", "cidr": prefix.String(), "network_id": network, "ip_version": 4,
+		"tenant_id": tenant, "enable_dhcp": true, "allocation_pools": []any{}, "dns_nameservers": []any{},
+		"gateway_ip": prefix.Addr().Next().String(), "tags": []any{}, "service_types": []any{}, "host_routes": []any{},
+	})
+	return network, subnet
+}
+
+// AddRouter adds a router with interfaces in subnets and returns its id. external is the network
+// of its gateway, "" for none.
+func (o *OVN) AddRouter(name, external string, subnets ...string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	id := uuid.NewString()
+	router := object{
+		"id": id, "name": name, "description": "", "admin_state_up": true, "status": "ACTIVE", "tenant_id": tenant,
+		"external_gateway_info": nil, "routes": []any{},
+	}
+	if external != "" {
+		subnet := o.subnetOf(external)
+		router["external_gateway_info"] = object{
+			"network_id": external, "enable_snat": true,
+			"external_fixed_ips": []object{{"subnet_id": subnet["id"], "ip_address": o.freeAddress(subnet)}},
+		}
+	}
+	o.routers.add(router)
+	for _, subnet := range subnets {
+		s := o.subnets.get(subnet)
+		o.addPort("", s, s["gateway_ip"].(string), id, "network:router_interface")
+	}
+	return id
+}
+
+func (o *OVN) subnetOf(network any) object {
+	for _, s := range o.subnets.items {
+		if s["network_id"] == network {
+			return s
+		}
+	}
+	return nil
+}
+
+func (o *OVN) addPort(name string, subnet object, address, device, owner string) object {
+	return o.ports.add(object{
+		"id": uuid.NewString(), "name": name, "description": "", "network_id": subnet["network_id"], "tenant_id": tenant,
+		"security_groups": []any{}, "port_security_enabled": false, "admin_state_up": true, "status": "ACTIVE",
+		"device_id": device, "device_owner": owner,
+		"fixed_ips": []object{{"subnet_id": subnet["id"], "ip_address": address}},
+	})
+}
+
+// freeAddress returns the first address of a subnet nothing has.
+func (o *OVN) freeAddress(subnet object) string {
+	used := map[string]bool{subnet["gateway_ip"].(string): true}
+	for _, p := range o.ports.items {
+		for _, ip := range p["fixed_ips"].([]object) {
+			used[ip["ip_address"].(string)] = true
+		}
+	}
+	for _, f := range o.floatingIPs.items {
+		used[f["floating_ip_address"].(string)] = true
+	}
+	for _, r := range o.routers.items {
+		if gateway, ok := r["external_gateway_info"].(object); ok {
+			used[gateway["external_fixed_ips"].([]object)[0]["ip_address"].(string)] = true
+		}
+	}
+	address := netip.MustParsePrefix(subnet["cidr"].(string)).Addr().Next()
+	for used[address.String()] {
+		address = address.Next()
+	}
+	return address.String()
+}
+
+type balancerRequest struct {
+	Name        string
+	Tags        []string
+	VIPSubnetID string `json:"vip_subnet_id"`
+	VIPAddress  string `json:"vip_address"`
+	Listeners   []struct {
+		Name         string
+		Protocol     string
+		ProtocolPort int             `json:"protocol_port"`
+		DefaultPool  json.RawMessage `json:"default_pool"`
+	}
+}
+
+func (o *OVN) createLoadBalancer(r *request) (int, any) {
+	body := decode[struct{ Loadbalancer balancerRequest }](r).Loadbalancer
+	subnet := o.subnets.get(body.VIPSubnetID)
+	if subnet == nil {
+		return fail(http.StatusNotFound, "Subnet %s does not exist", body.VIPSubnetID)
+	}
+	free := o.freeAddress(subnet)
+	address := body.VIPAddress
+	if address == "" {
+		address = free
+	}
+	for _, p := range o.ports.items {
+		if p["fixed_ips"].([]object)[0]["ip_address"] == address && p["network_id"] == subnet["network_id"] {
+			return fail(http.StatusConflict, "The ip %s is already in use", address)
+		}
+	}
+	id := uuid.NewString()
+	port := o.addPort("octavia-lb-"+id, subnet, address, "lb-"+id, "Octavia")
+	balancer := common(id, body.Name, body.Tags)
+	for name, value := range (object{
+		"provider": "ovn", "flavor_id": nil, "availability_zone": nil, "vip_address": address,
+		"vip_network_id": subnet["network_id"], "vip_subnet_id": subnet["id"], "vip_port_id": port["id"],
+		"vip_qos_policy_id": nil, "vip_vnic_type": "normal", "vip_sg_ids": []any{}, "additional_vips": []any{},
+	}) {
+		balancer[name] = value
+	}
+	refs := func(ids ...any) []object {
+		list := []object{}
+		for _, id := range ids {
+			list = append(list, object{"id": id})
+		}
+		return list
+	}
+	var listeners, pools []any
+	for _, l := range body.Listeners {
+		listener := object{
+			"id": uuid.NewString(), "name": l.Name, "protocol": l.Protocol, "protocol_port": l.ProtocolPort,
+			"loadbalancers": refs(id), "default_pool_id": nil,
+		}
+		o.listeners.add(listener)
+		listeners = append(listeners, listener["id"])
+		if len(l.DefaultPool) == 0 {
+			continue
+		}
+		var pool object
+		_ = json.Unmarshal(l.DefaultPool, &pool)
+		pool["id"], pool["loadbalancers"] = uuid.NewString(), refs(id)
+		if monitor, ok := pool["healthmonitor"].(object); ok {
+			monitor["id"], monitor["pools"] = uuid.NewString(), refs(pool["id"])
+			o.healthMonitors.add(monitor)
+		}
+		o.pools.add(pool)
+		listener["default_pool_id"] = pool["id"]
+		pools = append(pools, pool["id"])
+	}
+	balancer["listeners"], balancer["pools"] = refs(listeners...), refs(pools...)
+	o.loadBalancers.add(balancer)
+	return http.StatusCreated, object{"loadbalancer": balancer}
+}
+
+// common are the attributes all objects of Octavia have.
+func common(id, name string, tags []string) object {
+	if tags == nil {
+		tags = []string{}
+	}
+	return object{
+		"id": id, "name": name, "description": "", "admin_state_up": true, "project_id": tenant, "tenant_id": tenant,
+		"provisioning_status": "ACTIVE", "operating_status": "ONLINE", "tags": tags,
+		"created_at": timestamp, "updated_at": nil,
+	}
+}
+
+func (o *OVN) deleteLoadBalancer(r *request) (int, any) {
+	id := r.PathValue("loadbalancer_id")
+	balancer := o.loadBalancers.get(id)
+	if balancer == nil {
+		return fail(http.StatusNotFound, "Load balancer %s does not exist", id)
+	}
+	if r.URL.Query().Get("cascade") != "true" && len(balancer["listeners"].([]object)) > 0 {
+		return fail(http.StatusBadRequest, "Load balancer %s still has listeners or pools", id)
+	}
+	for _, l := range balancer["listeners"].([]object) {
+		o.listeners.remove(l["id"])
+	}
+	for _, p := range balancer["pools"].([]object) {
+		if monitor, ok := o.pools.get(p["id"])["healthmonitor"].(object); ok {
+			o.healthMonitors.remove(monitor["id"])
+		}
+		o.pools.remove(p["id"])
+	}
+	// a floating IP outlives the port it led to
+	for _, f := range o.floatingIPs.items {
+		if f["port_id"] == balancer["vip_port_id"] {
+			o.lead(f, nil)
+		}
+	}
+	o.ports.remove(balancer["vip_port_id"])
+	o.loadBalancers.remove(id)
+	return http.StatusNoContent, nil
+}
+
+func (o *OVN) createFloatingIP(r *request) (int, any) {
+	body := decode[struct {
+		FloatingIP struct {
+			FloatingNetworkID string  `json:"floating_network_id"`
+			PortID            *string `json:"port_id"`
+			Description       string
+		}
+	}](r).FloatingIP
+	subnet := o.subnetOf(body.FloatingNetworkID)
+	if subnet == nil {
+		return fail(http.StatusNotFound, "Network %s does not exist", body.FloatingNetworkID)
+	}
+	f := object{
+		"id": uuid.NewString(), "floating_network_id": body.FloatingNetworkID, "tenant_id": tenant,
+		"project_id": tenant, "floating_ip_address": o.freeAddress(subnet), "port_forwardings": []any{},
+		"description": body.Description, "created_at": timestamp, "updated_at": timestamp,
+	}
+	o.lead(f, nil)
+	if body.PortID != nil {
+		port := o.ports.get(*body.PortID)
+		if port == nil {
+			return fail(http.StatusNotFound, "Port %s does not exist", *body.PortID)
+		}
+		for _, other := range o.floatingIPs.items {
+			if other["port_id"] == port["id"] {
+				return fail(http.StatusConflict, "Port %s has a floating IP already", *body.PortID)
+			}
+		}
+		o.lead(f, port)
+		if f["router_id"] == nil {
+			return fail(http.StatusBadRequest, "No router leads from the network of the port to the external one")
+		}
+	}
+	o.floatingIPs.add(f)
+	return http.StatusCreated, object{"floatingip": f}
+}
+
+// lead points a floating IP to a port, or nowhere.
+func (o *OVN) lead(f, port object) {
+	f["port_id"], f["router_id"], f["subnet_id"], f["fixed_ip_address"] = nil, nil, nil, nil
+	f["status"], f["port_details"] = "DOWN", object{}
+	if port == nil {
+		return
+	}
+	fixed := port["fixed_ips"].([]object)[0]
+	f["port_id"], f["subnet_id"], f["fixed_ip_address"] = port["id"], fixed["subnet_id"], fixed["ip_address"]
+	f["status"] = "ACTIVE"
+	for _, p := range o.ports.items {
+		if p["network_id"] != port["network_id"] || p["device_owner"] != "network:router_interface" {
+			continue
+		}
+		gateway, _ := o.routers.get(p["device_id"])["external_gateway_info"].(object)
+		if gateway["network_id"] == f["floating_network_id"] {
+			f["router_id"] = p["device_id"]
+		}
+	}
+}
+
+func (o *OVN) deleteFloatingIP(r *request) (int, any) {
+	id := r.PathValue("floatingip_id")
+	if o.floatingIPs.get(id) == nil {
+		return fail(http.StatusNotFound, "Floating IP %s does not exist", id)
+	}
+	o.floatingIPs.remove(id)
+	return http.StatusNoContent, nil
+}
+
+// Objects names what clients have created and not deleted.
+func (o *OVN) Objects() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var names []string
+	for kind, c := range map[string]*collection{
+		"load balancer": &o.loadBalancers, "listener": &o.listeners, "pool": &o.pools,
+		"health monitor": &o.healthMonitors,
+	} {
+		for _, item := range c.items {
+			names = append(names, fmt.Sprintf("%s %v", kind, item["name"]))
+		}
+	}
+	for _, f := range o.floatingIPs.items {
+		names = append(names, fmt.Sprintf("floating IP %v", f["floating_ip_address"]))
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (o *OVN) hasPool(id string) (balancer *string, found bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	pool := o.pools.get(id)
+	if pool == nil {
+		return nil, false
+	}
+	switch refs := pool["loadbalancers"].(type) {
+	case []object:
+		first := refs[0]["id"].(string)
+		return &first, true
+	default:
+		return nil, true
+	}
+}

@@ -1,0 +1,1073 @@
+package fake
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/contracts"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
+)
+
+const (
+	launching   = "autoscaling:EC2_INSTANCE_LAUNCHING"
+	terminating = "autoscaling:EC2_INSTANCE_TERMINATING"
+
+	resultAbandon = "ABANDON"
+
+	// the time an action can be extended to
+	globalTimeout = 48 * time.Hour
+)
+
+// Autoscaling is ovirt-autoscaling. Its controller works when Pass is called. The virtual
+// machines are entries of a list only: they start at once, and nothing drains their nodes.
+type Autoscaling struct {
+	server
+	// Profile is the id of the only cluster configuration profile
+	Profile uuid.UUID
+
+	engine  *Engine
+	ovn     *OVN
+	version string
+	// ahead is how far the clock of the service was moved
+	ahead time.Duration
+
+	clusters    []*autoscaling.KubernetesCluster
+	templates   []*launchTemplate
+	targets     []*target
+	groups      []*autoscaling.Group
+	hooks       []*autoscaling.LifecycleHook
+	attachments []*autoscaling.LoadBalancerAttachment
+	instances   []*instance
+	launched    int
+	messages    []message
+}
+
+type launchTemplate struct {
+	autoscaling.LaunchTemplate
+	versions []autoscaling.LaunchTemplateVersion
+}
+
+type target struct {
+	autoscaling.NotificationTarget
+	secret string
+}
+
+type instance struct {
+	autoscaling.Instance
+	name    string
+	address string
+	token   string
+	actions []*action
+	// force: without hooks
+	force bool
+}
+
+type action struct {
+	autoscaling.LifecycleAction
+	token   string
+	timeout time.Duration
+	// byDefault is the result when the time is over
+	byDefault string
+	// own: no target, so the instance completes it itself
+	own bool
+}
+
+// message is a notification on its way.
+type message struct {
+	target uuid.UUID
+	event  string
+	body   object
+}
+
+// NewAutoscaling starts the service. It accepts the tokens of the engine and looks for the pools
+// in the provider.
+func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
+	a := &Autoscaling{Profile: uuid.New(), engine: engine, ovn: ovn, version: "2.1.0"}
+	a.errorBody = func(_ string, _ int, message string) any { return object{"detail": message} }
+	a.start(t, "autoscaling", api{
+		contract: contracts.Autoscaling, signedIn: a.signedIn, after: a.deliver,
+		handlers: map[string]handler{
+			"get_info": a.getInfo,
+
+			"list_kubernetes_clusters":  func(*request) (int, any) { return http.StatusOK, filled(a.clusters) },
+			"create_kubernetes_cluster": a.createKubernetesCluster,
+			"get_kubernetes_cluster":    a.getKubernetesCluster,
+			"update_kubernetes_cluster": a.updateKubernetesCluster,
+			"delete_kubernetes_cluster": a.deleteKubernetesCluster,
+
+			"list_launch_templates":          a.listLaunchTemplates,
+			"create_launch_template":         a.createLaunchTemplate,
+			"delete_launch_template":         a.deleteLaunchTemplate,
+			"list_launch_template_versions":  a.listLaunchTemplateVersions,
+			"create_launch_template_version": a.createLaunchTemplateVersion,
+
+			"list_notification_targets":  a.listNotificationTargets,
+			"create_notification_target": a.createNotificationTarget,
+			"update_notification_target": a.updateNotificationTarget,
+
+			"list_groups":          func(*request) (int, any) { return http.StatusOK, filled(a.groups) },
+			"create_group":         a.createGroup,
+			"get_group":            a.getGroup,
+			"update_group":         a.updateGroup,
+			"delete_group":         a.deleteGroup,
+			"set_desired_capacity": a.setDesiredCapacity,
+			"list_group_instances": a.listGroupInstances,
+
+			"list_lifecycle_hooks":  a.listLifecycleHooks,
+			"create_lifecycle_hook": a.createLifecycleHook,
+			"list_load_balancers":   a.listLoadBalancers,
+			"attach_load_balancer":  a.attachLoadBalancer,
+
+			"get_instance":                       a.getInstance,
+			"delete_instance":                    a.deleteInstance,
+			"get_instance_metadata":              a.getInstanceMetadata,
+			"list_instance_lifecycle_actions":    a.listLifecycleActions,
+			"complete_instance_lifecycle_action": a.completeLifecycleAction,
+			"record_lifecycle_action_heartbeat":  a.heartbeat,
+		},
+	})
+	return a
+}
+
+// SetVersion makes the service tell another version.
+func (a *Autoscaling) SetVersion(version string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.version = version
+}
+
+// Advance moves the clock of the service.
+func (a *Autoscaling) Advance(d time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ahead += d
+}
+
+func (a *Autoscaling) now() time.Time { return time.Now().Add(a.ahead).UTC() }
+
+func (a *Autoscaling) signedIn(operation string, r *http.Request) (int, string) {
+	switch {
+	case operation == "record_lifecycle_action_heartbeat": // the token of the action is enough
+		return 0, ""
+	case a.engine.accepts(r):
+		return 0, ""
+	case operation == "get_instance_metadata" || operation == "complete_instance_lifecycle_action":
+		token := r.Header.Get("X-Auth-Token")
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for _, i := range a.instances {
+			if token != "" && i.token == token {
+				if i.InstanceID.String() == strings.ToLower(r.PathValue("vm_id")) {
+					return 0, ""
+				}
+				return http.StatusForbidden, "The token is the one of another instance"
+			}
+		}
+	}
+	return http.StatusUnauthorized, "The token is not valid"
+}
+
+// filled is for lists: they are never null.
+func filled[T any](list []T) []T {
+	if list == nil {
+		return []T{}
+	}
+	return list
+}
+
+// find returns the first element that fits, or nil.
+func find[T any](list []*T, fits func(*T) bool) *T {
+	if i := slices.IndexFunc(list, fits); i >= 0 {
+		return list[i]
+	}
+	return nil
+}
+
+func idOf(r *request, param string) uuid.UUID { return uuid.MustParse(r.PathValue(param)) }
+
+func deref[T any](p *T) T {
+	var zero T
+	if p == nil {
+		return zero
+	}
+	return *p
+}
+
+// clone copies what the pointers of a value lead to as well: json.Unmarshal writes through them.
+func clone[T any](value T) T {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	var copied T
+	if err := json.Unmarshal(encoded, &copied); err != nil {
+		panic(err)
+	}
+	return copied
+}
+
+// set changes a field when the request has it.
+func set[T any](field *T, value *T) {
+	if value != nil {
+		*field = *value
+	}
+}
+
+func (a *Autoscaling) getInfo(*request) (int, any) {
+	return http.StatusOK, autoscaling.Info{
+		AuthPlugin: "engine", Controller: autoscaling.ControllerInfo{Healthy: true, Leader: true},
+		MetricsSource: autoscaling.InfoMetricsSourceDwh, MinEvaluationPeriod: 60, Version: a.version,
+	}
+}
+
+// ---- Kubernetes clusters
+
+func (a *Autoscaling) cluster(id uuid.UUID) *autoscaling.KubernetesCluster {
+	return find(a.clusters, func(c *autoscaling.KubernetesCluster) bool { return c.ID == id })
+}
+
+func (a *Autoscaling) createKubernetesCluster(r *request) (int, any) {
+	body := decode[autoscaling.KubernetesClusterCreate](r)
+	if find(a.clusters, func(c *autoscaling.KubernetesCluster) bool { return c.Name == body.Name }) != nil {
+		return fail(http.StatusConflict, "A Kubernetes cluster named %s exists already", body.Name)
+	}
+	c := &autoscaling.KubernetesCluster{
+		ID: uuid.New(), Name: body.Name, Description: body.Description, APIURL: body.APIURL, CaData: body.CaData,
+		CreatedAt: a.now(),
+	}
+	a.connect(c, deref(body.Token) != "")
+	a.clusters = append(a.clusters, c)
+	return http.StatusCreated, c
+}
+
+// connect is after a change of the connection.
+func (a *Autoscaling) connect(c *autoscaling.KubernetesCluster, token bool) {
+	c.Revision, c.TokenSet, c.UpdatedAt = c.Revision+1, token, a.now()
+	reason := "Not checked yet"
+	c.Status = autoscaling.KubernetesClusterStatusReady
+	if !token {
+		c.Status, reason = autoscaling.KubernetesClusterStatusPending, "There is no token"
+	}
+	c.StatusReason = &reason
+}
+
+func (a *Autoscaling) getKubernetesCluster(r *request) (int, any) {
+	if c := a.cluster(idOf(r, "cluster_id")); c != nil {
+		return http.StatusOK, c
+	}
+	return fail(http.StatusNotFound, "Kubernetes cluster not found")
+}
+
+func (a *Autoscaling) updateKubernetesCluster(r *request) (int, any) {
+	c := a.cluster(idOf(r, "cluster_id"))
+	if c == nil {
+		return fail(http.StatusNotFound, "Kubernetes cluster not found")
+	}
+	body := decode[autoscaling.KubernetesClusterUpdate](r)
+	set(&c.Name, body.Name)
+	set(&c.APIURL, body.APIURL)
+	if body.CaData != nil {
+		c.CaData = body.CaData
+	}
+	if body.Description != nil {
+		c.Description = body.Description
+	}
+	token := c.TokenSet
+	if body.Token != nil {
+		token = *body.Token != ""
+	}
+	a.connect(c, token)
+	return http.StatusOK, c
+}
+
+func (a *Autoscaling) deleteKubernetesCluster(r *request) (int, any) {
+	id := idOf(r, "cluster_id")
+	if a.cluster(id) == nil {
+		return fail(http.StatusNotFound, "Kubernetes cluster not found")
+	}
+	if g := find(a.groups, func(g *autoscaling.Group) bool { return deref(g.KubernetesClusterID) == id }); g != nil {
+		return fail(http.StatusConflict, "The Kubernetes cluster is used by the group(s) %s", g.Name)
+	}
+	a.clusters = slices.DeleteFunc(a.clusters, func(c *autoscaling.KubernetesCluster) bool { return c.ID == id })
+	return http.StatusNoContent, nil
+}
+
+// ---- Launch templates
+
+func (a *Autoscaling) template(id uuid.UUID) *launchTemplate {
+	return find(a.templates, func(t *launchTemplate) bool { return t.ID == id })
+}
+
+func (a *Autoscaling) listLaunchTemplates(*request) (int, any) {
+	list := []autoscaling.LaunchTemplate{}
+	for _, t := range a.templates {
+		list = append(list, t.LaunchTemplate)
+	}
+	return http.StatusOK, list
+}
+
+func (a *Autoscaling) createLaunchTemplate(r *request) (int, any) {
+	body := decode[autoscaling.LaunchTemplateCreate](r)
+	if find(a.templates, func(t *launchTemplate) bool { return t.Name == body.Name }) != nil {
+		return fail(http.StatusConflict, "A launch template named %s exists already", body.Name)
+	}
+	t := &launchTemplate{LaunchTemplate: autoscaling.LaunchTemplate{
+		ID: uuid.New(), Name: body.Name, Description: body.Description, DefaultVersion: 1,
+		CreatedAt: a.now(), UpdatedAt: a.now(),
+	}}
+	if status, answer := a.addVersion(t, body.Version, uuid.Nil); status != http.StatusCreated {
+		return status, answer
+	}
+	a.templates = append(a.templates, t)
+	return http.StatusCreated, t.LaunchTemplate
+}
+
+// addVersion adds a version with the fields of data. Those a request leaves out come from the
+// version source.
+func (a *Autoscaling) addVersion(t *launchTemplate, data any, source uuid.UUID) (int, any) {
+	version := autoscaling.LaunchTemplateVersion{}
+	if i := slices.IndexFunc(t.versions, func(v autoscaling.LaunchTemplateVersion) bool { return v.ID == source }); i >= 0 {
+		version = clone(t.versions[i])
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return fail(http.StatusInternalServerError, "%v", err)
+	}
+	var given object
+	_ = json.Unmarshal(encoded, &given)
+	for name, value := range given {
+		if value == nil {
+			delete(given, name)
+		}
+	}
+	encoded, _ = json.Marshal(given)
+	if err := json.Unmarshal(encoded, &version); err != nil {
+		return fail(http.StatusInternalServerError, "%v", err)
+	}
+	if !a.engine.hasTemplate(version.TemplateID.String()) {
+		return fail(http.StatusUnprocessableEntity, "Not found in the engine: template %s", version.TemplateID)
+	}
+	version.ID, version.LaunchTemplateID, version.CreatedAt = uuid.New(), t.ID, a.now()
+	version.VersionNumber = len(t.versions) + 1
+	t.versions = append(t.versions, version)
+	t.LatestVersion = version.VersionNumber
+	return http.StatusCreated, version
+}
+
+func (e *Engine) hasTemplate(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.templates[id] != nil
+}
+
+func (a *Autoscaling) deleteLaunchTemplate(r *request) (int, any) {
+	id := idOf(r, "launch_template_id")
+	if a.template(id) == nil {
+		return fail(http.StatusNotFound, "Launch template not found")
+	}
+	if g := find(a.groups, func(g *autoscaling.Group) bool { return g.LaunchTemplateID == id }); g != nil {
+		return fail(http.StatusConflict, "The launch template is used by autoscaling group(s): %s", g.Name)
+	}
+	a.templates = slices.DeleteFunc(a.templates, func(t *launchTemplate) bool { return t.ID == id })
+	return http.StatusNoContent, nil
+}
+
+func (a *Autoscaling) listLaunchTemplateVersions(r *request) (int, any) {
+	t := a.template(idOf(r, "launch_template_id"))
+	if t == nil {
+		return fail(http.StatusNotFound, "Launch template not found")
+	}
+	return http.StatusOK, filled(t.versions)
+}
+
+func (a *Autoscaling) createLaunchTemplateVersion(r *request) (int, any) {
+	t := a.template(idOf(r, "launch_template_id"))
+	if t == nil {
+		return fail(http.StatusNotFound, "Launch template not found")
+	}
+	body := decode[autoscaling.LaunchTemplateVersionCreate](r)
+	source := uuid.Nil
+	if n := deref(body.SourceVersion); n > 0 {
+		if n > len(t.versions) {
+			return fail(http.StatusUnprocessableEntity, "Launch template %s has no version %d", t.Name, n)
+		}
+		source = t.versions[n-1].ID
+	}
+	return a.addVersion(t, body, source)
+}
+
+// ---- Notification targets
+
+func (a *Autoscaling) listNotificationTargets(*request) (int, any) {
+	list := []autoscaling.NotificationTarget{}
+	for _, t := range a.targets {
+		list = append(list, t.NotificationTarget)
+	}
+	return http.StatusOK, list
+}
+
+func (a *Autoscaling) createNotificationTarget(r *request) (int, any) {
+	body := decode[autoscaling.NotificationTargetCreate](r)
+	if find(a.targets, func(t *target) bool { return t.Name == body.Name }) != nil {
+		return fail(http.StatusConflict, "A notification target named %s exists already", body.Name)
+	}
+	t := &target{secret: deref(body.Secret), NotificationTarget: autoscaling.NotificationTarget{
+		ID: uuid.New(), Name: body.Name, Type: autoscaling.NotificationTargetType(body.Type), URL: body.URL,
+		CaFile: body.CaFile, VerifyTLS: body.VerifyTLS, SecretSet: deref(body.Secret) != "",
+		CreatedAt: a.now(), UpdatedAt: a.now(),
+	}}
+	a.targets = append(a.targets, t)
+	a.test(t.ID, object{"NotificationTargetName": t.Name})
+	return http.StatusCreated, t.NotificationTarget
+}
+
+func (a *Autoscaling) updateNotificationTarget(r *request) (int, any) {
+	id := idOf(r, "target_id")
+	t := find(a.targets, func(t *target) bool { return t.ID == id })
+	if t == nil {
+		return fail(http.StatusNotFound, "Notification target not found")
+	}
+	body := decode[autoscaling.NotificationTargetUpdate](r)
+	set(&t.Name, body.Name)
+	if body.URL != nil {
+		t.URL = body.URL
+	}
+	if body.Secret != nil {
+		t.secret, t.SecretSet = *body.Secret, *body.Secret != ""
+	}
+	t.UpdatedAt = a.now()
+	return http.StatusOK, t.NotificationTarget
+}
+
+// ---- Groups
+
+func (a *Autoscaling) group(r *request) *autoscaling.Group {
+	id := idOf(r, "group_id")
+	return find(a.groups, func(g *autoscaling.Group) bool { return g.ID == id })
+}
+
+func (a *Autoscaling) createGroup(r *request) (int, any) {
+	body := decode[autoscaling.GroupCreate](r)
+	g := &autoscaling.Group{}
+	if err := json.Unmarshal(r.body, g); err != nil {
+		return fail(http.StatusInternalServerError, "%v", err)
+	}
+	if body.ClusterConfigurationProfileID != a.Profile {
+		return fail(http.StatusUnprocessableEntity, "Cluster profile %s does not exist", body.ClusterConfigurationProfileID)
+	}
+	if status, answer := a.checkGroup(g); status != 0 {
+		return status, answer
+	}
+	marked := false
+	g.ID, g.CreatedAt, g.UpdatedAt, g.MarkedForDeletion = uuid.New(), a.now(), a.now(), &marked
+	a.groups = append(a.groups, g)
+	return http.StatusCreated, g
+}
+
+func (a *Autoscaling) checkGroup(g *autoscaling.Group) (int, any) {
+	if g.MinSize > g.MaxSize || g.DesiredCapacity < g.MinSize || g.DesiredCapacity > g.MaxSize {
+		return fail(http.StatusUnprocessableEntity, "desired_capacity %d is outside [min_size %d, max_size %d]",
+			g.DesiredCapacity, g.MinSize, g.MaxSize)
+	}
+	if a.template(g.LaunchTemplateID) == nil {
+		return fail(http.StatusUnprocessableEntity, "Launch template %s does not exist", g.LaunchTemplateID)
+	}
+	if g.KubernetesClusterID != nil {
+		if !deref(g.KubernetesNode) {
+			return fail(http.StatusUnprocessableEntity, "kubernetes_cluster_id needs kubernetes_node: true")
+		}
+		if a.cluster(*g.KubernetesClusterID) == nil {
+			return fail(http.StatusUnprocessableEntity, "Kubernetes cluster %s does not exist", *g.KubernetesClusterID)
+		}
+	}
+	return 0, nil
+}
+
+func (a *Autoscaling) getGroup(r *request) (int, any) {
+	if g := a.group(r); g != nil {
+		return http.StatusOK, g
+	}
+	return fail(http.StatusNotFound, "Group not found")
+}
+
+func (a *Autoscaling) updateGroup(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	changed := clone(*g)
+	if err := json.Unmarshal(r.body, &changed); err != nil {
+		return fail(http.StatusInternalServerError, "%v", err)
+	}
+	if status, answer := a.checkGroup(&changed); status != 0 {
+		return status, answer
+	}
+	changed.UpdatedAt = a.now()
+	*g = changed
+	return http.StatusOK, g
+}
+
+func (a *Autoscaling) deleteGroup(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	marked := true
+	g.MarkedForDeletion = &marked
+	return http.StatusAccepted, g
+}
+
+func (a *Autoscaling) setDesiredCapacity(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	if deref(g.MarkedForDeletion) {
+		return fail(http.StatusConflict, "The group is being deleted")
+	}
+	changed := *g
+	changed.DesiredCapacity = decode[autoscaling.DesiredCapacity](r).DesiredCapacity
+	if status, answer := a.checkGroup(&changed); status != 0 {
+		return status, answer
+	}
+	*g = changed
+	return http.StatusOK, g
+}
+
+func (a *Autoscaling) listGroupInstances(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	list := []autoscaling.Instance{}
+	for _, i := range a.of(g) {
+		list = append(list, i.Instance)
+	}
+	return http.StatusOK, list
+}
+
+// ---- Hooks and load balancers
+
+func (a *Autoscaling) hooksOf(group uuid.UUID) []*autoscaling.LifecycleHook {
+	list := []*autoscaling.LifecycleHook{}
+	for _, h := range a.hooks {
+		if h.AutoscalingGroupID == group {
+			list = append(list, h)
+		}
+	}
+	return list
+}
+
+func (a *Autoscaling) listLifecycleHooks(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	return http.StatusOK, a.hooksOf(g.ID)
+}
+
+func (a *Autoscaling) createLifecycleHook(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	body := decode[autoscaling.LifecycleHookCreate](r)
+	if body.NotificationTargetID != nil &&
+		find(a.targets, func(t *target) bool { return t.ID == *body.NotificationTargetID }) == nil {
+		return fail(http.StatusUnprocessableEntity, "Notification target %s does not exist", *body.NotificationTargetID)
+	}
+	for _, h := range a.hooksOf(g.ID) {
+		if h.Name == body.Name {
+			return fail(http.StatusConflict, "The group has a lifecycle hook %s already", body.Name)
+		}
+	}
+	h := &autoscaling.LifecycleHook{}
+	if err := json.Unmarshal(r.body, h); err != nil {
+		return fail(http.StatusInternalServerError, "%v", err)
+	}
+	h.ID, h.AutoscalingGroupID, h.CreatedAt, h.UpdatedAt = uuid.New(), g.ID, a.now(), a.now()
+	a.hooks = append(a.hooks, h)
+	if h.NotificationTargetID != nil {
+		a.test(*h.NotificationTargetID, object{
+			"AutoScalingGroupName": g.Name, "AutoScalingGroupId": g.ID, "LifecycleHookName": h.Name,
+		})
+	}
+	return http.StatusCreated, h
+}
+
+func (a *Autoscaling) attachmentsOf(g *autoscaling.Group) []*autoscaling.LoadBalancerAttachment {
+	list := []*autoscaling.LoadBalancerAttachment{}
+	for _, l := range a.attachments {
+		if l.AutoscalingGroupID == g.ID {
+			members := map[string]int{}
+			for _, i := range a.of(g) {
+				if i.state() == "InService" {
+					members["InService"]++
+				}
+			}
+			l.Members = &members
+			list = append(list, l)
+		}
+	}
+	return list
+}
+
+func (a *Autoscaling) listLoadBalancers(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	return http.StatusOK, a.attachmentsOf(g)
+}
+
+func (a *Autoscaling) attachLoadBalancer(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	if deref(g.MarkedForDeletion) {
+		return fail(http.StatusConflict, "The group is being deleted")
+	}
+	body := decode[autoscaling.LoadBalancerAttachmentCreate](r)
+	balancer, found := a.ovn.hasPool(body.PoolID.String())
+	if !found {
+		return fail(http.StatusUnprocessableEntity, "Pool %s does not exist", body.PoolID)
+	}
+	for _, l := range a.attachmentsOf(g) {
+		if l.PoolID == body.PoolID && l.ProtocolPort == body.ProtocolPort {
+			return fail(http.StatusConflict, "The pool is attached to the group with this port already")
+		}
+	}
+	l := &autoscaling.LoadBalancerAttachment{
+		ID: uuid.New(), AutoscalingGroupID: g.ID, PoolID: body.PoolID, ProtocolPort: body.ProtocolPort,
+		SubnetID: body.SubnetID, DeregistrationDelay: deref(body.DeregistrationDelay),
+		State: autoscaling.LoadBalancerAttachmentStateAdded, CreatedAt: a.now(), UpdatedAt: a.now(),
+	}
+	if balancer != nil {
+		id := uuid.MustParse(*balancer)
+		l.LoadbalancerID = &id
+	}
+	a.attachments = append(a.attachments, l)
+	return http.StatusCreated, l
+}
+
+// ---- Instances
+
+func (i *instance) state() string { return string(deref(i.LifecycleState)) }
+
+func (i *instance) enter(state, status string, now time.Time) {
+	s := autoscaling.InstanceLifecycleState(state)
+	i.LifecycleState, i.Status, i.UpdatedAt = &s, status, now
+}
+
+// of returns the instances of a group.
+func (a *Autoscaling) of(g *autoscaling.Group) []*instance {
+	var list []*instance
+	for _, i := range a.instances {
+		if deref(i.AutoscalingGroupID) == g.ID {
+			list = append(list, i)
+		}
+	}
+	return list
+}
+
+func (a *Autoscaling) instance(r *request) *instance {
+	id := idOf(r, "vm_id")
+	return find(a.instances, func(i *instance) bool { return i.InstanceID == id })
+}
+
+func (a *Autoscaling) getInstance(r *request) (int, any) {
+	if i := a.instance(r); i != nil {
+		return http.StatusOK, i.Instance
+	}
+	return fail(http.StatusNotFound, "Instance not found")
+}
+
+func (a *Autoscaling) deleteInstance(r *request) (int, any) {
+	i := a.instance(r)
+	if i == nil {
+		return fail(http.StatusNotFound, "Instance not found")
+	}
+	query := r.URL.Query()
+	g := find(a.groups, func(g *autoscaling.Group) bool { return g.ID == deref(i.AutoscalingGroupID) })
+	if query.Get("decrement_desired_capacity") == "true" && i.TerminationRequested == nil {
+		if g.DesiredCapacity <= g.MinSize {
+			return fail(http.StatusConflict, "desired_capacity is min_size already")
+		}
+		g.DesiredCapacity--
+	}
+	how := autoscaling.InstanceTerminationRequested("drain")
+	if query.Get("force") == "true" {
+		how, i.force = "immediate", true
+	}
+	i.TerminationRequested = &how
+	return http.StatusAccepted, i.Instance
+}
+
+func (a *Autoscaling) getInstanceMetadata(r *request) (int, any) {
+	i := a.instance(r)
+	if i == nil {
+		return fail(http.StatusNotFound, "Instance not found")
+	}
+	g := find(a.groups, func(g *autoscaling.Group) bool { return g.ID == deref(i.AutoscalingGroupID) })
+	heading := "InService"
+	if strings.HasPrefix(i.state(), "Terminating") {
+		heading = "Terminated"
+	}
+	actions := []object{}
+	for _, action := range i.actions {
+		if action.Result == nil {
+			actions = append(actions, object{
+				"id": action.LifecycleHookID, "lifecycle-hook-name": action.LifecycleHookName,
+				"lifecycle-transition": action.Transition, "expires-at": action.ExpiresAt.Format(time.RFC3339),
+				"for-instance": action.own,
+			})
+		}
+	}
+	return http.StatusOK, object{
+		"autoscaling": object{"group-name": g.Name, "target-lifecycle-state": heading},
+		"tags":        a.tags(g),
+		"lifecycle":   object{"vm-id": i.InstanceID, "instance-token": i.token, "api-url": a.URL, "actions": actions},
+	}
+}
+
+func (a *Autoscaling) tags(g *autoscaling.Group) map[string]string {
+	tags := map[string]string{}
+	if t := a.template(g.LaunchTemplateID); t != nil {
+		for name, value := range deref(t.versions[len(t.versions)-1].Tags) {
+			tags[name] = value
+		}
+	}
+	for name, value := range deref(g.Tags) {
+		tags[name] = value
+	}
+	return tags
+}
+
+func (a *Autoscaling) listLifecycleActions(r *request) (int, any) {
+	i := a.instance(r)
+	if i == nil {
+		return fail(http.StatusNotFound, "Instance not found")
+	}
+	list := []autoscaling.LifecycleAction{}
+	for _, action := range i.actions {
+		list = append(list, action.LifecycleAction)
+	}
+	return http.StatusOK, list
+}
+
+func (a *Autoscaling) completeLifecycleAction(r *request) (int, any) {
+	body := decode[autoscaling.InstanceLifecycleActionResult](r)
+	i := a.instance(r)
+	var open []*action
+	if i != nil {
+		for _, action := range i.actions {
+			if action.Result == nil && (body.LifecycleHookName == nil || *body.LifecycleHookName == action.LifecycleHookName) {
+				open = append(open, action)
+			}
+		}
+	}
+	switch len(open) {
+	case 0:
+		return fail(http.StatusNotFound, "The instance has no open lifecycle action")
+	case 1:
+		open[0].complete(string(body.Result), "api", a.now())
+		return http.StatusOK, open[0].LifecycleAction
+	}
+	return fail(http.StatusConflict, "The instance waits for several lifecycle hooks: name the hook")
+}
+
+func (l *action) complete(result, by string, now time.Time) {
+	r := autoscaling.LifecycleActionResult(result)
+	l.Result, l.CompletedBy, l.CompletedAt = &r, &by, &now
+}
+
+func (a *Autoscaling) heartbeat(r *request) (int, any) {
+	for _, i := range a.instances {
+		for _, action := range i.actions {
+			if action.token != r.PathValue("token") {
+				continue
+			}
+			if action.Result != nil {
+				return fail(http.StatusConflict, "The lifecycle action was completed")
+			}
+			action.ExpiresAt = a.now().Add(action.timeout)
+			if action.ExpiresAt.After(action.GlobalTimeoutAt) {
+				action.ExpiresAt = action.GlobalTimeoutAt
+			}
+			return http.StatusOK, action.LifecycleAction
+		}
+	}
+	return fail(http.StatusNotFound, "No such lifecycle action")
+}
+
+// ---- The controller
+
+// Pass is one round of the controller: every instance takes one step at most, the groups get
+// their size, and the messages are sent.
+func (a *Autoscaling) Pass() {
+	a.mu.Lock()
+	for _, g := range slices.Clone(a.groups) {
+		a.pass(g)
+	}
+	a.mu.Unlock()
+	a.deliver()
+}
+
+func (a *Autoscaling) pass(g *autoscaling.Group) {
+	for _, i := range a.of(g) {
+		a.step(g, i)
+	}
+	want := g.DesiredCapacity
+	if deref(g.MarkedForDeletion) {
+		want = 0
+	}
+	var staying []*instance
+	for _, i := range a.of(g) {
+		if !strings.HasPrefix(i.state(), "Terminating") && i.TerminationRequested == nil {
+			staying = append(staying, i)
+		}
+	}
+	for n := len(staying); n < want; n++ {
+		a.launch(g)
+	}
+	for n := len(staying); n > want; n-- {
+		a.terminate(g, staying[len(staying)-n])
+	}
+	if deref(g.MarkedForDeletion) && len(a.of(g)) == 0 {
+		a.groups = slices.DeleteFunc(a.groups, func(x *autoscaling.Group) bool { return x == g })
+		a.hooks = slices.DeleteFunc(a.hooks, func(h *autoscaling.LifecycleHook) bool { return h.AutoscalingGroupID == g.ID })
+		a.attachments = slices.DeleteFunc(a.attachments, func(l *autoscaling.LoadBalancerAttachment) bool {
+			return l.AutoscalingGroupID == g.ID
+		})
+	}
+}
+
+func (a *Autoscaling) launch(g *autoscaling.Group) {
+	a.launched++
+	id, now, template := uuid.New(), a.now(), g.LaunchTemplateID
+	healthy := autoscaling.InstanceHealthStatus("Healthy")
+	i := &instance{
+		Instance: autoscaling.Instance{
+			ID: uuid.New(), InstanceID: id, AutoscalingGroupID: &g.ID, LaunchTemplateID: &template,
+			HealthStatus: &healthy, CreatedAt: now,
+		},
+		name: fmt.Sprintf("%s-%s", g.NamingTemplate, id.String()[:8]), token: uuid.NewString(),
+		address: fmt.Sprintf("10.128.%d.%d", a.launched/250, a.launched%250+1),
+	}
+	if t := a.template(template); t != nil {
+		version := t.LatestVersion
+		i.LaunchTemplateVersion = &version
+	}
+	i.enter("Pending", "launching", now)
+	a.instances = append(a.instances, i)
+}
+
+func (a *Autoscaling) terminate(g *autoscaling.Group, i *instance) {
+	i.enter("Terminating", "terminating", a.now())
+	i.actions = nil
+	if i.force {
+		a.remove(i)
+	} else if a.wait(g, i, terminating) {
+		i.enter("Terminating:Wait", "terminating", a.now())
+	}
+}
+
+func (a *Autoscaling) remove(i *instance) {
+	a.instances = slices.DeleteFunc(a.instances, func(x *instance) bool { return x == i })
+}
+
+// step takes an instance to its next state.
+func (a *Autoscaling) step(g *autoscaling.Group, i *instance) {
+	if i.TerminationRequested != nil && !strings.HasPrefix(i.state(), "Terminating") {
+		a.terminate(g, i)
+		return
+	}
+	done, abandoned := i.results(a.now())
+	switch i.state() {
+	case "Pending":
+		if a.wait(g, i, launching) {
+			i.enter("Pending:Wait", "launching", a.now())
+			return
+		}
+		a.serve(i)
+	case "Pending:Wait":
+		switch {
+		case abandoned:
+			// deleted without the terminating hooks; the group launches another one
+			a.remove(i)
+		case done:
+			a.serve(i)
+		}
+	case "Terminating":
+		a.remove(i)
+	case "Terminating:Wait":
+		if done || abandoned || i.force {
+			i.enter("Terminating:Proceed", "terminating", a.now())
+		}
+	case "Terminating:Proceed":
+		a.remove(i)
+	}
+}
+
+func (a *Autoscaling) serve(i *instance) {
+	now, provisioned := a.now(), true
+	i.Provisioned, i.ProvisionedAt = &provisioned, &now
+	i.enter("InService", "up", now)
+}
+
+// results tells whether all actions are completed, and whether one was abandoned.
+func (i *instance) results(now time.Time) (done, abandoned bool) {
+	done = true
+	for _, action := range i.actions {
+		if action.Result == nil && !now.Before(action.ExpiresAt) {
+			action.complete(action.byDefault, "timeout", now)
+		}
+		done = done && action.Result != nil
+		abandoned = abandoned || string(deref(action.Result)) == resultAbandon
+	}
+	return done, abandoned
+}
+
+// wait starts the actions of the hooks the group has at this moment.
+func (a *Autoscaling) wait(g *autoscaling.Group, i *instance, transition string) bool {
+	i.actions = nil
+	for _, h := range a.hooksOf(g.ID) {
+		if string(h.Transition) != transition {
+			continue
+		}
+		now, timeout := a.now(), time.Duration(deref(h.HeartbeatTimeout))*time.Second
+		l := &action{
+			LifecycleAction: autoscaling.LifecycleAction{
+				AutoscalingGroupID: g.ID, InstanceID: i.InstanceID, LifecycleHookID: &h.ID, LifecycleHookName: h.Name,
+				Transition: autoscaling.LifecycleActionTransition(transition), StartedAt: now,
+				ExpiresAt: now.Add(timeout), GlobalTimeoutAt: now.Add(min(globalTimeout, 100*timeout)),
+			},
+			token: uuid.NewString(), timeout: timeout, byDefault: string(deref(h.DefaultResult)),
+			own: h.NotificationTargetID == nil,
+		}
+		i.actions = append(i.actions, l)
+		if h.NotificationTargetID != nil {
+			a.messages = append(a.messages, message{*h.NotificationTargetID, transition, a.actionMessage(g, i, h, l)})
+		}
+	}
+	return len(i.actions) > 0
+}
+
+// ---- Messages
+
+func (a *Autoscaling) stamp(body object) object {
+	body["Service"], body["RequestId"] = "oVirt Autoscaling", uuid.NewString()
+	body["Time"] = a.now().Format("2006-01-02T15:04:05.000Z")
+	return body
+}
+
+func (a *Autoscaling) test(target uuid.UUID, about object) {
+	about["Event"] = "autoscaling:TEST_NOTIFICATION"
+	a.messages = append(a.messages, message{target, "autoscaling:TEST_NOTIFICATION", a.stamp(about)})
+}
+
+func (a *Autoscaling) actionMessage(g *autoscaling.Group, i *instance, h *autoscaling.LifecycleHook, l *action) object {
+	body := a.stamp(object{
+		"Origin": "AutoScalingGroup", "Destination": "EC2", "LifecycleActionToken": l.token,
+		"AutoScalingGroupName": g.Name, "AutoScalingGroupId": g.ID, "LifecycleHookName": h.Name,
+		"EC2InstanceId": i.InstanceID, "LifecycleTransition": l.Transition, "VmName": i.name,
+		"IpAddresses": []string{i.address}, "Tags": a.tags(g), "HeartbeatTimeout": int(l.timeout.Seconds()),
+		"HeartbeatDeadline": l.ExpiresAt.Format("2006-01-02T15:04:05.000Z"),
+		"CompleteUrl":       a.URL + "/v2/lifecycle-actions/" + l.token + "/complete",
+		"HeartbeatUrl":      a.URL + "/v2/lifecycle-actions/" + l.token + "/heartbeat",
+	})
+	if h.NotificationMetadata != nil {
+		body["NotificationMetadata"] = *h.NotificationMetadata
+	}
+	if string(l.Transition) == launching {
+		body["Origin"], body["Destination"], body["InstanceToken"] = "EC2", "AutoScalingGroup", i.token
+	}
+	return body
+}
+
+// deliver sends the messages. What a target does not take is sent again after the next pass.
+func (a *Autoscaling) deliver() {
+	a.mu.Lock()
+	messages := a.messages
+	a.messages = nil
+	a.mu.Unlock()
+	for _, m := range messages {
+		a.mu.Lock()
+		to := find(a.targets, func(t *target) bool { return t.ID == m.target })
+		var address, key string
+		if to != nil {
+			address, key = deref(to.URL), to.secret
+		}
+		now := a.now()
+		a.mu.Unlock()
+		if address != "" && !post(address, key, m, now) {
+			a.mu.Lock()
+			a.messages = append(a.messages, m)
+			a.mu.Unlock()
+		}
+	}
+}
+
+func post(address, key string, m message, now time.Time) bool {
+	body, err := json.Marshal(m.body)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	timestamp := strconv.FormatInt(now.Unix(), 10)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Autoscaling-Event", m.event)
+	r.Header.Set("X-Autoscaling-Timestamp", timestamp)
+	if key != "" {
+		mac := hmac.New(sha256.New, []byte(key))
+		mac.Write([]byte(timestamp + "." + string(body)))
+		r.Header.Set("X-Autoscaling-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	}
+	response, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return false
+	}
+	_ = response.Body.Close()
+	return response.StatusCode < 300
+}
+
+// Objects names what clients have created and not deleted. The notification targets are not in
+// it: they are for the whole service.
+func (a *Autoscaling) Objects() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var names []string
+	for _, c := range a.clusters {
+		names = append(names, "Kubernetes cluster "+c.Name)
+	}
+	for _, t := range a.templates {
+		names = append(names, "launch template "+t.Name)
+	}
+	for _, g := range a.groups {
+		names = append(names, "group "+g.Name)
+	}
+	for _, i := range a.instances {
+		names = append(names, "instance "+i.name)
+	}
+	slices.Sort(names)
+	return names
+}

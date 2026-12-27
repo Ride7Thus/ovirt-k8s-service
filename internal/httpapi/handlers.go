@@ -19,8 +19,7 @@ type handlers struct {
 	Options
 }
 
-// GetInfo answers without the database too: then no controller can be active. There is no client
-// of another service yet, so no dependencies.
+// GetInfo answers without the database too: then no controller can be active.
 func (h handlers) GetInfo(ctx context.Context, _ openapi.GetInfoRequestObject) (openapi.GetInfoResponseObject, error) {
 	asking, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -32,9 +31,18 @@ func (h handlers) GetInfo(ctx context.Context, _ openapi.GetInfoRequestObject) (
 		Version:              version.Version,
 		Commit:               version.Commit,
 		Controller:           openapi.ControllerInfo{Healthy: active},
-		Dependencies:         []openapi.Dependency{},
+		Dependencies:         h.Neighbours.Dependencies(),
 		ControlPlaneReplicas: controlPlaneReplicas,
 	}, nil
+}
+
+// CreateCluster refuses while a service it needs is missing or too old. The rest is still to be
+// written.
+func (h handlers) CreateCluster(ctx context.Context, request openapi.CreateClusterRequestObject) (openapi.CreateClusterResponseObject, error) {
+	if err := h.Neighbours.Ready(); err != nil {
+		return nil, &Error{Status: http.StatusBadGateway, Detail: err.Error()}
+	}
+	return h.unimplemented.CreateCluster(ctx, request)
 }
 
 // checkRules applies the rules the contract cannot express, before every handler.

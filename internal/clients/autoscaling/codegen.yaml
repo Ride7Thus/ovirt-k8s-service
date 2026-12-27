@@ -1,0 +1,45 @@
+# oapi-codegen, run by `make generate`
+package: autoscaling
+generate:
+  models: true
+  client: true
+output-options:
+  client-type-name: rawClient
+  name-normalizer: ToCamelCaseWithInitialisms
+  overlay:
+    path: internal/clients/autoscaling/overlay.yaml
+  # what the service calls, see client.go
+  include-operation-ids:
+    - get_info
+    - list_kubernetes_clusters
+    - create_kubernetes_cluster
+    - get_kubernetes_cluster
+    - update_kubernetes_cluster
+    - delete_kubernetes_cluster
+    - list_launch_templates
+    - create_launch_template
+    - delete_launch_template
+    - list_launch_template_versions
+    - create_launch_template_version
+    - list_notification_targets
+    - create_notification_target
+    - update_notification_target
+    - list_groups
+    - create_group
+    - get_group
+    - update_group
+    - delete_group
+    - set_desired_capacity
+    - list_group_instances
+    - list_lifecycle_hooks
+    - create_lifecycle_hook
+    - list_load_balancers
+    - attach_load_balancer
+    - get_instance
+    - delete_instance
+    - get_instance_metadata
+    - list_instance_lifecycle_actions
+    - complete_instance_lifecycle_action
+    - record_lifecycle_action_heartbeat
+compatibility:
+  always-prefix-enum-values: true

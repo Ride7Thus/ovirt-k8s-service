@@ -24,6 +24,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/httpapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/seal"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/version"
@@ -78,6 +79,10 @@ func run(args []string) error {
 }
 
 func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error {
+	services, err := neighbours.New(cfg, logger)
+	if err != nil {
+		return err
+	}
 	database, err := openStore(ctx, cfg.Database)
 	if err != nil {
 		return err
@@ -85,6 +90,7 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	defer database.Close()
 	handler, err := httpapi.New(httpapi.Options{
 		Logger: logger, Started: time.Now(), ControllerActive: database.ControllerActive,
+		Neighbours: services,
 	})
 	if err != nil {
 		return err

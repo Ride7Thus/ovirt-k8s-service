@@ -19,7 +19,8 @@ Everything runs in containers: the host needs only `make` and podman or docker.
 
 ```bash
 make check                  # lint and tests, with PostgreSQL 12 and 18 in containers
-make generate               # Go code of the API contract, after a change of it
+make generate               # Go code of the API contracts, after a change of one
+make contracts-sync         # renew contracts/ from the checkouts of the neighbours in ..
 make build                  # static binaries in dist/
 make image                  # the service image
 make rpm GOARCH=amd64       # RPMs for EL9 in dist/rpmbuild/RPMS/
@@ -62,7 +63,14 @@ encrypted with it (AES-256-GCM) and lost without it. To rotate, add a line with 
 | `DATABASE` | `url` | | `postgresql://<user>:<password>@<host>/<database>`, required |
 | | `schema` | `ovirt_k8s_service` | |
 | | `secret-key-file` | `/etc/ovirt-k8s-service/secret.key` | mode `0600`, owned by the user of the service |
+| `ENGINE` | `url` | | `https://<host>/ovirt-engine` |
+| | `ca-file` | | certificate authorities of the engine, ovirt-autoscaling and ovirt-provider-ovn, e.g. `/etc/pki/ovirt-engine/ca.pem`; the ones of the system are trusted anyway |
+| | `username`, `password` | | an account of the engine, `<user>@<profile>`, used for the two others as well |
+| `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.1.0 or later |
+| `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
+
+The service starts without its neighbours; `GET /v1/info` tells which of them it can use.
 
 ## License
 
