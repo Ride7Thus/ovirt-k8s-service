@@ -11,10 +11,10 @@ linters:
     - unconvert
   exclusions:
     rules:
-      # the credentials in tests are made up
+      # the credentials in tests are made up, and the files are their own
       - path: _test\.go
         linters: [gosec]
-        text: G101
+        text: G101|G304
       # the programs of a real Kubernetes, from the directory the test is given
       - path: internal/kubetest/
         linters: [gosec]

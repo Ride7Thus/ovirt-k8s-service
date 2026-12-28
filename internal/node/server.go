@@ -1,0 +1,162 @@
+package node
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+)
+
+const (
+	firstPause = 2 * time.Second
+	maxPause   = time.Minute
+	// requestTimeout is for one request; the service asks its neighbours meanwhile
+	requestTimeout = 90 * time.Second
+	// maxAnswer is far above a configuration with all its certificates
+	maxAnswer = 1 << 20
+)
+
+// refusal is an answer that asking again does not change.
+type refusal struct {
+	status int
+	detail string
+}
+
+func (e *refusal) Error() string {
+	return fmt.Sprintf("the service answered %d: %s", e.status, e.detail)
+}
+
+// server is ovks-server.
+type server struct {
+	base  string
+	token string
+	http  *http.Client
+	// sleep waits; false when the context is over
+	sleep func(context.Context, time.Duration) bool
+	log   func(message string, err error)
+}
+
+// newHTTP makes a client that trusts the authorities in a file only, not the ones of the system.
+func newHTTP(caFile string) (*http.Client, error) {
+	pem, err := os.ReadFile(caFile) // #nosec G304 -- /etc/ovks/ca.pem
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("%s has no certificate", caFile)
+	}
+	return &http.Client{
+		Timeout: requestTimeout,
+		// no proxy either
+		Transport: &http.Transport{
+			TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+		// the token goes to the service only
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
+}
+
+func checkServer(address string) (string, error) {
+	base, err := url.Parse(address)
+	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+		return "", errors.New("the address of the service has to be https://<host>/<path>")
+	}
+	return strings.TrimSuffix(address, "/"), nil
+}
+
+// post asks until there is an answer: 200, 204 or a *refusal. The service may be down for long, and
+// 202 is "not your turn yet".
+func (s *server) post(ctx context.Context, path string, body, answer any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	pause := firstPause
+	for {
+		wait, err := s.once(ctx, path, data, answer)
+		var final *refusal
+		if err == nil && wait == 0 || errors.As(err, &final) {
+			return err
+		}
+		if err != nil {
+			s.log("the service cannot be used now, asking again", err)
+			// not all nodes at once when it is back
+			wait = max(wait, pause/2+rand.N(pause/2)) // #nosec G404 -- no secret
+			pause = min(2*pause, maxPause)
+		} else {
+			pause = firstPause
+		}
+		if !s.sleep(ctx, wait) {
+			return errors.Join(context.Cause(ctx), err)
+		}
+	}
+}
+
+// once sends a request. A pause without an error is the one the service asks for.
+func (s *server) once(ctx context.Context, path string, data []byte, answer any) (time.Duration, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, s.base+path, bytes.NewReader(data))
+	if err != nil {
+		return 0, err
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Auth-Token", s.token)
+	response, err := s.http.Do(r) // #nosec G704 -- the address cloud-init has written
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer+1))
+	if err != nil {
+		return 0, err
+	}
+	if len(body) > maxAnswer {
+		return 0, errors.New("the answer is too long")
+	}
+	switch response.StatusCode {
+	case http.StatusOK:
+		if json.Unmarshal(body, answer) != nil {
+			return 0, errors.New("the answer is not the JSON it should be") // its text may be a key
+		}
+		return 0, nil
+	case http.StatusNoContent:
+		return 0, nil
+	case http.StatusAccepted:
+		return retryAfter(response), nil
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity:
+		return 0, &refusal{response.StatusCode, detailOf(body)}
+	case http.StatusTooManyRequests:
+		return retryAfter(response), errors.New("too many requests")
+	}
+	return 0, fmt.Errorf("the service answered %d: %s", response.StatusCode, detailOf(body))
+}
+
+func retryAfter(response *http.Response) time.Duration {
+	seconds, err := strconv.Atoi(response.Header.Get("Retry-After"))
+	if err != nil {
+		seconds = 10
+	}
+	return min(max(time.Duration(seconds)*time.Second, time.Second), 5*time.Minute)
+}
+
+func detailOf(body []byte) string {
+	var answer openapi.Error
+	if json.Unmarshal(body, &answer) != nil || answer.Detail == "" {
+		return "no reason given"
+	}
+	return answer.Detail
+}

@@ -37,6 +37,7 @@ ovirt-provider-ovn.
 
 %package node
 Summary:        Node agent of ovirt-k8s-service, for the image of the cluster VMs
+%{?systemd_requires}
 
 %description node
 ovks-node gets the configuration of its node from ovirt-k8s-service and joins
@@ -52,6 +53,7 @@ not on the engine host or the hypervisors.
 install -D -m 0755 dist/ovks-server %{buildroot}%{_bindir}/ovks-server
 install -D -m 0755 dist/ovks-node %{buildroot}%{_bindir}/ovks-node
 install -D -m 0644 packaging/systemd/%{name}.service %{buildroot}%{_unitdir}/%{name}.service
+install -D -m 0644 packaging/systemd/ovks-node.service %{buildroot}%{_unitdir}/ovks-node.service
 install -d -m 0750 %{buildroot}%{_sysconfdir}/%{name}/conf.d
 install -m 0640 packaging/%{name}.conf %{buildroot}%{_sysconfdir}/%{name}/%{name}.conf
 install -D -m 0644 packaging/httpd/z-ovirt-k8s-service-api.conf \
@@ -80,6 +82,16 @@ if [ $1 -eq 0 ]; then
     systemctl try-reload-or-restart httpd.service >/dev/null 2>&1 || :
 fi
 
+%post node
+%systemd_post ovks-node.service
+
+%preun node
+%systemd_preun ovks-node.service
+
+# not restarted by an update: it may be at work
+%postun node
+%systemd_postun ovks-node.service
+
 %files
 %license LICENSE
 %doc README.md AUTHORS
@@ -93,6 +105,7 @@ fi
 %files node
 %license LICENSE
 %{_bindir}/ovks-node
+%{_unitdir}/ovks-node.service
 
 %changelog
 * Sun Dec 27 2026 Ride7Thus <dred924@gmail.com> - 0.1.0-0.1.dev0

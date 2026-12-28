@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/redact"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 )
@@ -225,7 +225,7 @@ func (s *Service) Report(ctx context.Context, report openapi.NodeReport, token s
 		text += ": " + message
 	}
 	err := s.Store.ReportNode(ctx, store.NodeReport{
-		VMID: report.VMID, KeyHash: hash(secret.New(report.BootstrapKey)), State: report.State, Message: redact(text),
+		VMID: report.VMID, KeyHash: hash(secret.New(report.BootstrapKey)), State: report.State, Message: redact.Text(text),
 	})
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrNodeRejected) {
 		return &ForbiddenError{"The report is not of a node of this service, or not with its key"}
@@ -237,8 +237,3 @@ func hash(key secret.Text) []byte {
 	sum := sha256.Sum256([]byte(key.Reveal()))
 	return sum[:]
 }
-
-var secrets = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)|\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
-
-// redact takes out of a report what users must not read: the output of kubeadm has tokens.
-func redact(text string) string { return secrets.ReplaceAllString(text, "***") }

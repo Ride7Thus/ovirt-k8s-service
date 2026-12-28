@@ -1,0 +1,24 @@
+# Joins the VM to its Kubernetes cluster, once. cloud-init writes /etc/ovks/node.json and enables
+# the unit; it must not be ordered after cloud-init, which waits for its start.
+[Unit]
+Description=Join the Kubernetes cluster of ovirt-k8s-service
+Documentation=https://github.com/Ride7Thus/ovirt-k8s-service
+Wants=network-online.target containerd.service
+After=network-online.target containerd.service
+ConditionPathExists=/etc/ovks/node.json
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/ovks-node join
+# a failure is final and reported; only a killed agent goes on
+Restart=on-abnormal
+RestartSec=5
+# the agent ends kubeadm itself
+KillMode=mixed
+StateDirectory=ovks-node
+StateDirectoryMode=0700
+RuntimeDirectory=ovks-node
+RuntimeDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target
