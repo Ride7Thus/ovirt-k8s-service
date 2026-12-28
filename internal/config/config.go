@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -45,6 +46,7 @@ type Config struct {
 	Engine      Engine
 	Autoscaling Autoscaling
 	ProviderOVN ProviderOVN
+	Nodes       Nodes
 	Logging     Logging
 }
 
@@ -117,6 +119,12 @@ type Autoscaling struct {
 type ProviderOVN struct {
 	// KeystoneURL is the identity service, which tells the addresses of the others
 	KeystoneURL string
+}
+
+// Nodes is how the nodes of the clusters are treated.
+type Nodes struct {
+	// DrainTimeout is how long the pods of a node that leaves have for moving
+	DrainTimeout time.Duration
 }
 
 // Logging is the log of the service.
@@ -194,6 +202,14 @@ var settings = map[string]setter{
 		return nil
 	},
 	"provider_ovn/keystone-url": func(c *Config, v string) error { return setURL(&c.ProviderOVN.KeystoneURL, v) },
+	"nodes/drain-timeout": func(c *Config, v string) error {
+		seconds, err := strconv.Atoi(v)
+		if err != nil || seconds < 0 || seconds > 86400 {
+			return errors.New("must be a number of seconds, 0..86400")
+		}
+		c.Nodes.DrainTimeout = time.Duration(seconds) * time.Second
+		return nil
+	},
 	"logging/level": func(c *Config, v string) error {
 		c.Logging.Level = v
 		return nil
@@ -221,6 +237,7 @@ func defaults() *Config {
 		Autoscaling: Autoscaling{NotificationCAFile: "/run/ovirt-autoscaling/ca.pem"},
 		Database:    Database{Schema: "ovirt_k8s_service", SecretKeyFile: filepath.Join(DefaultPKIDir, "keys", "secret.key")},
 		Logging:     Logging{Level: "info"},
+		Nodes:       Nodes{DrainTimeout: 15 * time.Minute},
 	}
 }
 

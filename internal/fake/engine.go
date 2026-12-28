@@ -129,6 +129,13 @@ func (e *Engine) Launch(id, name string) {
 	e.vms[id] = object{"id": id, "href": "/ovirt-engine/api/vms/" + id, "name": name, "status": "up"}
 }
 
+// SetVMStatus changes the status of a virtual machine.
+func (e *Engine) SetVMStatus(id, status string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.vms[id]["status"] = status
+}
+
 // Remove deletes a virtual machine.
 func (e *Engine) Remove(id string) {
 	e.mu.Lock()

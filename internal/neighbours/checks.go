@@ -108,6 +108,27 @@ func (n *Neighbours) CheckCluster(ctx context.Context, c *store.Cluster) error {
 	return overlaps(c, subnets)
 }
 
+// CheckNodeGroup looks whether the nodes of a group with a vNIC profile of its own would be in the
+// network of the cluster: validation.Errors when not.
+func (n *Neighbours) CheckNodeGroup(ctx context.Context, c *store.Cluster, g *store.NodeGroup) error {
+	if g.VnicProfileID == nil || *g.VnicProfileID == c.VnicProfileID {
+		return nil
+	}
+	own, err := n.Engine.VnicProfile(ctx, g.VnicProfileID.String())
+	if err != nil {
+		return missing(err, "vnic_profile_id")
+	}
+	cluster, err := n.Engine.VnicProfile(ctx, c.VnicProfileID.String())
+	if err != nil {
+		return err
+	}
+	// as in CheckCluster: every data center has an id of its own for the same network
+	if own.NetworkName != cluster.NetworkName {
+		return invalid("vnic_profile_id", "is of the network %s, and the cluster is in the network %s", own.NetworkName, cluster.NetworkName)
+	}
+	return nil
+}
+
 func overlaps(c *store.Cluster, subnets map[string]ovn.Subnet) error {
 	var errs validation.Errors
 	for _, own := range []struct{ field, cidr string }{{"network.pod_cidr", c.PodCIDR}, {"network.service_cidr", c.ServiceCIDR}} {

@@ -72,6 +72,7 @@ encrypted with it (AES-256-GCM) and lost without it. To rotate, add a line with 
 | | `cluster-configuration-profile-id` | | the cluster configuration profile for the groups, made for this service |
 | | `notification-ca-file` | `/run/ovirt-autoscaling/ca.pem` | the certificate authorities of `public-url` for the messages of ovirt-autoscaling: a file in its container |
 | `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |
+| `NODES` | `drain-timeout` | `900` | seconds the pods of a worker that leaves have for moving; then it is deleted anyway |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
 
 The service starts without its neighbours; `GET /v1/info` tells which of them it can use.

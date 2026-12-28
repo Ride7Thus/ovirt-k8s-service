@@ -70,6 +70,13 @@ type Node struct {
 	Ready          bool
 	KubeletVersion string
 	InternalIP     string
+	// ControlPlane: it has a part of the control plane, as kubeadm marks it
+	ControlPlane bool
+
+	labels   map[string]string
+	taints   []corev1.Taint
+	cordoned bool
+	version  string
 }
 
 // Nodes lists the nodes.
@@ -80,7 +87,11 @@ func (c *Cluster) Nodes(ctx context.Context) ([]Node, error) {
 	}
 	nodes := make([]Node, len(list.Items))
 	for i, item := range list.Items {
-		node := Node{Name: item.Name, KubeletVersion: item.Status.NodeInfo.KubeletVersion}
+		node := Node{
+			Name: item.Name, KubeletVersion: item.Status.NodeInfo.KubeletVersion, labels: item.Labels, taints: item.Spec.Taints,
+			cordoned: item.Spec.Unschedulable, version: item.ResourceVersion,
+		}
+		_, node.ControlPlane = item.Labels["node-role.kubernetes.io/control-plane"]
 		if id, ours := strings.CutPrefix(item.Spec.ProviderID, "ovirt://"); ours {
 			node.VM, _ = uuid.Parse(id)
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,6 +56,8 @@ type world struct {
 	broken map[uuid.UUID]bool
 	played map[uuid.UUID]bool
 	breaks int
+	// silent: no worker asks for its configuration
+	silent bool
 	// messages are the paths and events ovirt-autoscaling has sent
 	messages []string
 }
@@ -137,6 +140,12 @@ type api struct {
 	hangs   bool
 	applied []string
 	revoked []uuid.UUID
+	// workers are the names of the objects of the nodes: they stay when the VM is gone
+	workers map[uuid.UUID]string
+	// pods do not leave the node of a VM
+	pods     map[uuid.UUID][]string
+	drained  map[uuid.UUID]bool
+	settings map[uuid.UUID]kube.NodeSettings
 }
 
 func (a *api) call(ctx context.Context, do func() error) error {
@@ -182,8 +191,13 @@ func (a *api) Nodes(ctx context.Context) (nodes []kube.Node, err error) {
 		for _, n := range running {
 			nodes = append(nodes, kube.Node{
 				Name: n.Name, VM: n.VMID, KubeletVersion: "v1.37.4", InternalIP: "10.0.0.20",
-				Ready: slices.Contains(a.applied, string(addons.Network)),
+				Ready: slices.Contains(a.applied, string(addons.Network)), ControlPlane: true,
 			})
+		}
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		for vm, name := range a.workers {
+			nodes = append(nodes, kube.Node{Name: name, VM: vm, KubeletVersion: "v1.37.4", InternalIP: "10.0.0.30", Ready: true})
 		}
 		return err
 	})
@@ -195,6 +209,33 @@ func (a *api) DNSReady(ctx context.Context) (ready bool, err error) {
 
 func (a *api) RevokeToken(ctx context.Context, vm uuid.UUID) error {
 	return a.call(ctx, func() error { a.revoked = append(a.revoked, vm); return nil })
+}
+
+func (a *api) SetNode(ctx context.Context, node kube.Node, want kube.NodeSettings) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		a.settings[node.VM] = want
+		return nil
+	})
+}
+
+func (a *api) Drain(ctx context.Context, node kube.Node) (left []string, err error) {
+	return left, a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		a.drained[node.VM], left = true, a.pods[node.VM]
+		return nil
+	})
+}
+
+func (a *api) DeleteNode(ctx context.Context, name string) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		maps.DeleteFunc(a.workers, func(_ uuid.UUID, other string) bool { return name == other })
+		return nil
+	})
 }
 
 // serving are the nodes behind the endpoint of a cluster: in service, with kubeadm done.
@@ -209,7 +250,7 @@ func (w *world) serving(ctx context.Context, endpoint string) ([]store.Node, err
 	}
 	nodes, err := w.db.Nodes(ctx, clusters[i].ID)
 	return slices.DeleteFunc(nodes, func(n store.Node) bool {
-		return n.BootstrappedAt == nil || !w.autoscaling.InService(n.VMID)
+		return n.NodeGroupID != nil || n.BootstrappedAt == nil || !w.autoscaling.InService(n.VMID)
 	}), err
 }
 
@@ -217,7 +258,10 @@ func (w *world) api(endpoint string) *api {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.apis[endpoint] == nil {
-		w.apis[endpoint] = &api{world: w, endpoint: endpoint}
+		w.apis[endpoint] = &api{
+			world: w, endpoint: endpoint, workers: map[uuid.UUID]string{}, pods: map[uuid.UUID][]string{},
+			drained: map[uuid.UUID]bool{}, settings: map[uuid.UUID]kube.NodeSettings{},
+		}
 	}
 	return w.apis[endpoint]
 }
@@ -271,6 +315,7 @@ func start(t *testing.T) *world {
 	t.Cleanup(receiver.Close)
 	w.settings = Settings{
 		API:         config.API{PublicURL: receiver.URL, PublicCAFile: ca},
+		Nodes:       config.Nodes{DrainTimeout: 15 * time.Minute},
 		Autoscaling: config.Autoscaling{Profile: w.autoscaling.Profile, NotificationCAFile: "/run/ovirt-autoscaling/ca.pem"},
 	}
 	return w
@@ -353,12 +398,64 @@ func (w *world) play(ctx context.Context) error {
 					return err
 				}
 			}
+			if turn.Action == "" && c.APISeenAt != nil {
+				continue // the replacement of the only one has to wait
+			}
 			if turn.Action != openapi.BootstrapActionInit {
 				return errors.New("the first node does not get the init role")
 			}
 			report := store.NodeReport{VMID: vm, KeyHash: key, State: openapi.NodeReportStateSucceeded, Message: "done"}
 			if broken {
 				report.State, report.Message = openapi.NodeReportStateFailed, "kubeadm init: no disk space"
+			}
+			if err := w.db.ReportNode(ctx, report); err != nil {
+				return err
+			}
+		}
+		if err := w.playWorkers(ctx, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *world) playWorkers(ctx context.Context, c store.Cluster) error {
+	groups, err := w.db.NodeGroups(ctx, c.ID)
+	if err != nil || c.Endpoint == nil {
+		return err
+	}
+	api := w.api(*c.Endpoint)
+	for _, g := range groups {
+		for vm, name := range w.autoscaling.Waiting("ovks-" + c.ShortID + "-ng-" + g.Name) {
+			w.mu.Lock()
+			skip := w.played[vm] || w.silent
+			w.played[vm] = w.played[vm] || !w.silent
+			if !skip && w.breaks > 0 {
+				w.breaks--
+				w.broken[vm] = true
+			}
+			broken := w.broken[vm]
+			w.mu.Unlock()
+			if skip {
+				continue
+			}
+			key := []byte(vm.String())
+			turn, err := w.db.ClaimNode(ctx, store.NodeClaim{
+				VMID: vm, ClusterID: c.ID, NodeGroupID: &g.ID, Name: name, LifecycleState: "Pending:Wait", KeyHash: key,
+			})
+			if errors.Is(err, store.ErrClusterClosed) {
+				continue
+			}
+			if err != nil || turn.Action != openapi.BootstrapActionJoin {
+				return fmt.Errorf("a worker has to %q: %w", turn.Action, err)
+			}
+			report := store.NodeReport{VMID: vm, KeyHash: key, State: openapi.NodeReportStateSucceeded, Message: "done"}
+			if broken {
+				report.State, report.Message = openapi.NodeReportStateFailed, "kubeadm join: no disk space"
+			} else {
+				w.mu.Lock()
+				api.workers[vm] = name
+				w.mu.Unlock()
 			}
 			if err := w.db.ReportNode(ctx, report); err != nil {
 				return err

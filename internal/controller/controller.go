@@ -42,12 +42,17 @@ type Kubernetes interface {
 	Nodes(ctx context.Context) ([]kube.Node, error)
 	DNSReady(ctx context.Context) (bool, error)
 	RevokeToken(ctx context.Context, vm uuid.UUID) error
+	SetNode(ctx context.Context, node kube.Node, want kube.NodeSettings) error
+	// Drain takes one step at emptying a node and returns the pods that are left
+	Drain(ctx context.Context, node kube.Node) ([]string, error)
+	DeleteNode(ctx context.Context, name string) error
 }
 
 // Settings are the parts of the configuration it needs.
 type Settings struct {
 	API         config.API
 	Autoscaling config.Autoscaling
+	Nodes       config.Nodes
 }
 
 // Controller works on all clusters, on each by itself: one that does not answer is no matter for
@@ -91,6 +96,7 @@ func New(database *store.Store, groups *autoscaling.Client, machines *engine.Cli
 // job is the work on one cluster.
 type job struct {
 	status  openapi.ClusterStatus
+	touched time.Time
 	running bool
 	next    time.Time
 	pause   time.Duration
@@ -122,10 +128,15 @@ func (c *Controller) Run(ctx context.Context) {
 				j = &job{}
 				jobs[row.ID] = j
 			}
+			touched := time.Time{}
+			if row.TouchedAt != nil {
+				touched = *row.TouchedAt
+			}
 			// what a user has asked for does not wait
-			if j.running || j.status == row.Status && c.now().Before(j.next) {
+			if j.running || j.status == row.Status && j.touched.Equal(touched) && c.now().Before(j.next) {
 				continue
 			}
+			j.touched = touched
 			if j.status != row.Status {
 				j.status, j.pause = row.Status, 0
 			}
@@ -194,7 +205,7 @@ func (c *Controller) Pass(ctx context.Context, id uuid.UUID) (time.Duration, err
 	case openapi.ClusterStatusFAILED:
 		return later, p.keep(ctx)
 	default:
-		return later, p.look(ctx)
+		return p.look(ctx)
 	}
 }
 
@@ -204,6 +215,8 @@ type pass struct {
 	cluster   *store.Cluster
 	resources []store.Resource
 	log       *logrus.Entry
+	// busy: something is under way, look again soon
+	busy bool
 }
 
 // marker tells in the other services whose an object is.
@@ -212,4 +225,7 @@ func (p *pass) marker() string { return tagCluster + "=" + p.cluster.ID.String()
 // name of an object of the cluster in the other services.
 func (p *pass) name(what string) string { return "ovks-" + p.cluster.ShortID + "-" + what }
 
-const tagCluster = "ovks:cluster-id"
+const (
+	tagCluster   = "ovks:cluster-id"
+	tagNodeGroup = "ovks:node-group-id"
+)

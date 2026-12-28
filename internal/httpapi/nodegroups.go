@@ -1,0 +1,195 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/google/uuid"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
+)
+
+func nodeGroupError(err error) error {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return &Error{Status: http.StatusNotFound, Detail: "Node group not found"}
+	case errors.Is(err, store.ErrGroupClosed):
+		return &Error{Status: http.StatusConflict, Detail: "The node group is being deleted"}
+	case errors.Is(err, store.ErrClusterClosed):
+		return &Error{Status: http.StatusConflict, Detail: "The cluster has failed or is being deleted"}
+	case errors.Is(err, store.ErrExists):
+		return &Error{Status: http.StatusConflict, Detail: "The cluster has a node group with this name"}
+	}
+	return err
+}
+
+// answerGroups adds to the node groups of a cluster what the other tables have about them.
+func (h handlers) answerGroups(ctx context.Context, cluster uuid.UUID, rows ...store.NodeGroup) ([]openapi.NodeGroup, error) {
+	resources, err := h.Clusters.Resources(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := h.Clusters.Nodes(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	groups := make([]openapi.NodeGroup, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		g := openapi.NodeGroup{
+			ID: row.ID, ClusterID: row.ClusterID, Name: row.Name, Status: row.Status, StatusReason: row.StatusReason,
+			Scaling: openapi.Scaling{MinSize: row.MinSize, DesiredSize: row.DesiredSize, MaxSize: row.MaxSize},
+			CPU:     row.CPU, MemoryGb: row.MemoryGB, DiskSizeGb: row.DiskSizeGB,
+			// null is not in the contract
+			Labels: openapi.NodeLabels{}, Taints: append(openapi.Taints{}, row.Taints...),
+			OvirtClusterID: row.OvirtClusterID, VnicProfileID: row.VnicProfileID,
+			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		}
+		for key, value := range row.Labels {
+			g.Labels[key] = value
+		}
+		for _, r := range resources {
+			if r.Kind == store.ResourceAutoscalingGroup && r.NodeGroupID != nil && *r.NodeGroupID == g.ID {
+				g.AutoscalingGroupID = r.ExternalID
+			}
+		}
+		for _, n := range nodes {
+			if n.KubernetesReady && n.NodeGroupID != nil && *n.NodeGroupID == g.ID {
+				g.NodesReady++
+			}
+		}
+		groups[i] = g
+	}
+	return groups, nil
+}
+
+func (h handlers) oneGroup(ctx context.Context, row *store.NodeGroup) (openapi.NodeGroup, error) {
+	list, err := h.answerGroups(ctx, row.ClusterID, *row)
+	if err != nil {
+		return openapi.NodeGroup{}, err
+	}
+	return list[0], nil
+}
+
+// ListNodeGroups returns the node groups of a cluster.
+func (h handlers) ListNodeGroups(ctx context.Context, request openapi.ListNodeGroupsRequestObject) (openapi.ListNodeGroupsResponseObject, error) {
+	if _, err := h.cluster(ctx, request.ClusterID); err != nil {
+		return nil, err
+	}
+	rows, err := h.Clusters.NodeGroups(ctx, request.ClusterID)
+	if err != nil {
+		return nil, err
+	}
+	list, err := h.answerGroups(ctx, request.ClusterID, rows...)
+	return openapi.ListNodeGroups200JSONResponse(list), err
+}
+
+// GetNodeGroup returns a node group.
+func (h handlers) GetNodeGroup(ctx context.Context, request openapi.GetNodeGroupRequestObject) (openapi.GetNodeGroupResponseObject, error) {
+	row, err := h.Clusters.NodeGroup(ctx, request.NodeGroupID)
+	if err != nil {
+		return nil, nodeGroupError(err)
+	}
+	g, err := h.oneGroup(ctx, row)
+	return openapi.GetNodeGroup200JSONResponse(g), err
+}
+
+// CreateNodeGroup stores a new node group; the controller makes it once the cluster works.
+func (h handlers) CreateNodeGroup(ctx context.Context, request openapi.CreateNodeGroupRequestObject) (openapi.CreateNodeGroupResponseObject, error) {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cluster, err := h.cluster(ctx, request.ClusterID)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.ready(); err != nil {
+		return nil, err
+	}
+	body := request.Body
+	row := &store.NodeGroup{
+		ClusterID: cluster.ID, Name: body.Name, MinSize: body.Scaling.MinSize, DesiredSize: body.Scaling.DesiredSize,
+		MaxSize: body.Scaling.MaxSize, CPU: body.CPU, MemoryGB: body.MemoryGb, DiskSizeGB: body.DiskSizeGb,
+		OvirtClusterID: body.OvirtClusterID, VnicProfileID: body.VnicProfileID,
+	}
+	nodeSettings(row, body.Labels, body.Taints)
+	if err := h.Neighbours.CheckNodeGroup(ctx, cluster, row); err != nil {
+		return nil, err
+	}
+	switch err := h.Clusters.AddNodeGroup(ctx, row, user); {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, errNoCluster
+	case err != nil:
+		return nil, nodeGroupError(err)
+	}
+	g, err := h.oneGroup(ctx, row)
+	return openapi.CreateNodeGroup201JSONResponse(g), err
+}
+
+// nodeSettings sets what is there of the labels and taints.
+func nodeSettings(row *store.NodeGroup, labels *openapi.NodeLabels, taints *openapi.Taints) {
+	if labels != nil {
+		row.Labels = map[string]string{}
+		for key, value := range *labels {
+			row.Labels[key] = value
+		}
+	}
+	if taints != nil {
+		row.Taints = append([]openapi.Taint{}, *taints...)
+	}
+}
+
+// UpdateNodeGroup changes a node group; the controller applies it.
+func (h handlers) UpdateNodeGroup(ctx context.Context, request openapi.UpdateNodeGroupRequestObject) (openapi.UpdateNodeGroupResponseObject, error) {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	row, err := h.Clusters.ChangeNodeGroup(ctx, request.NodeGroupID, user, func(row *store.NodeGroup) error {
+		body := request.Body
+		if s := body.Scaling; s != nil {
+			assign(&row.MinSize, s.MinSize)
+			assign(&row.DesiredSize, s.DesiredSize)
+			assign(&row.MaxSize, s.MaxSize)
+			// what was left out counts too
+			if errs := validation.Scaling(openapi.Scaling{MinSize: row.MinSize, DesiredSize: row.DesiredSize, MaxSize: row.MaxSize}); len(errs) > 0 {
+				return errs
+			}
+		}
+		assign(&row.CPU, body.CPU)
+		assign(&row.MemoryGB, body.MemoryGb)
+		assign(&row.DiskSizeGB, body.DiskSizeGb)
+		nodeSettings(row, body.Labels, body.Taints)
+		return nil
+	})
+	if err != nil {
+		return nil, nodeGroupError(err)
+	}
+	g, err := h.oneGroup(ctx, row)
+	return openapi.UpdateNodeGroup200JSONResponse(g), err
+}
+
+func assign(field, value *int32) {
+	if value != nil {
+		*field = *value
+	}
+}
+
+// DeleteNodeGroup asks for the deletion; the controller does it.
+func (h handlers) DeleteNodeGroup(ctx context.Context, request openapi.DeleteNodeGroupRequestObject) (openapi.DeleteNodeGroupResponseObject, error) {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	force := request.Params.Force != nil && *request.Params.Force
+	row, err := h.Clusters.DeleteNodeGroup(ctx, request.NodeGroupID, user, force)
+	if err != nil {
+		return nil, nodeGroupError(err)
+	}
+	g, err := h.oneGroup(ctx, row)
+	return openapi.DeleteNodeGroup202JSONResponse(g), err
+}

@@ -203,6 +203,10 @@ func decide(tx *gorm.DB, cluster *Cluster, node *Node) (NodeTurn, error) {
 		}
 		return NodeTurn{Action: openapi.BootstrapActionInit}, nil
 	}
+	if cluster.ControlPlaneReplicas == 1 {
+		// a second member of etcd beside the only one: with either of them gone there is no quorum
+		return NodeTurn{}, nil
+	}
 	for _, other := range others {
 		switch other.BootstrapState {
 		case openapi.NodeBootstrapStateWaiting, openapi.NodeBootstrapStateReady:

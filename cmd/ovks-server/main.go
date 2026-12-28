@@ -28,6 +28,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/seal"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/version"
 )
@@ -93,7 +94,12 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	options := httpapi.Options{
 		Logger: logger, Started: time.Now(), ControllerActive: database.ControllerActive,
 		Clusters: database, Neighbours: services,
-		Authenticators: map[string]httpapi.Authenticator{"instanceToken": httpapi.InstanceToken},
+		Authenticators: map[string]httpapi.Authenticator{
+			"instanceToken": httpapi.InstanceToken,
+			"webhookSignature": httpapi.WebhookSignature(func(ctx context.Context) (secret.Text, error) {
+				return database.ServiceSecret(ctx, controller.WebhookSecret)
+			}),
+		},
 	}
 	if services.Autoscaling != nil && services.Engine != nil {
 		options.Nodes = bootstrap.New(database, services.Autoscaling, services.Engine, logger)
@@ -119,7 +125,7 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	work := func(ctx context.Context) { <-ctx.Done() }
 	if services.Autoscaling != nil && services.Engine != nil && services.OVN != nil {
 		work = controller.New(database, services.Autoscaling, services.Engine, services.OVN,
-			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling}, logger).Run
+			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes}, logger).Run
 	} else {
 		logger.Warn("nothing is done for the clusters: a service this one needs is not configured")
 	}

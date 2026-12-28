@@ -3,7 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"reflect"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -32,70 +32,130 @@ const (
 	WebhookSecret = "webhook"
 )
 
-func (p *pass) controlPlaneGroup(ctx context.Context) error {
-	template, err := p.launchTemplate(ctx)
-	if err != nil {
-		return err
+// machines are the VMs of the control plane, or of a node group: what is asked for them.
+type machines struct {
+	// group is nil for the control plane
+	group *store.NodeGroup
+	// name of the objects, naming of the VMs
+	name, naming string
+	step         openapi.ClusterStepName
+
+	cpu, memory, disk int32
+	profile           uuid.UUID
+	ovirtCluster      *uuid.UUID
+	minimum, desired  int32
+	maximum           int32
+	policy            autoscaling.InstanceMaintenancePolicy
+	// securityGroups are the kinds of the ones the VMs are in, where the network has port security
+	securityGroups []string
+}
+
+func (p *pass) controlPlane() machines {
+	c := p.cluster
+	return machines{
+		name: p.name("control-plane"), naming: c.Name + "-cp", step: openapi.ClusterStepNameControlPlaneGroup,
+		cpu: c.ControlPlaneCPU, memory: c.ControlPlaneMemoryGB, disk: c.ControlPlaneDiskSizeGB,
+		profile: c.VnicProfileID, ovirtCluster: c.OvirtClusterID,
+		minimum: c.ControlPlaneReplicas, desired: c.ControlPlaneReplicas, maximum: c.ControlPlaneReplicas,
+		policy:         autoscaling.InstanceMaintenancePolicy{MinHealthyPercentage: 100, MaxHealthyPercentage: 120},
+		securityGroups: []string{store.ResourceNodesSecurityGroup, store.ResourceControlPlaneSecurityGroup},
 	}
-	name := p.name("control-plane")
+}
+
+func (m machines) groupID() *uuid.UUID {
+	if m.group == nil {
+		return nil
+	}
+	return &m.group.ID
+}
+
+func (p *pass) controlPlaneGroup(ctx context.Context) error {
+	_, err := p.ensureMachines(ctx, p.controlPlane())
+	return err
+}
+
+// ensureMachines makes a group with its size and returns its id.
+func (p *pass) ensureMachines(ctx context.Context, m machines) (uuid.UUID, error) {
+	template, err := p.launchTemplate(ctx, m)
+	if err != nil {
+		return uuid.Nil, err
+	}
 	id, err := p.ensure(ctx, object{
-		kind: store.ResourceAutoscalingGroup, name: name, step: openapi.ClusterStepNameControlPlaneGroup,
+		kind: store.ResourceAutoscalingGroup, group: m.groupID(), name: m.name, step: m.step,
 		find: func(ctx context.Context) (string, error) {
 			groups, err := p.Autoscaling.Groups(ctx)
 			for _, g := range groups {
-				if g.Name != name {
+				if g.Name != m.name {
 					continue
 				}
 				if !p.owns(g) {
-					return "", &finalError{"There is an autoscaling group " + name + " that is not of this cluster"}
+					return "", &finalError{"There is an autoscaling group " + m.name + " that is not of this cluster"}
 				}
 				return g.ID.String(), nil
 			}
 			return "", err
 		},
 		create: func(ctx context.Context) (string, error) {
-			nics, err := p.nics(ctx)
+			nics, err := p.nics(ctx, m)
 			if err != nil {
 				return "", err
 			}
 			g, err := p.Autoscaling.CreateGroup(ctx, autoscaling.GroupCreate{
-				Name: name, NamingTemplate: p.cluster.Name + "-cp", LaunchTemplateID: template, LaunchTemplateVersion: new("$Latest"),
-				ClusterConfigurationProfileID: p.Settings.Autoscaling.Profile, MaxSize: int(p.cluster.ControlPlaneReplicas), NetworkInterfaces: nics,
+				Name: m.name, NamingTemplate: m.naming, LaunchTemplateID: template, LaunchTemplateVersion: new("$Latest"),
+				ClusterConfigurationProfileID: p.Settings.Autoscaling.Profile, MaxSize: int(m.maximum), NetworkInterfaces: nics,
 				ScalingMode: new(autoscaling.GroupCreateScalingModeManual), HealthCheckType: new(autoscaling.GroupCreateHealthCheckTypeOvirt),
-				InstanceMaintenancePolicy:        &autoscaling.InstanceMaintenancePolicy{MinHealthyPercentage: 100, MaxHealthyPercentage: 120},
-				NewInstancesProtectedFromScaleIn: new(true), TerminationNoticeSeconds: new(0), Tags: p.tags(),
+				InstanceMaintenancePolicy:        &m.policy,
+				NewInstancesProtectedFromScaleIn: new(m.group == nil), TerminationNoticeSeconds: new(0), Tags: p.tags(m),
 			})
 			return g.ID.String(), err
 		},
 	})
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	group, err := uuid.Parse(id)
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	// the hooks apply to the VMs that start later: the group stays empty until they are there
-	if err := p.hooks(ctx, group); err != nil {
-		return err
+	err = p.hooks(ctx, group)
+	if clients.IsNotFound(err) {
+		return uuid.Nil, &finalError{"The autoscaling group " + m.name + " was deleted"}
 	}
-	if err := p.attach(ctx, group); err != nil {
-		return err
+	if err != nil {
+		return uuid.Nil, err
 	}
+	if m.group == nil {
+		if err := p.attach(ctx, group); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	return group, p.resize(ctx, group, m)
+}
+
+func (p *pass) resize(ctx context.Context, group uuid.UUID, m machines) error {
 	now, err := p.Autoscaling.Group(ctx, group)
+	if clients.IsNotFound(err) {
+		return &finalError{"The autoscaling group " + m.name + " was deleted"}
+	}
 	if err != nil {
 		return err
 	}
-	size := int(p.cluster.ControlPlaneReplicas)
-	if now.MinSize == size && now.DesiredCapacity == size {
+	if now.MinSize == int(m.minimum) && now.DesiredCapacity == int(m.desired) && now.MaxSize == int(m.maximum) {
 		return nil
 	}
-	_, err = p.Autoscaling.UpdateGroup(ctx, group, autoscaling.GroupUpdate{MinSize: &size, DesiredCapacity: &size})
+	_, err = p.Autoscaling.UpdateGroup(ctx, group, autoscaling.GroupUpdate{
+		MinSize: new(int(m.minimum)), DesiredCapacity: new(int(m.desired)), MaxSize: new(int(m.maximum)),
+	})
 	return err
 }
 
-func (p *pass) tags() *map[string]string {
-	return &map[string]string{tagCluster: p.cluster.ID.String()}
+func (p *pass) tags(m machines) *map[string]string {
+	tags := map[string]string{tagCluster: p.cluster.ID.String()}
+	if m.group != nil {
+		tags[tagNodeGroup] = m.group.ID.String()
+	}
+	return &tags
 }
 
 func (p *pass) owns(g autoscaling.Group) bool {
@@ -103,12 +163,12 @@ func (p *pass) owns(g autoscaling.Group) bool {
 }
 
 // nics gives the VMs their security groups, or nil in a network without port security.
-func (p *pass) nics(ctx context.Context) (*[]autoscaling.NetworkInterface, error) {
+func (p *pass) nics(ctx context.Context, m machines) (*[]autoscaling.NetworkInterface, error) {
 	if p.resource(store.ResourceNodesSecurityGroup) == nil {
 		return nil, nil
 	}
 	groups := []uuid.UUID{}
-	for _, kind := range []string{store.ResourceNodesSecurityGroup, store.ResourceControlPlaneSecurityGroup} {
+	for _, kind := range m.securityGroups {
 		id, err := p.external(kind)
 		if err != nil {
 			return nil, err
@@ -119,7 +179,7 @@ func (p *pass) nics(ctx context.Context) (*[]autoscaling.NetworkInterface, error
 		}
 		groups = append(groups, group)
 	}
-	profile, err := p.Engine.VnicProfile(ctx, p.cluster.VnicProfileID.String())
+	profile, err := p.Engine.VnicProfile(ctx, m.profile.String())
 	if err != nil {
 		return nil, err
 	}
@@ -130,18 +190,18 @@ func (p *pass) nics(ctx context.Context) (*[]autoscaling.NetworkInterface, error
 	return &[]autoscaling.NetworkInterface{{Nic: nic, NetworkID: network, SecurityGroupIds: &groups}}, nil
 }
 
-func (p *pass) launchTemplate(ctx context.Context) (uuid.UUID, error) {
-	name, marker := p.name("control-plane"), p.marker()
+func (p *pass) launchTemplate(ctx context.Context, m machines) (uuid.UUID, error) {
+	marker := p.marker()
 	id, err := p.ensure(ctx, object{
-		kind: store.ResourceLaunchTemplate, name: name, step: openapi.ClusterStepNameControlPlaneGroup,
+		kind: store.ResourceLaunchTemplate, group: m.groupID(), name: m.name, step: m.step,
 		find: func(ctx context.Context) (string, error) {
 			templates, err := p.Autoscaling.LaunchTemplates(ctx)
 			for _, t := range templates {
-				if t.Name != name {
+				if t.Name != m.name {
 					continue
 				}
 				if t.Description == nil || *t.Description != marker {
-					return "", &finalError{"There is a launch template " + name + " that is not of this cluster"}
+					return "", &finalError{"There is a launch template " + m.name + " that is not of this cluster"}
 				}
 				return t.ID.String(), nil
 			}
@@ -156,19 +216,20 @@ func (p *pass) launchTemplate(ctx context.Context) (uuid.UUID, error) {
 			if err != nil {
 				return "", err
 			}
-			// before the template: the nodes are told the version, and must have its image
-			p.cluster.PlatformVersion = &version.Patch
-			if err := p.Store.SetClusterFacts(ctx, p.cluster, "platform_version"); err != nil {
-				return "", err
+			if m.group == nil {
+				// before the template: the nodes are told the version, and must have its image
+				p.cluster.PlatformVersion = &version.Patch
+				if err := p.Store.SetClusterFacts(ctx, p.cluster, "platform_version"); err != nil {
+					return "", err
+				}
 			}
 			t, err := p.Autoscaling.CreateLaunchTemplate(ctx, autoscaling.LaunchTemplateCreate{
-				Name: name, Description: &marker, Version: autoscaling.LaunchTemplateData{
-					TemplateID: version.TemplateID, ClusterID: p.cluster.OvirtClusterID,
-					CPU: new(int(p.cluster.ControlPlaneCPU)), MemoryGb: new(int(p.cluster.ControlPlaneMemoryGB)),
-					DiskSizeGb:   new(int(p.cluster.ControlPlaneDiskSizeGB)),
-					VnicProfiles: &[]autoscaling.VnicProfileAssignment{{Nic: nic, VnicProfileID: p.cluster.VnicProfileID}},
+				Name: m.name, Description: &marker, Version: autoscaling.LaunchTemplateData{
+					TemplateID: version.TemplateID, ClusterID: m.ovirtCluster,
+					CPU: new(int(m.cpu)), MemoryGb: new(int(m.memory)), DiskSizeGb: new(int(m.disk)),
+					VnicProfiles: &[]autoscaling.VnicProfileAssignment{{Nic: nic, VnicProfileID: m.profile}},
 					// ovks-node does what it would do
-					LifecycleHelper: new(false), Initialization: start, Tags: p.tags(),
+					LifecycleHelper: new(false), Initialization: start, Tags: p.tags(m),
 				},
 			})
 			return t.ID.String(), err
@@ -180,42 +241,50 @@ func (p *pass) launchTemplate(ctx context.Context) (uuid.UUID, error) {
 	return uuid.Parse(id)
 }
 
-// refresh gives new VMs the settings that have changed; the running ones stay as they are.
-func (p *pass) refresh(ctx context.Context) error {
-	id, err := p.external(store.ResourceLaunchTemplate)
+// refresh gives new VMs the settings that have changed; the running ones stay as they are. It
+// returns the versions of the launch template with the size asked for, and the last one.
+func (p *pass) refresh(ctx context.Context, m machines) (map[int]bool, autoscaling.LaunchTemplateVersion, error) {
+	sized, latest := map[int]bool{}, autoscaling.LaunchTemplateVersion{}
+	template, err := p.launchTemplate(ctx, m)
 	if err != nil {
-		return err
-	}
-	template, err := uuid.Parse(id)
-	if err != nil {
-		return err
+		return nil, latest, err
 	}
 	versions, err := p.Autoscaling.LaunchTemplateVersions(ctx, template)
 	if err != nil {
-		return err
+		return nil, latest, err
 	}
 	want, err := p.initialization()
 	if err != nil {
-		return err
+		return nil, latest, err
 	}
-	latest := autoscaling.LaunchTemplateVersion{}
 	for _, v := range versions {
 		if v.VersionNumber > latest.VersionNumber {
 			latest = v
 		}
+		if is(v.CPU, m.cpu) && is(v.MemoryGb, m.memory) && is(v.DiskSizeGb, m.disk) {
+			sized[v.VersionNumber] = true
+		}
 	}
-	if has := latest.Initialization; latest.VersionNumber == 0 || has != nil &&
-		reflect.DeepEqual(has.CustomScript, want.CustomScript) && text(has.AuthorizedSSHKeys) == text(want.AuthorizedSSHKeys) {
-		return nil
+	if latest.VersionNumber == 0 {
+		return nil, latest, fmt.Errorf("the launch template %s has no version", m.name)
 	}
-	_, err = p.Autoscaling.CreateLaunchTemplateVersion(ctx, template, autoscaling.LaunchTemplateVersionCreate{
+	if has := latest.Initialization; sized[latest.VersionNumber] && has != nil &&
+		text(has.CustomScript) == text(want.CustomScript) && text(has.AuthorizedSSHKeys) == text(want.AuthorizedSSHKeys) {
+		return sized, latest, nil
+	}
+	created, err := p.Autoscaling.CreateLaunchTemplateVersion(ctx, template, autoscaling.LaunchTemplateVersionCreate{
 		SourceVersion: &latest.VersionNumber, Initialization: want,
+		CPU: new(int(m.cpu)), MemoryGb: new(int(m.memory)), DiskSizeGb: new(int(m.disk)),
 	})
-	if err == nil {
-		p.log.Info("new VMs of the control plane get the changed settings")
+	if err != nil {
+		return nil, latest, err
 	}
-	return err
+	p.log.WithField("launch template", m.name).Info("new VMs get the changed settings")
+	sized[created.VersionNumber] = true
+	return sized, created, nil
 }
+
+func is(has *int, want int32) bool { return has != nil && *has == int(want) }
 
 func text(s *string) string {
 	if s == nil {

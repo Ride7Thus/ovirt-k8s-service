@@ -43,6 +43,8 @@ CREATE TABLE cluster (
     issues                     jsonb NOT NULL DEFAULT '[]',
     -- the first answer of the Kubernetes API; from then on the init role never moves
     api_seen_at                timestamptz,
+    -- when something happened that the controller should look at now
+    touched_at                 timestamptz,
     created_at                 timestamptz NOT NULL DEFAULT now(),
     updated_at                 timestamptz NOT NULL DEFAULT now()
 );
@@ -81,8 +83,15 @@ CREATE TABLE node_group (
     taints           jsonb NOT NULL DEFAULT '[]',
     ovirt_cluster_id uuid,
     vnic_profile_id  uuid,
+    -- keys it once had and has no more: they are taken from its nodes
+    retired_labels   jsonb NOT NULL DEFAULT '[]',
+    retired_taints   jsonb NOT NULL DEFAULT '[]',
     status           text NOT NULL,
     status_reason    text,
+    -- since when it has fewer nodes than desired
+    short_since      timestamptz,
+    -- deleted without draining the nodes
+    delete_now       boolean NOT NULL DEFAULT false,
     created_at       timestamptz NOT NULL DEFAULT now(),
     updated_at       timestamptz NOT NULL DEFAULT now(),
     UNIQUE (cluster_id, name),

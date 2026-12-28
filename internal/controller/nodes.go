@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,8 +21,8 @@ import (
 // silence is when a VM should have asked for its configuration.
 const silence = 10 * time.Minute
 
-// machines are the VMs of the control plane, by their id.
-func (p *pass) machines(ctx context.Context) (map[uuid.UUID]autoscaling.Instance, error) {
+// instances are the VMs of the control plane, by their id.
+func (p *pass) instances(ctx context.Context) (map[uuid.UUID]autoscaling.Instance, error) {
 	id, err := p.external(store.ResourceAutoscalingGroup)
 	if err != nil {
 		return nil, err
@@ -29,15 +31,19 @@ func (p *pass) machines(ctx context.Context) (map[uuid.UUID]autoscaling.Instance
 	if err != nil {
 		return nil, err
 	}
+	return p.instancesOf(ctx, group)
+}
+
+func (p *pass) instancesOf(ctx context.Context, group uuid.UUID) (map[uuid.UUID]autoscaling.Instance, error) {
 	list, err := p.Autoscaling.GroupInstances(ctx, group)
 	if err != nil {
 		return nil, err
 	}
-	machines := map[uuid.UUID]autoscaling.Instance{}
+	instances := map[uuid.UUID]autoscaling.Instance{}
 	for _, i := range list {
-		machines[i.InstanceID] = i
+		instances[i.InstanceID] = i
 	}
-	return machines, nil
+	return instances, nil
 }
 
 func (p *pass) controlPlaneNodes(ctx context.Context) ([]store.Node, error) {
@@ -45,8 +51,12 @@ func (p *pass) controlPlaneNodes(ctx context.Context) ([]store.Node, error) {
 	return slices.DeleteFunc(nodes, func(n store.Node) bool { return n.Role != openapi.NodeRoleControlPlane }), err
 }
 
+func in(i autoscaling.Instance, state autoscaling.InstanceLifecycleState) bool {
+	return i.LifecycleState != nil && *i.LifecycleState == state
+}
+
 func waiting(i autoscaling.Instance) bool {
-	return i.LifecycleState != nil && *i.LifecycleState == autoscaling.InstanceLifecycleStatePendingWait
+	return in(i, autoscaling.InstanceLifecycleStatePendingWait)
 }
 
 // complete ends the wait of a new VM.
@@ -62,7 +72,7 @@ func (p *pass) controlPlaneInit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	machines, err := p.machines(ctx)
+	instances, err := p.instances(ctx)
 	if err != nil {
 		return err
 	}
@@ -78,9 +88,9 @@ func (p *pass) controlPlaneInit(ctx context.Context) error {
 		}
 	}
 	if first == nil {
-		return p.nobody(machines)
+		return p.nobody(instances)
 	}
-	vm, there := machines[first.VMID]
+	vm, there := instances[first.VMID]
 	switch {
 	case !there:
 		return waitFor("The VM of %s was deleted; another one takes its place", first.Name)
@@ -112,8 +122,8 @@ func cmp(value, otherwise string) string {
 }
 
 // nobody tells why no VM has asked for its configuration.
-func (p *pass) nobody(machines map[uuid.UUID]autoscaling.Instance) error {
-	for _, vm := range machines {
+func (p *pass) nobody(instances map[uuid.UUID]autoscaling.Instance) error {
+	for _, vm := range instances {
 		if p.now().Sub(vm.CreatedAt) > silence {
 			return waitFor("The VM %s runs for more than %d minutes and has not asked for its configuration. "+
 				"The network of the nodes must let them reach %s", vm.InstanceID, int(silence.Minutes()), p.Settings.API.PublicURL)
@@ -201,8 +211,7 @@ func (p *pass) allReady(ctx context.Context) error {
 	return nil
 }
 
-// watchNodes stores how the control plane nodes are and returns how many are ready. A new one that
-// is ready goes into service.
+// watchNodes stores how the control plane nodes are and returns how many are ready.
 func (p *pass) watchNodes(ctx context.Context, api Kubernetes) (int, error) {
 	seen, err := api.Nodes(ctx)
 	if err != nil {
@@ -212,16 +221,30 @@ func (p *pass) watchNodes(ctx context.Context, api Kubernetes) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	machines, err := p.machines(ctx)
+	instances, err := p.instances(ctx)
 	if err != nil {
 		return 0, err
 	}
+	return p.observe(ctx, api, seen, nodes, instances)
+}
+
+// nodeOf returns the node of a VM, or nil.
+func nodeOf(seen []kube.Node, vm uuid.UUID) *kube.Node {
+	if i := slices.IndexFunc(seen, func(n kube.Node) bool { return n.VM == vm }); i >= 0 {
+		return &seen[i]
+	}
+	return nil
+}
+
+// observe stores how nodes are and returns how many are ready. A new one that is ready goes into
+// service.
+func (p *pass) observe(ctx context.Context, api Kubernetes, seen []kube.Node, nodes []store.Node, instances map[uuid.UUID]autoscaling.Instance) (int, error) {
 	ready := 0
 	for i := range nodes {
 		node := &nodes[i]
 		is := kube.Node{}
-		if at := slices.IndexFunc(seen, func(n kube.Node) bool { return n.VM == node.VMID }); at >= 0 {
-			is = seen[at]
+		if known := nodeOf(seen, node.VMID); known != nil {
+			is = *known
 		}
 		facts := store.NodeFacts{Ready: &is.Ready}
 		if is.KubeletVersion != "" {
@@ -230,7 +253,7 @@ func (p *pass) watchNodes(ctx context.Context, api Kubernetes) (int, error) {
 		if is.InternalIP != "" {
 			facts.InternalIP = &is.InternalIP
 		}
-		vm, there := machines[node.VMID]
+		vm, there := instances[node.VMID]
 		if there && vm.LifecycleState != nil {
 			facts.LifecycleState = new(string(*vm.LifecycleState))
 		}
@@ -241,6 +264,7 @@ func (p *pass) watchNodes(ctx context.Context, api Kubernetes) (int, error) {
 			}
 		}
 		if is.Ready && there && waiting(vm) {
+			p.busy = true
 			if err := p.complete(ctx, node.VMID, autoscaling.InstanceLifecycleActionResultResultCONTINUE); err != nil {
 				return 0, err
 			}
@@ -248,45 +272,119 @@ func (p *pass) watchNodes(ctx context.Context, api Kubernetes) (int, error) {
 		if err := p.Store.SetNodeFacts(ctx, node, facts); err != nil {
 			return 0, err
 		}
-		if is.Ready && there {
+		if is.Ready && there && !leaving(vm) {
 			ready++
 		}
 	}
 	return ready, nil
 }
 
-// look is the pass over a cluster that works.
-func (p *pass) look(ctx context.Context) error {
+func leaving(i autoscaling.Instance) bool {
+	return i.LifecycleState != nil && strings.HasPrefix(string(*i.LifecycleState), "Terminating")
+}
+
+// look is the pass over a cluster that works. What fails for one part of it is no matter for the
+// others.
+func (p *pass) look(ctx context.Context) (time.Duration, error) {
 	api, err := p.connect(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	issues := slices.DeleteFunc(slices.Clone(p.cluster.Issues), func(i openapi.HealthIssue) bool {
-		return i.Code == openapi.HealthIssueCodeAPIUnreachable
-	})
+	var issues []openapi.HealthIssue
 	failed := api.Ready(ctx)
+	var seen []kube.Node
+	if failed == nil {
+		seen, failed = api.Nodes(ctx)
+	}
 	if ctx.Err() != nil {
-		return context.Cause(ctx)
+		return 0, context.Cause(ctx)
 	}
 	if failed != nil {
+		api = nil
+		p.log.WithError(failed).Debug("the API of the cluster does not answer")
 		issues = append(issues, openapi.HealthIssue{
 			Code: openapi.HealthIssueCodeAPIUnreachable, Message: "The API of the cluster does not answer at " + *p.cluster.Endpoint,
 			ResourceIds: []string{},
 		})
 	}
-	if len(issues) != len(p.cluster.Issues) {
-		p.cluster.Issues = issues
+
+	leaves, err := p.lookAtControlPlane(ctx, api, seen)
+	errs := []error{err}
+	issues = append(issues, leaves...)
+	if !slices.EqualFunc(issues, p.cluster.Issues, func(a, b openapi.HealthIssue) bool { return a.Code == b.Code && a.Message == b.Message }) {
+		p.cluster.Issues = append([]openapi.HealthIssue{}, issues...)
 		if err := p.Store.SetClusterFacts(ctx, p.cluster, "issues"); err != nil {
-			return err
+			return 0, err
 		}
-		p.log.WithError(failed).Info("the health of the cluster has changed")
+		p.log.WithError(failed).WithField("issues", len(issues)).Info("the health of the cluster has changed")
 	}
-	if failed == nil {
-		if _, err := p.watchNodes(ctx, api); err != nil {
-			return err
+
+	groups, err := p.Store.NodeGroups(ctx, p.cluster.ID)
+	if err != nil {
+		return 0, err
+	}
+	nodes, err := p.Store.Nodes(ctx, p.cluster.ID)
+	if err != nil {
+		return 0, err
+	}
+	// a VM any group still has is not gone
+	known := map[uuid.UUID]bool{}
+	for i := range groups {
+		if err := p.nodeGroup(ctx, api, seen, &groups[i], nodes, known); err != nil {
+			errs = append(errs, fmt.Errorf("the node group %s: %w", groups[i].Name, err))
+		}
+		if ctx.Err() != nil {
+			return 0, context.Cause(ctx)
 		}
 	}
-	return p.refresh(ctx)
+	errs = append(errs, p.sweep(ctx, api, seen, nodes, known))
+	_, _, err = p.refresh(ctx, p.controlPlane())
+	errs = append(errs, err)
+	if p.busy {
+		return p.soon, errors.Join(errs...)
+	}
+	return later, errors.Join(errs...)
+}
+
+// lookAtControlPlane keeps the only VM with the data of the cluster: ovirt-autoscaling may want to
+// replace it, because it is down for one, and a hook can only delay that.
+func (p *pass) lookAtControlPlane(ctx context.Context, api Kubernetes, seen []kube.Node) ([]openapi.HealthIssue, error) {
+	instances, err := p.instances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := p.controlPlaneNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if api != nil {
+		if _, err := p.observe(ctx, api, seen, nodes, instances); err != nil {
+			return nil, err
+		}
+	}
+	var issues []openapi.HealthIssue
+	for id, vm := range instances {
+		if !in(vm, autoscaling.InstanceLifecycleStateTerminatingWait) {
+			continue
+		}
+		name := id.String()
+		if i := slices.IndexFunc(nodes, func(n store.Node) bool { return n.VMID == id }); i >= 0 {
+			name = nodes[i].Name
+		}
+		issues = append(issues, openapi.HealthIssue{
+			Code: openapi.HealthIssueCodeControlPlaneUnhealthy, ResourceIds: []string{id.String()},
+			Message: "ovirt-autoscaling is about to delete " + name + ", which has all data of the cluster. " +
+				"The deletion is held back for up to 48 hours: save the data",
+		})
+		action, err := p.leavingAction(ctx, id)
+		if err == nil && action != nil {
+			err = p.extend(ctx, action)
+		}
+		if err != nil {
+			return issues, err
+		}
+	}
+	return issues, nil
 }
 
 // keep leaves the VMs of a cluster whose creation has failed as they are, for whoever looks for the
@@ -295,11 +393,11 @@ func (p *pass) keep(ctx context.Context) error {
 	if r := p.resource(store.ResourceAutoscalingGroup); r == nil || r.ExternalID == nil {
 		return nil
 	}
-	machines, err := p.machines(ctx)
+	instances, err := p.instances(ctx)
 	if err != nil {
 		return notFoundIsFine(err)
 	}
-	for id, vm := range machines {
+	for id, vm := range instances {
 		if waiting(vm) {
 			if err := p.complete(ctx, id, autoscaling.InstanceLifecycleActionResultResultCONTINUE); err != nil {
 				return err

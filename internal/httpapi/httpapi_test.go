@@ -62,6 +62,22 @@ func (s *server) UpdateKubernetesVersion(context.Context, openapi.UpdateKubernet
 	return nil, errNotImplemented
 }
 
+func (s *server) CreateNodeGroup(context.Context, openapi.CreateNodeGroupRequestObject) (openapi.CreateNodeGroupResponseObject, error) {
+	return nil, errNotImplemented
+}
+
+func (s *server) UpdateNodeGroup(context.Context, openapi.UpdateNodeGroupRequestObject) (openapi.UpdateNodeGroupResponseObject, error) {
+	return nil, errNotImplemented
+}
+
+func (s *server) DeleteNodeGroup(context.Context, openapi.DeleteNodeGroupRequestObject) (openapi.DeleteNodeGroupResponseObject, error) {
+	return nil, errNotImplemented
+}
+
+func (s *server) ReceiveAutoscalingMessage(context.Context, openapi.ReceiveAutoscalingMessageRequestObject) (openapi.ReceiveAutoscalingMessageResponseObject, error) {
+	return nil, errNotImplemented
+}
+
 func (s *server) ListEvents(_ context.Context, r openapi.ListEventsRequestObject) (openapi.ListEventsResponseObject, error) {
 	s.events = r.Params
 	return openapi.ListEvents200JSONResponse{}, nil
@@ -100,6 +116,8 @@ func (stub) Dependencies() []openapi.Dependency {
 func (stub) Ready() error { return nil }
 
 func (stub) CheckCluster(context.Context, *store.Cluster) error { return nil }
+
+func (stub) CheckNodeGroup(context.Context, *store.Cluster, *store.NodeGroup) error { return nil }
 
 func (stub) CheckTemplate(context.Context, uuid.UUID) error { return nil }
 

@@ -30,13 +30,21 @@ func (p *pass) delete(ctx context.Context) (time.Duration, error) {
 			return p.soon, p.blocked(ctx, "Being deleted: "+left, nil)
 		}
 	}
-	for _, r := range p.resources {
-		if r.ExternalID == nil && r.TriedAt != nil && p.now().Sub(*r.TriedAt) < p.settle {
-			return p.soon, p.blocked(ctx, "It is not known yet whether the last request to create the "+spoken(r.Kind)+" was carried out", nil)
-		}
+	if kind := p.unsettled(p.resources); kind != "" {
+		return p.soon, p.blocked(ctx, "It is not known yet whether the last request to create the "+kind+" was carried out", nil)
 	}
 	p.log.Info("the cluster is deleted")
 	return 0, p.Store.RemoveCluster(ctx, p.cluster.ID)
+}
+
+// unsettled returns the kind of an object that may still appear, "" when there is none.
+func (p *pass) unsettled(resources []store.Resource) string {
+	for _, r := range resources {
+		if r.ExternalID == nil && r.TriedAt != nil && p.now().Sub(*r.TriedAt) < p.settle {
+			return spoken(r.Kind)
+		}
+	}
+	return ""
 }
 
 // blocked tells the users what the deletion waits for, and returns the cause.

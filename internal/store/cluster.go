@@ -74,7 +74,10 @@ func (s *Store) ChangeCluster(ctx context.Context, id uuid.UUID, change func(*Cl
 			return ErrClusterClosed
 		}
 		change(row)
-		return tx.Model(row).Select("tags", "deletion_protection", "ssh_authorized_keys", "updated_at").Updates(*row).Error
+		if err := tx.Model(row).Select("tags", "deletion_protection", "ssh_authorized_keys", "updated_at").Updates(*row).Error; err != nil {
+			return err
+		}
+		return touch(tx, id)
 	})
 	return row, err
 }
@@ -206,11 +209,4 @@ func (s *Store) AddResource(ctx context.Context, row Resource) (*Resource, error
 // SaveResource stores ExternalID and TriedAt of an object.
 func (s *Store) SaveResource(ctx context.Context, row *Resource) error {
 	return s.db.WithContext(ctx).Model(row).Select("external_id", "tried_at").Updates(*row).Error
-}
-
-// NodeGroups returns the node groups of clusters by their names.
-func (s *Store) NodeGroups(ctx context.Context, clusters ...uuid.UUID) ([]NodeGroup, error) {
-	var rows []NodeGroup
-	err := s.db.WithContext(ctx).Where("cluster_id IN ?", clusters).Order("name").Find(&rows).Error
-	return rows, err
 }

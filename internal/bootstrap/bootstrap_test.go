@@ -217,6 +217,11 @@ func TestControlPlane(t *testing.T) {
 	if _, err := w.ask(t, second); !forbidden(err) {
 		t.Errorf("a node that is ready: %v", err)
 	}
+	if _, err := w.ask(t, third); !waits(err) {
+		t.Errorf("beside the only one: %v", err)
+	}
+	w.cluster.ControlPlaneReplicas = 3
+	w.db.Save(t, w.cluster)
 	config, err = w.ask(t, third)
 	if err != nil || config.Action != openapi.BootstrapActionJoinControlPlane || len(config.Files) != 8 || len(w.issued) != 1 {
 		t.Fatalf("joining: %v, tokens %v", err, w.issued)

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
@@ -123,8 +125,13 @@ func (p *pass) fail(ctx context.Context, s store.ClusterStep, reason string, cau
 }
 
 // resource returns the object of the cluster itself of a kind, or nil.
-func (p *pass) resource(kind string) *store.Resource {
-	i := slices.IndexFunc(p.resources, func(r store.Resource) bool { return r.Kind == kind && r.NodeGroupID == nil })
+func (p *pass) resource(kind string) *store.Resource { return p.resourceOf(nil, kind) }
+
+// resourceOf returns the object of a node group of a kind, or nil.
+func (p *pass) resourceOf(group *uuid.UUID, kind string) *store.Resource {
+	i := slices.IndexFunc(p.resources, func(r store.Resource) bool {
+		return r.Kind == kind && (r.NodeGroupID == nil) == (group == nil) && (group == nil || *r.NodeGroupID == *group)
+	})
 	if i < 0 {
 		return nil
 	}
@@ -145,8 +152,10 @@ func spoken(kind string) string { return strings.ReplaceAll(kind, "-", " ") }
 // object is something to create once.
 type object struct {
 	kind string
-	name string
-	step openapi.ClusterStepName
+	// group is nil for an object of the cluster itself
+	group *uuid.UUID
+	name  string
+	step  openapi.ClusterStepName
 	// find returns the id of the object, "" when it is not there
 	find func(context.Context) (string, error)
 	// create returns the id of the new object
@@ -156,9 +165,9 @@ type object struct {
 // ensure makes an object and returns its id. A request without an answer may have been carried out,
 // or still be: then the object is looked for, for some time, before it is asked for again.
 func (p *pass) ensure(ctx context.Context, o object) (string, error) {
-	row := p.resource(o.kind)
+	row := p.resourceOf(o.group, o.kind)
 	if row == nil {
-		stored, err := p.Store.AddResource(ctx, store.Resource{ClusterID: p.cluster.ID, Kind: o.kind, Name: o.name, Step: string(o.step)})
+		stored, err := p.Store.AddResource(ctx, store.Resource{ClusterID: p.cluster.ID, NodeGroupID: o.group, Kind: o.kind, Name: o.name, Step: string(o.step)})
 		if err != nil {
 			return "", err
 		}

@@ -49,6 +49,7 @@ type Autoscaling struct {
 	groups      []*autoscaling.Group
 	hooks       []*autoscaling.LifecycleHook
 	attachments []*autoscaling.LoadBalancerAttachment
+	refreshes   []*autoscaling.InstanceRefresh
 	instances   []*instance
 	launched    int
 	messages    []message
@@ -118,6 +119,9 @@ func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
 			"delete_group":         a.deleteGroup,
 			"set_desired_capacity": a.setDesiredCapacity,
 			"list_group_instances": a.listGroupInstances,
+
+			"start_instance_refresh":  a.startInstanceRefresh,
+			"list_instance_refreshes": a.listInstanceRefreshes,
 
 			"list_lifecycle_hooks":  a.listLifecycleHooks,
 			"create_lifecycle_hook": a.createLifecycleHook,
@@ -497,6 +501,82 @@ func (a *Autoscaling) listGroupInstances(r *request) (int, any) {
 	return http.StatusOK, list
 }
 
+func (a *Autoscaling) refreshesOf(group uuid.UUID) []*autoscaling.InstanceRefresh {
+	list := []*autoscaling.InstanceRefresh{}
+	for _, r := range slices.Backward(a.refreshes) {
+		if r.AutoscalingGroupID == group {
+			list = append(list, r)
+		}
+	}
+	return list
+}
+
+func (a *Autoscaling) activeRefresh(group uuid.UUID) *autoscaling.InstanceRefresh {
+	return find(a.refreshesOf(group), func(r *autoscaling.InstanceRefresh) bool {
+		return r.Status == autoscaling.InstanceRefreshStatusInProgress
+	})
+}
+
+func (a *Autoscaling) startInstanceRefresh(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	if deref(g.MarkedForDeletion) || a.activeRefresh(g.ID) != nil {
+		return fail(http.StatusConflict, "The group is being deleted or has an active instance refresh")
+	}
+	refresh := &autoscaling.InstanceRefresh{
+		ID: uuid.New(), AutoscalingGroupID: g.ID, Status: autoscaling.InstanceRefreshStatusInProgress,
+		Preferences: autoscaling.RefreshPreferencesResponse{
+			MinHealthyPercentage: 90, MaxHealthyPercentage: 110, SkipMatching: true, ScaleInProtectedInstances: "Ignore",
+		},
+		CreatedAt: a.now(), UpdatedAt: a.now(),
+	}
+	a.refreshes = append(a.refreshes, refresh)
+	return http.StatusCreated, refresh
+}
+
+func (a *Autoscaling) listInstanceRefreshes(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	return http.StatusOK, a.refreshesOf(g.ID)
+}
+
+// refresh replaces one outdated instance at a time.
+func (a *Autoscaling) refresh(g *autoscaling.Group) {
+	active, t := a.activeRefresh(g.ID), a.template(g.LaunchTemplateID)
+	if active == nil || t == nil {
+		return
+	}
+	var outdated *instance
+	for _, i := range a.of(g) {
+		if i.state() != "InService" {
+			return
+		}
+		if deref(i.LaunchTemplateVersion) != t.LatestVersion {
+			outdated = i
+		}
+	}
+	if outdated != nil {
+		a.terminate(g, outdated)
+		return
+	}
+	active.Status, active.UpdatedAt = autoscaling.InstanceRefreshStatusSuccessful, a.now()
+}
+
+// FailRefreshes ends the active instance refreshes.
+func (a *Autoscaling) FailRefreshes(reason string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range a.refreshes {
+		if r.Status == autoscaling.InstanceRefreshStatusInProgress {
+			r.Status, r.StatusReason, r.UpdatedAt = autoscaling.InstanceRefreshStatusFailed, &reason, a.now()
+		}
+	}
+}
+
 // ---- Hooks and load balancers
 
 func (a *Autoscaling) hooksOf(group uuid.UUID) []*autoscaling.LifecycleHook {
@@ -776,6 +856,7 @@ func (a *Autoscaling) pass(g *autoscaling.Group) {
 	for _, i := range a.of(g) {
 		a.step(g, i)
 	}
+	a.refresh(g)
 	want := g.DesiredCapacity
 	var staying []*instance
 	for _, i := range a.of(g) {
@@ -1029,6 +1110,40 @@ func (a *Autoscaling) Objects() []string {
 	return names
 }
 
+// SetUnhealthy makes the group replace an instance, as after its virtual machine went down.
+func (a *Autoscaling) SetUnhealthy(vm uuid.UUID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if i := find(a.instances, func(i *instance) bool { return i.InstanceID == vm }); i != nil {
+		how := autoscaling.InstanceTerminationRequested("drain")
+		i.TerminationRequested = &how
+	}
+}
+
+// Lose forgets an instance and its virtual machine without any hook.
+func (a *Autoscaling) Lose(vm uuid.UUID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if i := find(a.instances, func(i *instance) bool { return i.InstanceID == vm }); i != nil {
+		a.remove(i)
+	}
+}
+
+// Action returns the open lifecycle action of an instance, or nil.
+func (a *Autoscaling) Action(vm uuid.UUID) *autoscaling.LifecycleAction {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if i := find(a.instances, func(i *instance) bool { return i.InstanceID == vm }); i != nil {
+		for _, l := range i.actions {
+			if l.Result == nil {
+				copied := l.LifecycleAction
+				return &copied
+			}
+		}
+	}
+	return nil
+}
+
 // Exists tells whether an instance is there.
 func (a *Autoscaling) Exists(vm uuid.UUID) bool { return a.stateOf(vm) != "" }
 
@@ -1047,12 +1162,17 @@ func (a *Autoscaling) stateOf(vm uuid.UUID) string {
 // Waiting returns the instances of a group in Pending:Wait with their names: those a test has to
 // play.
 func (a *Autoscaling) Waiting(group string) map[uuid.UUID]string {
+	return a.In(group, "Pending:Wait")
+}
+
+// In returns the instances of a group in a state with their names.
+func (a *Autoscaling) In(group, state string) map[uuid.UUID]string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	waiting := map[uuid.UUID]string{}
 	for _, g := range a.groups {
 		for _, i := range a.of(g) {
-			if g.Name == group && i.state() == "Pending:Wait" {
+			if g.Name == group && i.state() == state {
 				waiting[i.InstanceID] = i.name
 			}
 		}

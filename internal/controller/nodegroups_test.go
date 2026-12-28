@@ -1,0 +1,633 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
+)
+
+const admin = "admin@internal"
+
+// farm is a cluster that works, with a controller whose clock can be moved.
+type farm struct {
+	*world
+	id    uuid.UUID
+	short string
+	api   *api
+	c     *Controller
+	ahead time.Duration
+}
+
+func startFarm(t *testing.T) *farm {
+	t.Helper()
+	f := &farm{world: start(t)}
+	f.ovn.Change(f.network, map[string]any{"port_security_enabled": true})
+	f.id = f.cluster(t, "prod")
+	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
+	row := f.row(t, f.id)
+	f.short, f.api = row.ShortID, f.world.api(*row.Endpoint)
+	f.restart(t)
+	return f
+}
+
+func (f *farm) restart(t *testing.T) {
+	t.Helper()
+	f.c = f.controller(t)
+	f.c.now = func() time.Time { return time.Now().Add(f.ahead) }
+}
+
+// advance moves the clocks of everybody.
+func (f *farm) advance(d time.Duration) {
+	f.ahead += d
+	f.autoscaling.Advance(d)
+}
+
+func (f *farm) add(t *testing.T, name string, size int32) *store.NodeGroup {
+	t.Helper()
+	row := &store.NodeGroup{
+		ClusterID: f.id, Name: name, MinSize: 1, DesiredSize: size, MaxSize: 5, CPU: 2, MemoryGB: 4, DiskSizeGB: 40,
+		Labels: map[string]string{"pool": name}, Taints: []openapi.Taint{{Key: "dedicated", Value: "db", Effect: "NoSchedule"}},
+	}
+	if err := f.db.AddNodeGroup(t.Context(), row, admin); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// now returns a node group as it is stored, or nil.
+func (f *farm) now(t *testing.T, id uuid.UUID) *store.NodeGroup {
+	t.Helper()
+	row, err := f.db.NodeGroup(t.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// round is a pass, and one of the others.
+func (f *farm) round(t *testing.T) {
+	t.Helper()
+	ctx, kill := context.WithCancel(t.Context())
+	defer kill()
+	f.death.mu.Lock()
+	f.death.kill = kill
+	f.death.mu.Unlock()
+	_, err := f.c.Pass(ctx, f.id)
+	if ctx.Err() != nil {
+		f.restart(t)
+	} else if err != nil {
+		t.Logf("a pass: %v", err)
+	}
+	if err := f.play(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *farm) until(t *testing.T, what string, fits func() bool) {
+	t.Helper()
+	for range 60 {
+		if fits() {
+			return
+		}
+		f.round(t)
+	}
+	groups, _ := f.db.NodeGroups(t.Context(), f.id)
+	for _, g := range groups {
+		t.Logf("%s %s %q", g.Name, g.Status, text(g.StatusReason))
+	}
+	t.Fatalf("not reached: %s\n%s", what, strings.Join(f.autoscaling.Objects(), "\n"))
+}
+
+func (f *farm) active(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	f.until(t, "active", func() bool {
+		g := f.now(t, id)
+		return g.Status == openapi.NodeGroupStatusACTIVE && len(f.serve(g.Name)) == int(g.DesiredSize) && g.ShortSince == nil &&
+			len(f.autoscaling.In("ovks-"+f.short+"-ng-"+g.Name, "Terminating:Wait")) == 0
+	})
+}
+
+func (f *farm) gone(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	f.until(t, "gone", func() bool { return f.now(t, id) == nil })
+}
+
+func (f *farm) serve(name string) map[uuid.UUID]string {
+	return f.autoscaling.In("ovks-"+f.short+"-ng-"+name, "InService")
+}
+
+func (f *farm) any(t *testing.T, name string) uuid.UUID {
+	t.Helper()
+	for vm := range f.serve(name) {
+		return vm
+	}
+	t.Fatal("no node")
+	return uuid.Nil
+}
+
+func (f *farm) workers() map[uuid.UUID]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.api.workers)
+}
+
+func (f *farm) change(t *testing.T, id uuid.UUID, change func(*store.NodeGroup)) {
+	t.Helper()
+	if _, err := f.db.ChangeNodeGroup(t.Context(), id, admin, func(g *store.NodeGroup) error { change(g); return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *farm) deleteGroup(t *testing.T, id uuid.UUID, force bool) {
+	t.Helper()
+	if _, err := f.db.DeleteNodeGroup(t.Context(), id, admin, force); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// event returns the last message of a reason, "" when there is none.
+func (f *farm) event(t *testing.T, reason string) string {
+	t.Helper()
+	events, err := f.db.Store.Events(t.Context(), f.id, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Reason == reason {
+			return e.Message
+		}
+	}
+	return ""
+}
+
+func TestNodeGroup(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	before := f.objects()
+	f.forget()
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	want := []string{
+		// this instance of the service looks at the target for the first time
+		"create_launch_template", "create_group", "update_notification_target", "create_lifecycle_hook", "create_lifecycle_hook", "update_group",
+		"complete_instance_lifecycle_action", "complete_instance_lifecycle_action",
+	}
+	if got := f.changes(); !slices.Equal(got, want) {
+		t.Errorf("the changes are\n%s", strings.Join(got, "\n"))
+	}
+	groups, err := f.groups.Groups(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := groups[slices.IndexFunc(groups, func(a autoscaling.Group) bool { return strings.HasSuffix(a.Name, "-ng-default") })]
+	if a.MinSize != 1 || a.DesiredCapacity != 2 || a.MaxSize != 5 || (*a.Tags)["ovks:cluster-id"] != f.id.String() ||
+		*a.NewInstancesProtectedFromScaleIn || len(*(*a.NetworkInterfaces)[0].SecurityGroupIds) != 1 || a.NamingTemplate != "prod-default" {
+		t.Errorf("%+v", a)
+	}
+	vm := f.any(t, "default")
+	if s := f.api.settings[vm]; s.Labels["pool"] != "default" || len(s.Taints) != 1 || len(f.api.revoked) != 3 {
+		t.Errorf("%+v, %d tokens taken back", s, len(f.api.revoked))
+	}
+	if left, err := f.db.Nodes(t.Context(), f.id); err != nil || len(left) != 3 || slices.ContainsFunc(left, func(n store.Node) bool { return !n.KubernetesReady }) {
+		t.Errorf("%v %+v", err, left)
+	}
+	f.quiet(t, f.id)
+
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.Labels, g.Taints = map[string]string{"pool": "new"}, nil })
+	f.round(t)
+	if s := f.api.settings[vm]; s.Labels["pool"] != "new" || len(s.Taints) != 0 || len(s.RetiredLabels) != 0 || len(s.RetiredTaints) != 1 {
+		t.Errorf("%+v", s)
+	}
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.Labels, g.DesiredSize = nil, 3 })
+	f.active(t, g.ID)
+	if s := f.api.settings[vm]; !slices.Equal(s.RetiredLabels, []string{"pool"}) {
+		t.Errorf("%+v", s)
+	}
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 1 })
+	f.active(t, g.ID)
+	if n := len(f.api.drained); n != 2 || len(f.workers()) != 1 {
+		t.Errorf("%d nodes drained, %d left", n, len(f.workers()))
+	}
+
+	f.deleteGroup(t, g.ID, false)
+	f.gone(t, g.ID)
+	if n := len(f.api.drained); n != 3 || len(f.workers()) != 0 {
+		t.Errorf("%d nodes drained, %d left", n, len(f.workers()))
+	}
+	after := f.objects()
+	slices.Sort(before)
+	slices.Sort(after)
+	if !slices.Equal(before, after) {
+		t.Errorf("left behind:\n%s", strings.Join(after, "\n"))
+	}
+	if f.event(t, "NodeGroupDeleted") == "" || f.event(t, "NodeGroupActive") == "" || f.event(t, "NodeDrainTimeout") != "" {
+		t.Error(f.db.Events(t, f.id))
+	}
+	f.quiet(t, f.id)
+}
+
+// The service may die at any call while a node group is made or deleted.
+func TestNodeGroupKilledAtEveryCall(t *testing.T) {
+	const shards = 2
+	for _, name := range []string{"create", "delete"} {
+		for _, after := range []bool{true, false} {
+			for shard := range shards {
+				t.Run(fmt.Sprintf("%s/%t/%d", name, after, shard), func(t *testing.T) {
+					t.Parallel()
+					f := startFarm(t)
+					before := len(f.objects())
+					f.death.after = after
+					mortal := func(n int, do func()) bool {
+						f.death.mu.Lock()
+						f.death.left = n
+						f.death.mu.Unlock()
+						do()
+						f.death.mu.Lock()
+						defer f.death.mu.Unlock()
+						survived := f.death.left > 0
+						f.death.left = 0
+						return survived
+					}
+					for n := shard + 1; ; n += shards {
+						f.restart(t)
+						g := f.add(t, "default", 1)
+						create, remove := 0, 0
+						if name == "create" {
+							create = n
+						} else {
+							remove = n
+						}
+						created := mortal(create, func() { f.active(t, g.ID) })
+						if got := len(f.objects()); got != before+3 {
+							t.Fatalf("call %d: %d objects, not %d:\n%s", n, got, before+3, strings.Join(f.objects(), "\n"))
+						}
+						f.deleteGroup(t, g.ID, false)
+						deleted := mortal(remove, func() { f.gone(t, g.ID) })
+						if got := len(f.objects()); got != before || len(f.workers()) > 0 {
+							t.Fatalf("call %d: left behind: %d nodes,\n%s", n, len(f.workers()), strings.Join(f.objects(), "\n"))
+						}
+						if created || deleted {
+							if n < 15 {
+								t.Errorf("only %d calls", n)
+							}
+							t.Logf("less than %d calls", n)
+							return
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestWorkerDoesNotJoin(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	f.silent = true
+	g := f.add(t, "default", 1)
+	name := "ovks-" + f.short + "-ng-default"
+	f.until(t, "a VM waits", func() bool { return len(f.autoscaling.Waiting(name)) == 1 })
+	first := slices.Collect(maps.Keys(f.autoscaling.Waiting(name)))[0]
+	f.advance(joinTimeout - time.Minute)
+	f.round(t)
+	if !f.autoscaling.Exists(first) || f.event(t, "NodeBootstrapTimeout") != "" {
+		t.Fatal("given up too early")
+	}
+	f.advance(2 * time.Minute)
+	f.silent = false
+	f.until(t, "it is replaced", func() bool { return !f.autoscaling.Exists(first) })
+	if message := f.event(t, "NodeBootstrapTimeout"); !strings.Contains(message, "has not asked for its configuration") {
+		t.Error(message)
+	}
+	f.active(t, g.ID)
+
+	// one that fails says so itself
+	f.breaks = 1
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 2 })
+	f.active(t, g.ID)
+	if message := f.event(t, "NodeBootstrapFailed"); !strings.Contains(message, "no disk space") {
+		t.Error(message)
+	}
+	if nodes, err := f.db.Nodes(t.Context(), f.id); err != nil || len(nodes) != 3 {
+		t.Errorf("%v, %d nodes", err, len(nodes))
+	}
+
+	// nobody can join: the group says so
+	f.silent = true
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 3 })
+	f.round(t)
+	f.advance(shortTimeout + time.Minute)
+	f.round(t)
+	if g := f.now(t, g.ID); g.Status != openapi.NodeGroupStatusDEGRADED || !strings.Contains(text(g.StatusReason), "3") || f.event(t, "NodeGroupDegraded") == "" {
+		t.Errorf("%s %q", g.Status, text(g.StatusReason))
+	}
+	f.silent = false
+	f.active(t, g.ID)
+	if g := f.now(t, g.ID); g.StatusReason != nil {
+		t.Error(*g.StatusReason)
+	}
+}
+
+// A PodDisruptionBudget holds the pods: the node waits for them, and the VM for the node.
+func TestDrainTakesLong(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	f.settings.Nodes.DrainTimeout = 3 * time.Hour
+	f.restart(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	hold := func(pods ...string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for vm := range f.api.workers {
+			f.api.pods[vm] = pods
+		}
+	}
+	hold("shop/db-0")
+	f.deleteGroup(t, g.ID, false)
+	name := "ovks-" + f.short + "-ng-default"
+	f.until(t, "both leave", func() bool { return len(f.autoscaling.In(name, "Terminating:Wait")) == 2 })
+	vm := slices.Collect(maps.Keys(f.autoscaling.In(name, "Terminating:Wait")))[0]
+	before := f.autoscaling.Action(vm).ExpiresAt
+	f.round(t)
+	if got := f.autoscaling.Action(vm).ExpiresAt; !got.Equal(before) || len(f.workers()) != 2 {
+		t.Errorf("extended to %s from %s, %d nodes", got, before, len(f.workers()))
+	}
+	f.advance(90 * time.Minute)
+	f.round(t)
+	if got := f.autoscaling.Action(vm).ExpiresAt; !got.After(before) {
+		t.Error("not extended")
+	}
+	f.advance(80 * time.Minute) // later than the hook alone would wait
+	f.round(t)
+	if len(f.autoscaling.In(name, "Terminating:Wait")) != 2 || len(f.workers()) != 2 || f.now(t, g.ID) == nil {
+		t.Fatal("it did not wait")
+	}
+	hold()
+	f.gone(t, g.ID)
+	if f.event(t, "NodeDrainTimeout") != "" {
+		t.Error("an event without a reason")
+	}
+
+	g = f.add(t, "second", 1)
+	f.active(t, g.ID)
+	hold("shop/db-0")
+	f.deleteGroup(t, g.ID, false)
+	f.round(t)
+	f.round(t)
+	f.advance(3*time.Hour - time.Minute)
+	f.round(t)
+	if len(f.workers()) != 1 {
+		t.Fatal("given up too early")
+	}
+	f.advance(2 * time.Minute)
+	f.gone(t, g.ID)
+	if message := f.event(t, "NodeDrainTimeout"); !strings.Contains(message, "shop/db-0") {
+		t.Error(message)
+	}
+}
+
+// A VM that does not run or is gone takes its node with it, whatever its pods do.
+func TestVMGone(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	stopped := f.any(t, "default")
+	f.mu.Lock()
+	f.api.pods[stopped] = []string{"shop/db-0"}
+	f.mu.Unlock()
+	f.engine.SetVMStatus(stopped.String(), "down")
+	f.autoscaling.SetUnhealthy(stopped)
+	f.until(t, "the one that is down is replaced", func() bool { return !f.autoscaling.Exists(stopped) })
+	if f.workers()[stopped] != "" || f.event(t, "NodeDrainTimeout") != "" {
+		t.Error("its node is still there, or was waited for")
+	}
+	f.active(t, g.ID)
+
+	lost := f.any(t, "default")
+	f.autoscaling.Lose(lost)
+	f.active(t, g.ID)
+	f.round(t)
+	nodes, err := f.db.Nodes(t.Context(), f.id)
+	if err != nil || len(nodes) != 3 || f.workers()[lost] != "" || len(f.workers()) != 2 {
+		t.Errorf("%v, %d nodes, %v", err, len(nodes), f.workers())
+	}
+
+	// nothing is concluded from an engine that does not answer
+	lost = f.any(t, "default")
+	f.autoscaling.Lose(lost)
+	f.engine.Fail("getVm", slices.Repeat([]fake.Fault{fake.Status(http.StatusServiceUnavailable)}, 3)...)
+	_ = f.pass(t, f.c, f.id)
+	if f.workers()[lost] == "" {
+		t.Error("deleted without knowing")
+	}
+	f.until(t, "it is gone", func() bool { return f.workers()[lost] == "" })
+
+	f.active(t, g.ID)
+	drained := len(f.api.drained)
+	f.deleteGroup(t, g.ID, true)
+	f.gone(t, g.ID)
+	f.round(t)
+	if len(f.api.drained) != drained || len(f.workers()) > 0 {
+		t.Errorf("force: %d drained, %v left", len(f.api.drained)-drained, f.workers())
+	}
+}
+
+func TestNodeSize(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	old := f.serve("default")
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.CPU = 4 })
+	f.round(t)
+	if s := f.now(t, g.ID).Status; s != openapi.NodeGroupStatusUPDATING {
+		t.Errorf("%s", s)
+	}
+	f.active(t, g.ID)
+	for vm := range f.serve("default") {
+		if old[vm] != "" {
+			t.Error("a node of the former size")
+		}
+	}
+	if len(f.api.drained) != 2 {
+		t.Errorf("%d drained", len(f.api.drained))
+	}
+	f.quiet(t, f.id)
+
+	count := func() (n int) {
+		for _, c := range f.changes() {
+			if c == "start_instance_refresh" {
+				n++
+			}
+		}
+		return n
+	}
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.MemoryGB = 8 })
+	_ = f.pass(t, f.c, f.id)
+	f.autoscaling.FailRefreshes("no host has the memory")
+	_ = f.pass(t, f.c, f.id)
+	_ = f.pass(t, f.c, f.id)
+	if g := f.now(t, g.ID); g.Status != openapi.NodeGroupStatusDEGRADED || !strings.Contains(text(g.StatusReason), "no host has the memory") || count() != 1 {
+		t.Errorf("%s %q, %d refreshes", g.Status, text(g.StatusReason), count())
+	}
+	// another size does not wait, the same one an hour
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.MemoryGB = 6 })
+	_ = f.pass(t, f.c, f.id)
+	f.autoscaling.FailRefreshes("again")
+	_ = f.pass(t, f.c, f.id)
+	if n := count(); n != 2 {
+		t.Errorf("%d refreshes", n)
+	}
+	f.advance(refreshPause + time.Minute)
+	_ = f.pass(t, f.c, f.id)
+	if n := count(); n != 3 {
+		t.Errorf("%d refreshes", n)
+	}
+	f.active(t, g.ID)
+
+	// keys are for new nodes only
+	if _, err := f.db.ChangeCluster(t.Context(), f.id, func(c *store.Cluster) { c.SSHAuthorizedKeys = []string{} }); err != nil {
+		t.Fatal(err)
+	}
+	f.forget()
+	f.round(t)
+	if got := f.changes(); !slices.Equal(got, []string{"create_launch_template_version", "create_launch_template_version"}) {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestNodeGroupRefused(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	f.autoscaling.Fail("create_group", fake.Status(http.StatusUnprocessableEntity))
+	g := f.add(t, "default", 1)
+	_ = f.pass(t, f.c, f.id)
+	if g := f.now(t, g.ID); g.Status != openapi.NodeGroupStatusFAILED || g.StatusReason == nil || f.event(t, "NodeGroupRefused") == "" {
+		t.Errorf("%s %q", g.Status, text(g.StatusReason))
+	}
+	if s := f.row(t, f.id).Status; s != openapi.ClusterStatusACTIVE {
+		t.Errorf("the cluster is %s", s)
+	}
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.CPU = 1 })
+	if s := f.now(t, g.ID).Status; s != openapi.NodeGroupStatusCREATING {
+		t.Errorf("%s", s)
+	}
+	f.active(t, g.ID)
+
+	// deleted by hand: a new one is for the user to ask for
+	groups, err := f.groups.Groups(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range groups {
+		if strings.HasSuffix(a.Name, "-ng-default") {
+			if err := f.groups.DeleteGroup(t.Context(), a.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.until(t, "it is noticed", func() bool { return strings.Contains(text(f.now(t, g.ID).StatusReason), "was deleted") })
+	f.deleteGroup(t, g.ID, false)
+	f.gone(t, g.ID)
+	f.until(t, "its nodes are gone", func() bool { return len(f.workers()) == 0 })
+	f.active(t, f.add(t, "default", 1).ID)
+
+	// with its cluster it goes at once
+	f.remove(t, f.id)
+	f.drive(t, f.id, "")
+	f.empty(t)
+}
+
+// The only VM with the data of the cluster is not let go.
+func TestControlPlaneLeaves(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	group := "ovks-" + f.short + "-control-plane"
+	vm := slices.Collect(maps.Keys(f.autoscaling.In(group, "InService")))[0]
+	f.autoscaling.SetUnhealthy(vm)
+	f.autoscaling.Pass()
+	for range 5 {
+		f.advance(90 * time.Minute)
+		f.round(t)
+	}
+	if len(f.autoscaling.In(group, "Terminating:Wait")) != 1 {
+		t.Error("it was let go")
+	}
+	if replacements := f.autoscaling.Waiting(group); len(replacements) != 1 {
+		t.Errorf("%v: a second member of etcd", replacements)
+	}
+	if issues := f.row(t, f.id).Issues; !slices.ContainsFunc(issues, func(i openapi.HealthIssue) bool {
+		return i.Code == openapi.HealthIssueCodeControlPlaneUnhealthy && strings.Contains(i.Message, "prod-cp-")
+	}) {
+		t.Errorf("%+v", issues)
+	}
+}
+
+// A message, or a user, has the cluster looked at at once; otherwise it is a minute.
+func TestTouched(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	c := f.controller(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	wait := func(what string, fits func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !fits(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("not in time: %s\n%s", what, f.logs)
+			}
+			if err := f.play(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	calls := func() int { return len(f.autoscaling.Calls()) }
+	still := func() {
+		t.Helper()
+		wait("nothing to do", func() bool {
+			before := calls()
+			time.Sleep(200 * time.Millisecond)
+			return calls() == before
+		})
+	}
+	g := f.add(t, "default", 1)
+	wait("the group is active", func() bool { return f.now(t, g.ID).Status == openapi.NodeGroupStatusACTIVE })
+	still()
+	resources, err := f.db.Resources(t.Context(), f.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range resources {
+		if r.Kind == store.ResourceAutoscalingGroup {
+			before := calls()
+			if known, err := f.db.TouchGroup(t.Context(), uuid.MustParse(*r.ExternalID)); err != nil || !known {
+				t.Fatal(err, known)
+			}
+			wait("a pass", func() bool { return calls() > before })
+			still()
+		}
+	}
+	if known, err := f.db.TouchGroup(t.Context(), uuid.New()); err != nil || known {
+		t.Error(err, known)
+	}
+}

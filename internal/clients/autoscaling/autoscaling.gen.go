@@ -239,6 +239,45 @@ func (e InstanceLifecycleActionResultResult) Valid() bool {
 	}
 }
 
+// Defines values for InstanceRefreshStatus.
+const (
+	InstanceRefreshStatusCancelled          InstanceRefreshStatus = "Cancelled"
+	InstanceRefreshStatusCancelling         InstanceRefreshStatus = "Cancelling"
+	InstanceRefreshStatusFailed             InstanceRefreshStatus = "Failed"
+	InstanceRefreshStatusInProgress         InstanceRefreshStatus = "InProgress"
+	InstanceRefreshStatusPending            InstanceRefreshStatus = "Pending"
+	InstanceRefreshStatusRollbackFailed     InstanceRefreshStatus = "RollbackFailed"
+	InstanceRefreshStatusRollbackInProgress InstanceRefreshStatus = "RollbackInProgress"
+	InstanceRefreshStatusRollbackSuccessful InstanceRefreshStatus = "RollbackSuccessful"
+	InstanceRefreshStatusSuccessful         InstanceRefreshStatus = "Successful"
+)
+
+// Valid indicates whether the value is a known member of the InstanceRefreshStatus enum.
+func (e InstanceRefreshStatus) Valid() bool {
+	switch e {
+	case InstanceRefreshStatusCancelled:
+		return true
+	case InstanceRefreshStatusCancelling:
+		return true
+	case InstanceRefreshStatusFailed:
+		return true
+	case InstanceRefreshStatusInProgress:
+		return true
+	case InstanceRefreshStatusPending:
+		return true
+	case InstanceRefreshStatusRollbackFailed:
+		return true
+	case InstanceRefreshStatusRollbackInProgress:
+		return true
+	case InstanceRefreshStatusRollbackSuccessful:
+		return true
+	case InstanceRefreshStatusSuccessful:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LaunchTemplateVersionInitKind.
 const (
 	LaunchTemplateVersionInitKindCloudInit LaunchTemplateVersionInitKind = "cloud_init"
@@ -515,6 +554,48 @@ func (e PlacementAffinity) Valid() bool {
 	}
 }
 
+// Defines values for RefreshPreferencesScaleInProtectedInstances.
+const (
+	RefreshPreferencesScaleInProtectedInstancesIgnore  RefreshPreferencesScaleInProtectedInstances = "Ignore"
+	RefreshPreferencesScaleInProtectedInstancesRefresh RefreshPreferencesScaleInProtectedInstances = "Refresh"
+	RefreshPreferencesScaleInProtectedInstancesWait    RefreshPreferencesScaleInProtectedInstances = "Wait"
+)
+
+// Valid indicates whether the value is a known member of the RefreshPreferencesScaleInProtectedInstances enum.
+func (e RefreshPreferencesScaleInProtectedInstances) Valid() bool {
+	switch e {
+	case RefreshPreferencesScaleInProtectedInstancesIgnore:
+		return true
+	case RefreshPreferencesScaleInProtectedInstancesRefresh:
+		return true
+	case RefreshPreferencesScaleInProtectedInstancesWait:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RefreshPreferencesResponseScaleInProtectedInstances.
+const (
+	RefreshPreferencesResponseScaleInProtectedInstancesIgnore  RefreshPreferencesResponseScaleInProtectedInstances = "Ignore"
+	RefreshPreferencesResponseScaleInProtectedInstancesRefresh RefreshPreferencesResponseScaleInProtectedInstances = "Refresh"
+	RefreshPreferencesResponseScaleInProtectedInstancesWait    RefreshPreferencesResponseScaleInProtectedInstances = "Wait"
+)
+
+// Valid indicates whether the value is a known member of the RefreshPreferencesResponseScaleInProtectedInstances enum.
+func (e RefreshPreferencesResponseScaleInProtectedInstances) Valid() bool {
+	switch e {
+	case RefreshPreferencesResponseScaleInProtectedInstancesIgnore:
+		return true
+	case RefreshPreferencesResponseScaleInProtectedInstancesRefresh:
+		return true
+	case RefreshPreferencesResponseScaleInProtectedInstancesWait:
+		return true
+	default:
+		return false
+	}
+}
+
 // ControllerInfo defines model for ControllerInfo.
 type ControllerInfo struct {
 	Healthy bool `json:"healthy"`
@@ -534,6 +615,14 @@ type DesiredCapacity struct {
 
 	// HonorCooldown Refuse (409) while the group is in its scaling cooldown
 	HonorCooldown *bool `json:"honor_cooldown,omitempty"`
+}
+
+// DesiredConfiguration The launch template version the group launches from the start of the refresh
+type DesiredConfiguration struct {
+	LaunchTemplateID openapi_types.UUID `json:"launch_template_id"`
+
+	// LaunchTemplateVersion A version number, '$Default' or '$Latest'
+	LaunchTemplateVersion *string `json:"launch_template_version,omitempty"`
 }
 
 // Error The body of every error answer
@@ -818,6 +907,49 @@ type InstanceMetadata struct {
 	Lifecycle MetadataLifecycle `json:"lifecycle"`
 	Spot      *MetadataSpot     `json:"spot"`
 	Tags      map[string]string `json:"tags"`
+}
+
+// InstanceRefresh Like an AWS instance refresh. Active: Pending, InProgress, Cancelling, RollbackInProgress;
+// ended: Successful, Failed, Cancelled, RollbackSuccessful, RollbackFailed.
+type InstanceRefresh struct {
+	AutoscalingGroupID openapi_types.UUID `json:"autoscaling_group_id"`
+
+	// CheckpointUntil Waiting at a checkpoint until then
+	CheckpointUntil      *time.Time            `json:"checkpoint_until"`
+	CreatedAt            time.Time             `json:"created_at"`
+	DesiredConfiguration *DesiredConfiguration `json:"desired_configuration"`
+	EndTime              *time.Time            `json:"end_time"`
+	ID                   openapi_types.UUID    `json:"id"`
+
+	// InstancesToUpdate Instances still to replace
+	InstancesToUpdate int `json:"instances_to_update"`
+
+	// PercentageComplete % of the instances to replace that were replaced
+	PercentageComplete int `json:"percentage_complete"`
+
+	// Preferences The preferences of a refresh with the defaults resolved
+	Preferences RefreshPreferencesResponse `json:"preferences"`
+
+	// RollbackConfiguration The configuration of the group before the refresh: what a rollback restores
+	RollbackConfiguration *DesiredConfiguration `json:"rollback_configuration"`
+
+	// StartTime When the instances to replace were chosen
+	StartTime    *time.Time            `json:"start_time"`
+	Status       InstanceRefreshStatus `json:"status"`
+	StatusReason *string               `json:"status_reason"`
+	UpdatedAt    time.Time             `json:"updated_at"`
+}
+
+// InstanceRefreshStatus defines model for InstanceRefresh.Status.
+type InstanceRefreshStatus string
+
+// InstanceRefreshCreate defines model for InstanceRefreshCreate.
+type InstanceRefreshCreate struct {
+	// DesiredConfiguration Set on the group at the start; null: the instances are replaced by the current configuration of the group
+	DesiredConfiguration *DesiredConfiguration `json:"desired_configuration"`
+
+	// Preferences Like the preferences of an AWS instance refresh
+	Preferences *RefreshPreferences `json:"preferences,omitempty"`
 }
 
 // LaunchTemplate default_version is what groups with '$Default' launch, latest_version what '$Latest' ones do
@@ -1249,6 +1381,51 @@ type Placement struct {
 // PlacementAffinity defines model for Placement.Affinity.
 type PlacementAffinity string
 
+// RefreshPreferences Like the preferences of an AWS instance refresh
+type RefreshPreferences struct {
+	// AutoRollback If the refresh fails, the previous configuration is restored and the replaced instances are replaced back (needs desired_configuration)
+	AutoRollback *bool `json:"auto_rollback,omitempty"`
+
+	// CheckpointDelay Seconds to wait at a checkpoint
+	CheckpointDelay *int `json:"checkpoint_delay,omitempty"`
+
+	// CheckpointPercentages Ascending percentages of replaced instances to wait at; the last one is 100
+	CheckpointPercentages *[]int `json:"checkpoint_percentages"`
+
+	// InstanceWarmup Seconds a new instance is in service before it counts as healthy; default: health_check_grace_period of the group
+	InstanceWarmup *int `json:"instance_warmup"`
+
+	// MaxHealthyPercentage % of desired_capacity that may run at a time (above 100: new instances are launched before the old ones are terminated); default: the instance maintenance policy, or 100
+	MaxHealthyPercentage *int `json:"max_healthy_percentage"`
+
+	// MinHealthyPercentage % of desired_capacity that stays in service; default: the instance maintenance policy of the group, or 90
+	MinHealthyPercentage *int `json:"min_healthy_percentage"`
+
+	// ScaleInProtectedInstances Refresh: replaced too; Ignore: left as they are; Wait: the refresh waits until their protection is removed. Standby instances are always left.
+	ScaleInProtectedInstances *RefreshPreferencesScaleInProtectedInstances `json:"scale_in_protected_instances,omitempty"`
+
+	// SkipMatching Instances already of the desired launch template version are not replaced
+	SkipMatching *bool `json:"skip_matching,omitempty"`
+}
+
+// RefreshPreferencesScaleInProtectedInstances Refresh: replaced too; Ignore: left as they are; Wait: the refresh waits until their protection is removed. Standby instances are always left.
+type RefreshPreferencesScaleInProtectedInstances string
+
+// RefreshPreferencesResponse The preferences of a refresh with the defaults resolved
+type RefreshPreferencesResponse struct {
+	AutoRollback              bool                                                `json:"auto_rollback"`
+	CheckpointDelay           int                                                 `json:"checkpoint_delay"`
+	CheckpointPercentages     *[]int                                              `json:"checkpoint_percentages"`
+	InstanceWarmup            int                                                 `json:"instance_warmup"`
+	MaxHealthyPercentage      int                                                 `json:"max_healthy_percentage"`
+	MinHealthyPercentage      int                                                 `json:"min_healthy_percentage"`
+	ScaleInProtectedInstances RefreshPreferencesResponseScaleInProtectedInstances `json:"scale_in_protected_instances"`
+	SkipMatching              bool                                                `json:"skip_matching"`
+}
+
+// RefreshPreferencesResponseScaleInProtectedInstances defines model for RefreshPreferencesResponse.ScaleInProtectedInstances.
+type RefreshPreferencesResponseScaleInProtectedInstances string
+
 // VnicProfileAssignment The vNIC profile of a VM NIC; a NIC the template does not have is added
 type VnicProfileAssignment struct {
 	// Nic NIC name in oVirt, e.g. nic1
@@ -1267,6 +1444,9 @@ type CreateGroupJSONRequestBody = GroupCreate
 
 // UpdateGroupJSONRequestBody defines body for UpdateGroup for application/json ContentType.
 type UpdateGroupJSONRequestBody = GroupUpdate
+
+// StartInstanceRefreshJSONRequestBody defines body for StartInstanceRefresh for application/json ContentType.
+type StartInstanceRefreshJSONRequestBody = InstanceRefreshCreate
 
 // CreateLifecycleHookJSONRequestBody defines body for CreateLifecycleHook for application/json ContentType.
 type CreateLifecycleHookJSONRequestBody = LifecycleHookCreate
@@ -1570,6 +1750,45 @@ type ClientInterface interface {
 	//
 	// Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
 	UpdateGroup(ctx context.Context, groupID openapi_types.UUID, body UpdateGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListInstanceRefreshes List Instance Refreshes
+	//
+	// Like AWS DescribeInstanceRefreshes: the refreshes of the group, the newest first (at most 50)
+	//
+	// Corresponds with GET /v2/groups/{group_id}/instance-refreshes (the `ListInstanceRefreshes` operationId).
+	ListInstanceRefreshes(ctx context.Context, groupID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// StartInstanceRefreshWithBody Start Instance Refresh
+	//
+	// Like AWS StartInstanceRefresh: the instances of the group are replaced in batches, bounded
+	// by the minimum and maximum healthy percentage, by instances of the launch template version
+	// the group launches. The desired configuration, when given, is set on the group right away
+	// (scale out launches it too); a rollback restores the previous one.
+	//
+	// The minimum and maximum healthy percentage default to the instance maintenance policy of
+	// the group (90 / 100 without one), the warmup to its health check grace period. 422: the
+	// desired launch template version does not exist or cannot name the VMs of the group.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /v2/groups/{group_id}/instance-refreshes (the `StartInstanceRefresh` operationId).
+	StartInstanceRefreshWithBody(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// StartInstanceRefresh Start Instance Refresh
+	//
+	// Like AWS StartInstanceRefresh: the instances of the group are replaced in batches, bounded
+	// by the minimum and maximum healthy percentage, by instances of the launch template version
+	// the group launches. The desired configuration, when given, is set on the group right away
+	// (scale out launches it too); a rollback restores the previous one.
+	//
+	// The minimum and maximum healthy percentage default to the instance maintenance policy of
+	// the group (90 / 100 without one), the warmup to its health check grace period. 422: the
+	// desired launch template version does not exist or cannot name the VMs of the group.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /v2/groups/{group_id}/instance-refreshes (the `StartInstanceRefresh` operationId).
+	StartInstanceRefresh(ctx context.Context, groupID openapi_types.UUID, body StartInstanceRefreshJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListGroupInstances List Group Instances
 	//
@@ -1950,6 +2169,75 @@ func (c *rawClient) UpdateGroupWithBody(ctx context.Context, groupID openapi_typ
 // Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
 func (c *rawClient) UpdateGroup(ctx context.Context, groupID openapi_types.UUID, body UpdateGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateGroupRequest(c.Server, groupID, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListInstanceRefreshes List Instance Refreshes
+//
+// Like AWS DescribeInstanceRefreshes: the refreshes of the group, the newest first (at most 50)
+//
+// Corresponds with GET /v2/groups/{group_id}/instance-refreshes (the `ListInstanceRefreshes` operationId).
+func (c *rawClient) ListInstanceRefreshes(ctx context.Context, groupID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListInstanceRefreshesRequest(c.Server, groupID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// StartInstanceRefreshWithBody Start Instance Refresh
+//
+// Like AWS StartInstanceRefresh: the instances of the group are replaced in batches, bounded
+// by the minimum and maximum healthy percentage, by instances of the launch template version
+// the group launches. The desired configuration, when given, is set on the group right away
+// (scale out launches it too); a rollback restores the previous one.
+//
+// The minimum and maximum healthy percentage default to the instance maintenance policy of
+// the group (90 / 100 without one), the warmup to its health check grace period. 422: the
+// desired launch template version does not exist or cannot name the VMs of the group.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /v2/groups/{group_id}/instance-refreshes (the `StartInstanceRefresh` operationId).
+func (c *rawClient) StartInstanceRefreshWithBody(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartInstanceRefreshRequestWithBody(c.Server, groupID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// StartInstanceRefresh Start Instance Refresh
+//
+// Like AWS StartInstanceRefresh: the instances of the group are replaced in batches, bounded
+// by the minimum and maximum healthy percentage, by instances of the launch template version
+// the group launches. The desired configuration, when given, is set on the group right away
+// (scale out launches it too); a rollback restores the previous one.
+//
+// The minimum and maximum healthy percentage default to the instance maintenance policy of
+// the group (90 / 100 without one), the warmup to its health check grace period. 422: the
+// desired launch template version does not exist or cannot name the VMs of the group.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /v2/groups/{group_id}/instance-refreshes (the `StartInstanceRefresh` operationId).
+func (c *rawClient) StartInstanceRefresh(ctx context.Context, groupID openapi_types.UUID, body StartInstanceRefreshJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartInstanceRefreshRequest(c.Server, groupID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2701,6 +2989,87 @@ func NewUpdateGroupRequestWithBody(server string, groupID openapi_types.UUID, co
 	}
 
 	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListInstanceRefreshesRequest constructs an http.Request for the ListInstanceRefreshes method
+func NewListInstanceRefreshesRequest(server string, groupID openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "group_id", groupID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v2/groups/" + pathParam0 + "/instance-refreshes"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewStartInstanceRefreshRequest calls the generic StartInstanceRefresh builder with application/json body
+func NewStartInstanceRefreshRequest(server string, groupID openapi_types.UUID, body StartInstanceRefreshJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewStartInstanceRefreshRequestWithBody(server, groupID, "application/json", bodyReader)
+}
+
+// NewStartInstanceRefreshRequestWithBody constructs an http.Request for the StartInstanceRefresh method, with any body, and a specified content type
+func NewStartInstanceRefreshRequestWithBody(server string, groupID openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "group_id", groupID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v2/groups/" + pathParam0 + "/instance-refreshes"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -3645,6 +4014,47 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
 	UpdateGroupWithResponse(ctx context.Context, groupID openapi_types.UUID, body UpdateGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateGroupResponse, error)
 
+	// ListInstanceRefreshesWithResponse List Instance Refreshes
+	//
+	// Like AWS DescribeInstanceRefreshes: the refreshes of the group, the newest first (at most 50)
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v2/groups/{group_id}/instance-refreshes (the `ListInstanceRefreshes` operationId).
+	ListInstanceRefreshesWithResponse(ctx context.Context, groupID openapi_types.UUID, reqEditors ...RequestEditorFn) (*ListInstanceRefreshesResponse, error)
+
+	// StartInstanceRefreshWithBodyWithResponse Start Instance Refresh
+	//
+	// Like AWS StartInstanceRefresh: the instances of the group are replaced in batches, bounded
+	// by the minimum and maximum healthy percentage, by instances of the launch template version
+	// the group launches. The desired configuration, when given, is set on the group right away
+	// (scale out launches it too); a rollback restores the previous one.
+	//
+	// The minimum and maximum healthy percentage default to the instance maintenance policy of
+	// the group (90 / 100 without one), the warmup to its health check grace period. 422: the
+	// desired launch template version does not exist or cannot name the VMs of the group.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v2/groups/{group_id}/instance-refreshes (the `StartInstanceRefresh` operationId).
+	StartInstanceRefreshWithBodyWithResponse(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartInstanceRefreshResponse, error)
+
+	// StartInstanceRefreshWithResponse Start Instance Refresh
+	//
+	// Like AWS StartInstanceRefresh: the instances of the group are replaced in batches, bounded
+	// by the minimum and maximum healthy percentage, by instances of the launch template version
+	// the group launches. The desired configuration, when given, is set on the group right away
+	// (scale out launches it too); a rollback restores the previous one.
+	//
+	// The minimum and maximum healthy percentage default to the instance maintenance policy of
+	// the group (90 / 100 without one), the warmup to its health check grace period. 422: the
+	// desired launch template version does not exist or cannot name the VMs of the group.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v2/groups/{group_id}/instance-refreshes (the `StartInstanceRefresh` operationId).
+	StartInstanceRefreshWithResponse(ctx context.Context, groupID openapi_types.UUID, body StartInstanceRefreshJSONRequestBody, reqEditors ...RequestEditorFn) (*StartInstanceRefreshResponse, error)
+
 	// ListGroupInstancesWithResponse List Group Instances
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -4347,6 +4757,179 @@ func (r UpdateGroupResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r UpdateGroupResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListInstanceRefreshesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *[]InstanceRefresh
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
+	// JSON504 the response for an HTTP 504 `application/json` response
+	JSON504 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListInstanceRefreshesResponse) GetJSON200() *[]InstanceRefresh {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ListInstanceRefreshesResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r ListInstanceRefreshesResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ListInstanceRefreshesResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r ListInstanceRefreshesResponse) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r ListInstanceRefreshesResponse) GetJSON502() *Error {
+	return r.JSON502
+}
+
+// GetJSON504 returns the response for an HTTP 504 `application/json` response
+func (r ListInstanceRefreshesResponse) GetJSON504() *Error {
+	return r.JSON504
+}
+
+// GetBody returns the raw response body bytes
+func (r ListInstanceRefreshesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListInstanceRefreshesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListInstanceRefreshesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListInstanceRefreshesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type StartInstanceRefreshResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *InstanceRefresh
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
+	// JSON504 the response for an HTTP 504 `application/json` response
+	JSON504 *Error
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r StartInstanceRefreshResponse) GetJSON201() *InstanceRefresh {
+	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r StartInstanceRefreshResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r StartInstanceRefreshResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r StartInstanceRefreshResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r StartInstanceRefreshResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r StartInstanceRefreshResponse) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r StartInstanceRefreshResponse) GetJSON502() *Error {
+	return r.JSON502
+}
+
+// GetJSON504 returns the response for an HTTP 504 `application/json` response
+func (r StartInstanceRefreshResponse) GetJSON504() *Error {
+	return r.JSON504
+}
+
+// GetBody returns the raw response body bytes
+func (r StartInstanceRefreshResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r StartInstanceRefreshResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StartInstanceRefreshResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r StartInstanceRefreshResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -6236,6 +6819,65 @@ func (c *ClientWithResponses) UpdateGroupWithResponse(ctx context.Context, group
 	return ParseUpdateGroupResponse(rsp)
 }
 
+// ListInstanceRefreshesWithResponse List Instance Refreshes
+//
+// Like AWS DescribeInstanceRefreshes: the refreshes of the group, the newest first (at most 50)
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v2/groups/{group_id}/instance-refreshes (the `ListInstanceRefreshes` operationId).
+func (c *ClientWithResponses) ListInstanceRefreshesWithResponse(ctx context.Context, groupID openapi_types.UUID, reqEditors ...RequestEditorFn) (*ListInstanceRefreshesResponse, error) {
+	rsp, err := c.ListInstanceRefreshes(ctx, groupID, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListInstanceRefreshesResponse(rsp)
+}
+
+// StartInstanceRefreshWithBodyWithResponse Start Instance Refresh
+//
+// Like AWS StartInstanceRefresh: the instances of the group are replaced in batches, bounded
+// by the minimum and maximum healthy percentage, by instances of the launch template version
+// the group launches. The desired configuration, when given, is set on the group right away
+// (scale out launches it too); a rollback restores the previous one.
+//
+// The minimum and maximum healthy percentage default to the instance maintenance policy of
+// the group (90 / 100 without one), the warmup to its health check grace period. 422: the
+// desired launch template version does not exist or cannot name the VMs of the group.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v2/groups/{group_id}/instance-refreshes (the `StartInstanceRefresh` operationId).
+func (c *ClientWithResponses) StartInstanceRefreshWithBodyWithResponse(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartInstanceRefreshResponse, error) {
+	rsp, err := c.StartInstanceRefreshWithBody(ctx, groupID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartInstanceRefreshResponse(rsp)
+}
+
+// StartInstanceRefreshWithResponse Start Instance Refresh
+//
+// Like AWS StartInstanceRefresh: the instances of the group are replaced in batches, bounded
+// by the minimum and maximum healthy percentage, by instances of the launch template version
+// the group launches. The desired configuration, when given, is set on the group right away
+// (scale out launches it too); a rollback restores the previous one.
+//
+// The minimum and maximum healthy percentage default to the instance maintenance policy of
+// the group (90 / 100 without one), the warmup to its health check grace period. 422: the
+// desired launch template version does not exist or cannot name the VMs of the group.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v2/groups/{group_id}/instance-refreshes (the `StartInstanceRefresh` operationId).
+func (c *ClientWithResponses) StartInstanceRefreshWithResponse(ctx context.Context, groupID openapi_types.UUID, body StartInstanceRefreshJSONRequestBody, reqEditors ...RequestEditorFn) (*StartInstanceRefreshResponse, error) {
+	rsp, err := c.StartInstanceRefresh(ctx, groupID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartInstanceRefreshResponse(rsp)
+}
+
 // ListGroupInstancesWithResponse List Group Instances
 //
 // Returns a wrapper object for the known response body format(s).
@@ -6993,6 +7635,149 @@ func ParseUpdateGroupResponse(rsp *http.Response) (*UpdateGroupResponse, error) 
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListInstanceRefreshesResponse parses an HTTP response from a ListInstanceRefreshesWithResponse call
+func ParseListInstanceRefreshesResponse(rsp *http.Response) (*ListInstanceRefreshesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListInstanceRefreshesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []InstanceRefresh
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStartInstanceRefreshResponse parses an HTTP response from a StartInstanceRefreshWithResponse call
+func ParseStartInstanceRefreshResponse(rsp *http.Response) (*StartInstanceRefreshResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StartInstanceRefreshResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest InstanceRefresh
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Error

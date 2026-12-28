@@ -36,6 +36,12 @@ type Clusters interface {
 	ClusterSteps(ctx context.Context, clusters ...uuid.UUID) (map[uuid.UUID][]store.ClusterStep, error)
 	Resources(ctx context.Context, clusters ...uuid.UUID) ([]store.Resource, error)
 	NodeGroups(ctx context.Context, clusters ...uuid.UUID) ([]store.NodeGroup, error)
+	NodeGroup(ctx context.Context, id uuid.UUID) (*store.NodeGroup, error)
+	AddNodeGroup(ctx context.Context, row *store.NodeGroup, user string) error
+	ChangeNodeGroup(ctx context.Context, id uuid.UUID, user string, change func(*store.NodeGroup) error) (*store.NodeGroup, error)
+	DeleteNodeGroup(ctx context.Context, id uuid.UUID, user string, now bool) (*store.NodeGroup, error)
+	// TouchGroup has the controller look at the cluster of a group of ovirt-autoscaling now
+	TouchGroup(ctx context.Context, group uuid.UUID) (bool, error)
 	Nodes(ctx context.Context, clusters ...uuid.UUID) ([]store.Node, error)
 	AddEvent(ctx context.Context, event store.Event) error
 	Events(ctx context.Context, cluster uuid.UUID, limit int) ([]store.Event, error)
@@ -54,6 +60,8 @@ type Neighbours interface {
 	Ready() error
 	// CheckCluster tells what is wrong with the networks of a new cluster, as validation.Errors
 	CheckCluster(ctx context.Context, cluster *store.Cluster) error
+	// CheckNodeGroup tells what is wrong with the network of a new node group, as validation.Errors
+	CheckNodeGroup(ctx context.Context, cluster *store.Cluster, group *store.NodeGroup) error
 	// CheckTemplate tells whether VMs can be made from a template, as validation.Errors
 	CheckTemplate(ctx context.Context, id uuid.UUID) error
 }

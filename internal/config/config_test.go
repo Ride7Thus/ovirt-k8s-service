@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -161,6 +162,20 @@ func TestErrorsNameTheOptionAndHideTheLine(t *testing.T) {
 		}
 		if err != nil && strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("the error shows the line: %v", err)
+		}
+	}
+}
+
+func TestDrainTimeout(t *testing.T) {
+	const name = "OVIRT_K8S_SERVICE__NODES__DRAIN_TIMEOUT="
+	for value, want := range map[string]time.Duration{"": 15 * time.Minute, "0": 0, "86400": 24 * time.Hour, "86401": -1, "-1": -1, "15m": -1} {
+		var environ []string
+		if value != "" {
+			environ = []string{name + value}
+		}
+		c, _, err := config.Load(t.TempDir(), t.TempDir(), environ)
+		if (err != nil) != (want < 0) || err == nil && c.Nodes.DrainTimeout != want {
+			t.Errorf("%q: %v %+v", value, err, c)
 		}
 	}
 }

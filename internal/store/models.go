@@ -58,6 +58,8 @@ type Cluster struct {
 	Issues          []openapi.HealthIssue `gorm:"serializer:json;default:'[]'"`
 	// APISeenAt is the first answer of the Kubernetes API; from then on the init role never moves
 	APISeenAt *time.Time `gorm:"column:api_seen_at"`
+	// TouchedAt is when something happened that the controller should look at now
+	TouchedAt *time.Time
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -97,10 +99,17 @@ type NodeGroup struct {
 	Taints         []openapi.Taint   `gorm:"serializer:json;default:'[]'"`
 	OvirtClusterID *uuid.UUID
 	VnicProfileID  *uuid.UUID
-	Status         openapi.NodeGroupStatus
-	StatusReason   *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// RetiredLabels and RetiredTaints are what it once had and has no more
+	RetiredLabels []string        `gorm:"serializer:json;default:'[]'"`
+	RetiredTaints []openapi.Taint `gorm:"serializer:json;default:'[]'"`
+	Status        openapi.NodeGroupStatus
+	StatusReason  *string
+	// ShortSince is since when it has fewer nodes than desired
+	ShortSince *time.Time
+	// DeleteNow: without draining the nodes
+	DeleteNow bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Node is a VM of a cluster.

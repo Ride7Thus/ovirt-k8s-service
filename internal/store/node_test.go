@@ -139,6 +139,10 @@ func TestJoining(t *testing.T) {
 		t.Errorf("before the first one is ready: %+v", turn)
 	}
 	s.set(t, &Node{VMID: first.VMID}, "bootstrap_state", openapi.NodeBootstrapStateReady)
+	if turn := s.claim(t, second); turn != (NodeTurn{}) {
+		t.Errorf("beside the only one: %+v", turn)
+	}
+	s.set(t, &Cluster{ID: id}, "control_plane_replicas", 3)
 	if turn := s.claim(t, second); turn.Action != openapi.BootstrapActionJoinControlPlane {
 		t.Errorf("the second one: %+v", turn)
 	}

@@ -26,6 +26,8 @@ output-options:
     - delete_group
     - set_desired_capacity
     - list_group_instances
+    - start_instance_refresh
+    - list_instance_refreshes
     - list_lifecycle_hooks
     - create_lifecycle_hook
     - list_load_balancers

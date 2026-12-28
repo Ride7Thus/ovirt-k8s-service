@@ -184,6 +184,19 @@ func (c *Client) GroupInstances(ctx context.Context, id uuid.UUID) ([]Instance, 
 	return read[[]Instance](c, one(c.api.ListGroupInstances(ctx, id)))
 }
 
+// StartInstanceRefresh replaces the instances that are not of the launch template version the group
+// launches. "Conflict": there is an active one.
+func (c *Client) StartInstanceRefresh(ctx context.Context, group uuid.UUID) (InstanceRefresh, error) {
+	matching := true
+	return read[InstanceRefresh](c, one(c.api.StartInstanceRefresh(ctx, group,
+		InstanceRefreshCreate{Preferences: &RefreshPreferences{SkipMatching: &matching}})))
+}
+
+// InstanceRefreshes lists the last refreshes of a group, the newest first.
+func (c *Client) InstanceRefreshes(ctx context.Context, group uuid.UUID) ([]InstanceRefresh, error) {
+	return read[[]InstanceRefresh](c, one(c.api.ListInstanceRefreshes(ctx, group)))
+}
+
 // LifecycleHooks lists the hooks of a group. Their names are unique in it.
 func (c *Client) LifecycleHooks(ctx context.Context, group uuid.UUID) ([]LifecycleHook, error) {
 	return read[[]LifecycleHook](c, one(c.api.ListLifecycleHooks(ctx, group)))
