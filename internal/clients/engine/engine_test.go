@@ -59,7 +59,7 @@ func TestExpiredToken(t *testing.T) {
 
 func TestWrongPassword(t *testing.T) {
 	_, client := start(t)
-	_, err := client.SignIn(t.Context(), fake.Username, secret.New("another"))
+	_, _, err := client.SignIn(t.Context(), fake.Username, secret.New("another"))
 	if !clients.IsForbidden(err) || !strings.Contains(err.Error(), "Cannot authenticate user") {
 		t.Errorf("got %v", err)
 	}

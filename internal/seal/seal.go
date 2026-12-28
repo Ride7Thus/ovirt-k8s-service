@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -56,6 +57,13 @@ func Load(path string) (*Keys, error) {
 		return nil, fmt.Errorf("the secret key file %s: %w", path, err)
 	}
 	return keys, nil
+}
+
+// NewFile returns the content of a key file with one new key.
+func NewFile() []byte {
+	key := make([]byte, keySize)
+	_, _ = rand.Read(key) // never fails
+	return []byte("# The key of the secrets of ovirt-k8s-service in its database\n1 " + base64.StdEncoding.EncodeToString(key) + "\n")
 }
 
 // parse never shows a line in an error: it holds a key.

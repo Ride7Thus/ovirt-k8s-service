@@ -75,12 +75,15 @@ func New(cfg *config.Config, logger *logrus.Logger) (*Neighbours, error) {
 		}
 	}
 
-	n.missing[ovn.Name] = account
+	username, password := cfg.ProviderAccount()
+	if username == "" || !password.IsSet() {
+		n.missing[ovn.Name] = cmp.Or(account, "[PROVIDER_OVN] password is not set")
+	}
 	if cfg.ProviderOVN.KeystoneURL == "" {
 		n.missing[ovn.Name] = "[PROVIDER_OVN] keystone-url is not set"
 	}
 	if n.missing[ovn.Name] == "" {
-		n.OVN = ovn.New(cfg.ProviderOVN.KeystoneURL, cfg.Engine.Username, cfg.Engine.Password, web)
+		n.OVN = ovn.New(cfg.ProviderOVN.KeystoneURL, username, password, web)
 	}
 	return n, nil
 }

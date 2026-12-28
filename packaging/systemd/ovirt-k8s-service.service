@@ -4,6 +4,8 @@ Description=oVirt Kubernetes Service
 Documentation=https://github.com/Ride7Thus/ovirt-k8s-service
 Wants=network-online.target
 After=network-online.target postgresql.service ovirt-engine.service
+Requires=ovirt-k8s-service-prepare.service
+After=ovirt-k8s-service-prepare.service
 
 [Service]
 User=ovirt-k8s-service

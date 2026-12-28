@@ -1,0 +1,29 @@
+# ovirt-k8s-service.service of ovirt-k8s-service-docker: the same container as the one of the
+# package -podman. /etc/ovirt-k8s-service/container.env sets another image.
+[Unit]
+Description=oVirt Kubernetes Service (docker)
+Documentation=https://github.com/Ride7Thus/ovirt-k8s-service
+Wants=network-online.target
+After=network-online.target docker.service postgresql.service ovirt-engine.service
+Requires=docker.service
+Requires=ovirt-k8s-service-prepare.service
+After=ovirt-k8s-service-prepare.service
+
+[Service]
+Environment=IMAGE=@IMAGE@
+EnvironmentFile=-/etc/ovirt-k8s-service/container.env
+EnvironmentFile=/run/ovirt-k8s-service/unit.env
+ExecStartPre=-/usr/bin/docker rm -f ovirt-k8s-service
+ExecStart=/usr/bin/docker run --rm --name ovirt-k8s-service --pull never --network host \
+    --volume /etc/ovirt-k8s-service:/etc/ovirt-k8s-service:ro,z \
+    --volume /etc/pki/ovirt-k8s-service:/etc/pki/ovirt-k8s-service:ro,z \
+    --volume /run/ovirt-k8s-service:/run/ovirt-k8s-service:ro,z \
+    --user ${SERVICE_UID}:${SERVICE_GID} --read-only \
+    --security-opt no-new-privileges --cap-drop ALL \
+    ${IMAGE}
+ExecStop=/usr/bin/docker stop -t 30 ovirt-k8s-service
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

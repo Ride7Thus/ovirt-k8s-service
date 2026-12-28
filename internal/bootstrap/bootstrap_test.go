@@ -275,7 +275,7 @@ func TestIdentity(t *testing.T) {
 	_, foreign := w.launch(t, "somebody", 1, nil)
 	vm, ctx := vms[0], t.Context()
 
-	user, err := w.account.SignIn(ctx, fake.Username, fake.Password)
+	user, _, err := w.account.SignIn(ctx, fake.Username, fake.Password)
 	if err != nil {
 		t.Fatal(err)
 	}

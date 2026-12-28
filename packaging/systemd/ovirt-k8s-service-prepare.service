@@ -1,0 +1,9 @@
+[Unit]
+Description=Prepare the configuration of the oVirt Kubernetes Service
+Documentation=https://github.com/Ride7Thus/ovirt-k8s-service
+# runs again at every start of ovirt-k8s-service.service, which requires it
+Before=ovirt-k8s-service.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ovirt-k8s-service/prepare

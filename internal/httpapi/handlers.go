@@ -15,7 +15,6 @@ var controlPlaneReplicas = []int32{1}
 
 // handlers are the operations of the contract. A request reaches them authorized and valid.
 type handlers struct {
-	unimplemented
 	Options
 }
 

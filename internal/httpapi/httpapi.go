@@ -79,6 +79,8 @@ type Options struct {
 	Neighbours Neighbours
 	// Nodes answers the VMs of the clusters; nil when a service it needs is not configured
 	Nodes Nodes
+	// Users signs users in; nil without an engine
+	Users Users
 	// Authenticators by the name of a security scheme of the contract. An operation none of
 	// whose schemes is here cannot be called.
 	Authenticators map[string]Authenticator
@@ -185,7 +187,7 @@ func (a *api) authenticate(op operation, r *http.Request) (*http.Request, error)
 			return authenticated, nil
 		}
 	}
-	// Until the SSO of the engine is in place: it tells no more than /metrics.
+	// Without an engine nobody can sign in, and this tells what is missing.
 	if op.route.Operation.OperationID == "getInfo" {
 		return r, nil
 	}

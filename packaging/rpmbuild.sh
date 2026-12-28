@@ -2,6 +2,7 @@
 # Builds the RPMs on EL9 from the binaries of `make build`, into dist/rpmbuild. `make rpm` runs
 # it in a container.
 #   packaging/rpmbuild.sh <version> [amd64|arm64]
+# The package -image is made when dist/image-<architecture>.tar is there (`make image-tar`).
 # A version 0.1.0.dev0 gives the RPM version 0.1.0 with the release 0.1.dev0.
 set -eu
 full=${1:?version}
@@ -22,6 +23,14 @@ rm -rf "$top"
 mkdir -p "$top/SOURCES"
 tar -czf "$top/SOURCES/$name-$version.tar.gz" --transform "s,^,$name-$version/," \
     dist/ovks-server dist/ovks-node packaging README.md LICENSE AUTHORS
-rpmbuild -bb --target "$arch" --define "_topdir $top" --define "ks_version $version" \
-    --define "ks_release $release" "packaging/$name.spec"
+image=
+if [ -e "dist/image-$arch.tar" ]; then
+    cp "dist/image-$arch.tar" "$top/SOURCES/image.tar"
+    image='--with image'
+fi
+for spec in "$name" "$name-container"; do
+    # shellcheck disable=SC2086
+    rpmbuild -bb --target "$arch" --define "_topdir $top" --define "ks_version $version" \
+        --define "ks_release $release" --define "ks_image localhost/$name:$full" $image "packaging/$spec.spec"
+done
 find "$top/RPMS" -name '*.rpm'

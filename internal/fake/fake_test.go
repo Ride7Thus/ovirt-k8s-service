@@ -43,7 +43,7 @@ func TestViolationsAreFound(t *testing.T) {
 	record := &recorder{TB: t}
 	engine, provider := NewEngine(record), NewOVN(record)
 	service := NewAutoscaling(record, engine, provider)
-	engine.tokens["token"], provider.tokens["token"] = true, true
+	engine.tokens["token"], provider.tokens["token"] = Username, true
 
 	tests := map[string]struct{ method, address, body, complaint string }{
 		"a field of the wrong type": {http.MethodPost, service.URL + "/v2/launch-templates",

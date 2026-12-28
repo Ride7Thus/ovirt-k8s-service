@@ -10,13 +10,14 @@ COMMIT := $(shell git describe --always --dirty --abbrev=7 2>/dev/null || echo u
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 MODULE := github.com/Ride7Thus/ovirt-k8s-service
 CMDS := ovks-server ovks-node
-# local image name without registry; to publish: make image IMAGE=<registry>/...
-IMAGE ?= ovirt-k8s-service:$(VERSION)
+# the name the packages -podman and -docker run; to publish: make image IMAGE=<registry>/...
+IMAGE ?= localhost/ovirt-k8s-service:$(VERSION)
 # architecture of the binaries, the image and the RPMs: amd64 or arm64; that of the host when empty
 GOARCH ?=
 
 GO_IMAGE ?= docker.io/library/golang:1.27
 LINT_IMAGE ?= docker.io/golangci/golangci-lint:v2.16
+TEST_RPM_IMAGE := localhost/ovirt-k8s-service-test-rpm
 HELM_IMAGE ?= docker.io/alpine/helm:3.22.2
 # the oldest one an engine comes with, and the newest
 PG_VERSIONS := 12 18
@@ -47,7 +48,7 @@ run = $(ENGINE) run --rm $(TTY) $(USER_FLAGS) -v $(CURDIR):/work:z -v $(CACHE):/
 	-e GOFLAGS=-buildvcs=false $(if $(GOARCH),-e GOARCH=$(GOARCH)) $(1)
 
 .DEFAULT_GOAL := help
-.PHONY: help check lint generate contracts-sync addons test-kubernetes fmt test test-db build image rpm shell clean
+.PHONY: help check lint generate contracts-sync addons test-kubernetes fmt test test-db test-rpm build image image-tar rpm shell clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
@@ -92,7 +93,7 @@ test-kubernetes: ## Tests of the certificates and the nodes, with a real kubeadm
 	$(call run,-e OVKS_TEST_KUBERNETES=/cache/kubernetes-1.37.4 $(GO_IMAGE)) sh -euc \
 		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki ./internal/bootstrap ./internal/addons ./internal/kube'
 
-TEST_DB ?= ./internal/store ./internal/bootstrap ./internal/controller ./internal/httpapi
+TEST_DB ?= ./internal/store ./internal/bootstrap ./internal/controller ./internal/httpapi ./internal/setup
 test-db: $(PG_VERSIONS:%=test-db-%) ## Tests of the database, with PostgreSQL $(PG_VERSIONS)
 
 # the tests share the network of a PostgreSQL that lives as long as they run
@@ -114,9 +115,23 @@ image: ## Service image $(IMAGE)
 		--build-arg APP_COMMIT=$(COMMIT) --build-arg APP_BUILD_DATE=$(BUILD_DATE) \
 		-t $(IMAGE) -f container/Containerfile .
 
+image-tar: image ## The image in dist/, which `make rpm` packs as the package -image
+	mkdir -p dist
+	arch=$$($(ENGINE) image inspect --format '{{.Architecture}}' $(IMAGE) | sed 's/amd64/x86_64/; s/arm64/aarch64/') && \
+	$(ENGINE) save -o dist/image-$$arch.tar $(IMAGE)
+
 rpm: build ## RPMs in an EL9 container (GOARCH=amd64 for x86_64)
 	$(ENGINE) run --rm -v $(CURDIR):/work:z -w /work quay.io/centos/centos:stream9 \
 		packaging/rpmbuild.sh $(VERSION) $(GOARCH)
+
+# systemd and podman run in the container: it needs --privileged, and a volume for the images
+test-rpm: ## The RPMs of `make image-tar rpm` on a made-up engine host
+	$(ENGINE) build -q -t $(TEST_RPM_IMAGE) - < packaging/test-rpm.Containerfile
+	@c=$$($(ENGINE) run -d --rm --privileged --tmpfs /run --tmpfs /tmp -v $(CURDIR):/work:ro \
+		-v /var/lib/containers \
+		$(TEST_RPM_IMAGE) /sbin/init) && \
+	trap "$(ENGINE) rm -f -v $$c > /dev/null" EXIT && \
+	$(ENGINE) exec $$c /work/packaging/test-rpm.sh $(VERSION)
 
 shell: ## Shell in the Go container
 	$(call run,$(GO_IMAGE)) bash

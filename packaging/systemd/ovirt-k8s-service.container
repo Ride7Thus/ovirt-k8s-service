@@ -1,0 +1,36 @@
+# Quadlet unit of ovirt-k8s-service-podman: systemd makes ovirt-k8s-service.service of it. Local
+# changes go to ovirt-k8s-service.container.d/*.conf, another image to
+# /etc/ovirt-k8s-service/container.env.
+[Unit]
+Description=oVirt Kubernetes Service (podman)
+Documentation=https://github.com/Ride7Thus/ovirt-k8s-service
+Wants=network-online.target
+After=network-online.target postgresql.service ovirt-engine.service
+Requires=ovirt-k8s-service-prepare.service
+After=ovirt-k8s-service-prepare.service
+
+[Container]
+Image=${IMAGE}
+ContainerName=ovirt-k8s-service
+Pull=never
+# the engine and its database are reached as on the host, the API listens on 127.0.0.1:8096
+Network=host
+Volume=/etc/ovirt-k8s-service:/etc/ovirt-k8s-service:ro,z
+Volume=/etc/pki/ovirt-k8s-service:/etc/pki/ovirt-k8s-service:ro,z
+Volume=/run/ovirt-k8s-service:/run/ovirt-k8s-service:ro,z
+# the service user of the host (unit.env): it may read the files above
+User=${SERVICE_UID}
+Group=${SERVICE_GID}
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=ALL
+
+[Service]
+Environment=IMAGE=@IMAGE@
+EnvironmentFile=-/etc/ovirt-k8s-service/container.env
+EnvironmentFile=/run/ovirt-k8s-service/unit.env
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

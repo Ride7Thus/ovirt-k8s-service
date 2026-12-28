@@ -42,6 +42,7 @@ const (
 // Config is all settings of the service.
 type Config struct {
 	API         API
+	Auth        Auth
 	Database    Database
 	Engine      Engine
 	Autoscaling Autoscaling
@@ -84,6 +85,16 @@ func (a API) Authorities() (string, error) {
 // Address is the listen address.
 func (a API) Address() string { return net.JoinHostPort(a.Host, strconv.Itoa(a.Port)) }
 
+// Auth tells who may use the API.
+type Auth struct {
+	// RoleID is the role of the engine a user must have
+	RoleID string
+	// AnyObject: on any object, not only on the whole system
+	AnyObject bool
+	// CacheTime is how long a user is let in without asking the engine again
+	CacheTime time.Duration
+}
+
 // Database is where the service keeps its state.
 type Database struct {
 	// URL has the password
@@ -102,6 +113,8 @@ type Engine struct {
 	CAFile   string
 	Username string
 	Password secret.Text
+	// PasswordFile has the password in its first line
+	PasswordFile string
 }
 
 // Autoscaling is ovirt-autoscaling.
@@ -119,6 +132,10 @@ type Autoscaling struct {
 type ProviderOVN struct {
 	// KeystoneURL is the identity service, which tells the addresses of the others
 	KeystoneURL string
+	// Username and Password are the account for it; without them the one of Engine
+	Username     string
+	Password     secret.Text
+	PasswordFile string
 }
 
 // Nodes is how the nodes of the clusters are treated.
@@ -159,6 +176,29 @@ var settings = map[string]setter{
 		c.API.PublicCAFile = v
 		return nil
 	},
+	"auth/admin-role-id": func(c *Config, v string) error {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			return errors.New("must be a UUID")
+		}
+		c.Auth.RoleID = id.String()
+		return nil
+	},
+	"auth/admin-role-scope": func(c *Config, v string) error {
+		if v != "system" && v != "any" {
+			return errors.New("must be system or any")
+		}
+		c.Auth.AnyObject = v == "any"
+		return nil
+	},
+	"auth/token-cache-seconds": func(c *Config, v string) error {
+		seconds, err := strconv.Atoi(v)
+		if err != nil || seconds < 0 || seconds > 3600 {
+			return errors.New("must be a number of seconds, 0..3600")
+		}
+		c.Auth.CacheTime = time.Duration(seconds) * time.Second
+		return nil
+	},
 	"database/url": func(c *Config, v string) error {
 		c.Database.URL = secret.New(v)
 		return nil
@@ -184,6 +224,10 @@ var settings = map[string]setter{
 		c.Engine.Password = secret.New(v)
 		return nil
 	},
+	"engine/password-file": func(c *Config, v string) error {
+		c.Engine.PasswordFile = v
+		return nil
+	},
 	"autoscaling/url": func(c *Config, v string) error { return setURL(&c.Autoscaling.URL, v) },
 	"autoscaling/cluster-configuration-profile-id": func(c *Config, v string) error {
 		if v == "" {
@@ -202,6 +246,18 @@ var settings = map[string]setter{
 		return nil
 	},
 	"provider_ovn/keystone-url": func(c *Config, v string) error { return setURL(&c.ProviderOVN.KeystoneURL, v) },
+	"provider_ovn/username": func(c *Config, v string) error {
+		c.ProviderOVN.Username = v
+		return nil
+	},
+	"provider_ovn/password": func(c *Config, v string) error {
+		c.ProviderOVN.Password = secret.New(v)
+		return nil
+	},
+	"provider_ovn/password-file": func(c *Config, v string) error {
+		c.ProviderOVN.PasswordFile = v
+		return nil
+	},
 	"nodes/drain-timeout": func(c *Config, v string) error {
 		seconds, err := strconv.Atoi(v)
 		if err != nil || seconds < 0 || seconds > 86400 {
@@ -233,6 +289,8 @@ func defaults() *Config {
 	return &Config{
 		// behind the Apache of the engine at /ovirt-k8s-service-api/
 		API: API{Host: "127.0.0.1", Port: 8096, PublicCAFile: "/etc/pki/ovirt-engine/apache-ca.pem"},
+		// SuperUser
+		Auth: Auth{RoleID: "00000000-0000-0000-0000-000000000001", CacheTime: time.Minute},
 		// the copy of the CA of the engine that ovirt-autoscaling makes for itself
 		Autoscaling: Autoscaling{NotificationCAFile: "/run/ovirt-autoscaling/ca.pem"},
 		Database:    Database{Schema: "ovirt_k8s_service", SecretKeyFile: filepath.Join(DefaultPKIDir, "keys", "secret.key")},
@@ -245,6 +303,24 @@ func defaults() *Config {
 // files are skipped. An unknown option is not an error, so that a downgrade of the service
 // still starts; the names of these options are returned as warnings.
 func Load(dir, runDir string, environ []string) (*Config, []string, error) {
+	c, warnings, err := Read(dir, runDir, environ)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := readPassword("ENGINE", &c.Engine.Password, c.Engine.PasswordFile); err != nil {
+		return nil, nil, err
+	}
+	if err := readPassword("PROVIDER_OVN", &c.ProviderOVN.Password, c.ProviderOVN.PasswordFile); err != nil {
+		return nil, nil, err
+	}
+	if c.ProviderOVN.Username == "" && c.ProviderOVN.Password.IsSet() {
+		return nil, nil, errors.New("[PROVIDER_OVN] has a password and no username")
+	}
+	return c, warnings, nil
+}
+
+// Read is Load without the password files, for the setup: it writes them.
+func Read(dir, runDir string, environ []string) (*Config, []string, error) {
 	c := defaults()
 	var warnings []string
 
@@ -292,6 +368,34 @@ func Load(dir, runDir string, environ []string) (*Config, []string, error) {
 		c.API.PublicURL = "https://" + engine.Host + "/ovirt-k8s-service-api"
 	}
 	return c, warnings, nil
+}
+
+// ProviderAccount is the account for ovirt-provider-ovn: its own, or the one of the engine.
+func (c *Config) ProviderAccount() (username string, password secret.Text) {
+	if c.ProviderOVN.Username != "" {
+		return c.ProviderOVN.Username, c.ProviderOVN.Password
+	}
+	return c.Engine.Username, c.Engine.Password
+}
+
+// readPassword reads the first line of a password file, if there is one.
+func readPassword(section string, password *secret.Text, path string) error {
+	if path == "" {
+		return nil
+	}
+	if password.IsSet() {
+		return fmt.Errorf("[%s] password and password-file are both set: remove one", section)
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- named in the configuration
+	if err != nil {
+		return fmt.Errorf("[%s] password-file: %w", section, err)
+	}
+	line, _, _ := strings.Cut(string(data), "\n")
+	if line = strings.TrimSpace(line); line == "" {
+		return fmt.Errorf("[%s] password-file: the first line of %s is empty", section, path)
+	}
+	*password = secret.New(line)
+	return nil
 }
 
 func readFile(path string) ([]option, error) {

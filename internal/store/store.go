@@ -109,6 +109,29 @@ func (s *Store) Migrate(ctx context.Context) error {
 	})
 }
 
+// HasSecrets tells whether there are encrypted secrets in the database: they are lost without the
+// key they were encrypted with.
+func HasSecrets(ctx context.Context, url secret.Text, schemaName string) (bool, error) {
+	s, err := Open(ctx, url, schemaName, nil)
+	if err != nil {
+		return false, err
+	}
+	defer s.Close()
+	for _, table := range []any{&clusterSecret{}, &serviceSecret{}} {
+		if !s.db.WithContext(ctx).Migrator().HasTable(table) {
+			continue
+		}
+		var count int64
+		if err := s.db.WithContext(ctx).Model(table).Count(&count).Error; err != nil {
+			return false, fmt.Errorf("the secrets in the database: %w", err)
+		}
+		if count > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *Store) migrate(ctx context.Context, action func(*goose.Provider) error) error {
 	conn, err := s.pool.Conn(ctx)
 	if err != nil {

@@ -28,8 +28,13 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
+      - name: Image, for the RPM -image
+        run: make image-tar ENGINE=docker GOARCH=${{ matrix.arch }}
       - name: RPMs (in a CentOS Stream 9 container)
         run: make rpm ENGINE=docker GOARCH=${{ matrix.arch }}
+      - name: Install, swap and remove them
+        if: matrix.arch == 'amd64'
+        run: make test-rpm ENGINE=docker
       - uses: actions/upload-artifact@v4
         with:
           name: rpms-${{ matrix.arch }}

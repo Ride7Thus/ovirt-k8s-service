@@ -4,6 +4,7 @@
 //	ovks-server              run the service
 //	ovks-server healthcheck  exit with 0 when the service on this host answers
 //	ovks-server version      print the version
+//	ovks-server setup ...    prepare the host, see internal/setup
 package main
 
 import (
@@ -21,7 +22,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/auth"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/bootstrap"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/controller"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/httpapi"
@@ -29,6 +33,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/seal"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/setup"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/version"
 )
@@ -51,6 +56,11 @@ func run(args []string) error {
 	if len(args) > 0 {
 		command = args[0]
 	}
+	if command == "setup" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		return setup.New().Run(ctx, args[1:])
+	}
 	if len(args) > 1 {
 		return errors.New("too many arguments")
 	}
@@ -59,7 +69,7 @@ func run(args []string) error {
 		return nil
 	}
 	if command != "serve" && command != "healthcheck" {
-		return fmt.Errorf("unknown command %q (serve, healthcheck, version)", command)
+		return fmt.Errorf("unknown command %q (serve, setup, healthcheck, version)", command)
 	}
 
 	cfg, warnings, err := config.Load(config.DefaultDir, config.DefaultRunDir, os.Environ())
@@ -100,6 +110,19 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 				return database.ServiceSecret(ctx, controller.WebhookSecret)
 			}),
 		},
+	}
+	if cfg.Engine.URL != "" {
+		web, err := clients.NewHTTP(cfg.Engine.CAFile, clients.Timeout)
+		if err != nil {
+			return err
+		}
+		users := auth.New(engine.New(cfg.Engine.URL, "", secret.Text{}, web), cfg.Auth)
+		options.Users = users
+		for _, scheme := range []string{"userBearer", "userToken"} {
+			options.Authenticators[scheme] = httpapi.UserToken(users)
+		}
+	} else {
+		logger.Warn("nobody can use the API: [ENGINE] url is not set")
 	}
 	if services.Autoscaling != nil && services.Engine != nil {
 		options.Nodes = bootstrap.New(database, services.Autoscaling, services.Engine, logger)

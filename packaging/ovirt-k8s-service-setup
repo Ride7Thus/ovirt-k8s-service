@@ -1,0 +1,34 @@
+#!/bin/sh
+# /usr/bin/ovirt-k8s-service-setup: `ovks-server setup` with the engine's addresses of now.
+# - ovirt-k8s-service: directly;
+# - ovirt-k8s-service-podman, -docker: in the service image, as root, with the root of the host at
+#   /host. The setup reads the configuration of the engine there and starts psql and
+#   ovirt-aaa-jdbc-tool of the host through chroot.
+set -eu
+name=ovirt-k8s-service
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "$name-setup: run it as root" >&2
+    exit 1
+fi
+/usr/libexec/$name/prepare
+
+if [ -x /usr/bin/ovks-server ]; then
+    exec /usr/bin/ovks-server setup "$@"
+fi
+if [ -e /etc/containers/systemd/$name.container ]; then
+    engine=podman
+else
+    engine=docker
+fi
+IMAGE=$(sed -n 's/^IMAGE=//p' /etc/$name/container.env 2>/dev/null | tail -n 1)
+terminal=
+if [ -t 0 ] && [ -t 1 ]; then
+    terminal=-t
+fi
+exec /usr/bin/$engine run --rm -i $terminal --pull never \
+    --network host --user 0 --cap-add SYS_CHROOT --security-opt label=disable \
+    --volume /:/host --env OVIRT_K8S_SERVICE_HOST_ROOT=/host \
+    --volume /etc/$name:/etc/$name --volume /etc/pki/$name:/etc/pki/$name \
+    --volume /run/$name:/run/$name:ro \
+    "${IMAGE:-@IMAGE@}" /usr/bin/ovks-server setup "$@"

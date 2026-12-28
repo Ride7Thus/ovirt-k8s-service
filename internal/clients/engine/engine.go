@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
@@ -21,6 +22,9 @@ const (
 
 	// scope lets the services check the token
 	scope = "ovirt-app-api ovirt-ext=token-info:validate"
+
+	// maxExpiry is the end of the year 9999: JSON has no later time
+	maxExpiry = 253402300799000
 )
 
 // Client calls the engine with one account.
@@ -55,7 +59,8 @@ type VnicProfile struct {
 func New(address, username string, password secret.Text, web *http.Client) *Client {
 	c := &Client{base: strings.TrimRight(address, "/")}
 	c.token = clients.NewToken(func(ctx context.Context) (secret.Text, error) {
-		return c.SignIn(ctx, username, password)
+		token, _, err := c.SignIn(ctx, username, password)
+		return token, err
 	})
 	c.sso = clients.Transport{Service: Name, HTTP: web, Message: message}
 	c.api = clients.Transport{
@@ -73,8 +78,9 @@ func Authorize(r *http.Request, token secret.Text) {
 // Token is the token of the account, for the services that accept the ones of the engine.
 func (c *Client) Token() *clients.Token { return c.token }
 
-// SignIn gets a token for a user, "admin@internal" for one.
-func (c *Client) SignIn(ctx context.Context, username string, password secret.Text) (secret.Text, error) {
+// SignIn gets a token for a user, "admin@internal" for one, and tells when it ends: nil when the
+// engine does not say.
+func (c *Client) SignIn(ctx context.Context, username string, password secret.Text) (secret.Text, *time.Time, error) {
 	form := url.Values{
 		"grant_type": {"password"},
 		"scope":      {scope},
@@ -83,33 +89,44 @@ func (c *Client) SignIn(ctx context.Context, username string, password secret.Te
 	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/sso/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return secret.Text{}, err
+		return secret.Text{}, nil, err
 	}
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Accept", "application/json")
 	response, err := c.sso.Do(r)
 	if err != nil {
-		return secret.Text{}, err
+		return secret.Text{}, nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	var answer struct {
 		AccessToken string `json:"access_token"`
-		Error       string `json:"error"`
-		Description string `json:"error_description"`
+		// Expires is in milliseconds since 1970
+		Expires     json.Number `json:"exp"`
+		Error       string      `json:"error"`
+		Description string      `json:"error_description"`
 	}
 	if err := c.sso.Decode(response, &answer); err != nil {
-		return secret.Text{}, err
+		return secret.Text{}, nil, err
 	}
 	// the engine may refuse with 200
 	if answer.Error != "" {
-		return secret.Text{}, &clients.Error{
+		return secret.Text{}, nil, &clients.Error{
 			Service: Name, Status: http.StatusUnauthorized, Message: cmp.Or(answer.Description, answer.Error),
 		}
 	}
 	if answer.AccessToken == "" {
-		return secret.Text{}, &clients.UnansweredError{Service: Name, Err: errors.New("the answer has no token")}
+		return secret.Text{}, nil, &clients.UnansweredError{Service: Name, Err: errors.New("the answer has no token")}
 	}
-	return secret.New(answer.AccessToken), nil
+	return secret.New(answer.AccessToken), expiry(answer.Expires), nil
+}
+
+func expiry(milliseconds json.Number) *time.Time {
+	at, err := milliseconds.Int64()
+	// the engine sends the greatest number for "never"
+	if err != nil || at <= 0 || at > maxExpiry {
+		return nil
+	}
+	return new(time.UnixMilli(at).UTC())
 }
 
 // Version of the engine.

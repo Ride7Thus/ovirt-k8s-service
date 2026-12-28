@@ -26,6 +26,9 @@ import (
 
 const id = "0000000a-000a-000a-000a-000000000398" // as the engine makes them, not RFC 4122
 
+// errUnused is of the operations a test does not call.
+var errUnused = &Error{Status: http.StatusNotImplemented, Detail: "Not for this test"}
+
 // server keeps the requests that reach the handlers.
 type server struct {
 	handlers
@@ -35,47 +38,51 @@ type server struct {
 
 func (s *server) CreateCluster(_ context.Context, r openapi.CreateClusterRequestObject) (openapi.CreateClusterResponseObject, error) {
 	s.cluster = r.Body
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) CreateKubeconfig(context.Context, openapi.CreateKubeconfigRequestObject) (openapi.CreateKubeconfigResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) BootstrapNode(context.Context, openapi.BootstrapNodeRequestObject) (openapi.BootstrapNodeResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) ReportNode(context.Context, openapi.ReportNodeRequestObject) (openapi.ReportNodeResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) UpdateCluster(context.Context, openapi.UpdateClusterRequestObject) (openapi.UpdateClusterResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) CreateKubernetesVersion(context.Context, openapi.CreateKubernetesVersionRequestObject) (openapi.CreateKubernetesVersionResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) UpdateKubernetesVersion(context.Context, openapi.UpdateKubernetesVersionRequestObject) (openapi.UpdateKubernetesVersionResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) CreateNodeGroup(context.Context, openapi.CreateNodeGroupRequestObject) (openapi.CreateNodeGroupResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) UpdateNodeGroup(context.Context, openapi.UpdateNodeGroupRequestObject) (openapi.UpdateNodeGroupResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
+}
+
+func (s *server) CreateToken(context.Context, openapi.CreateTokenRequestObject) (openapi.CreateTokenResponseObject, error) {
+	return nil, errUnused
 }
 
 func (s *server) DeleteNodeGroup(context.Context, openapi.DeleteNodeGroupRequestObject) (openapi.DeleteNodeGroupResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) ReceiveAutoscalingMessage(context.Context, openapi.ReceiveAutoscalingMessageRequestObject) (openapi.ReceiveAutoscalingMessageResponseObject, error) {
-	return nil, errNotImplemented
+	return nil, errUnused
 }
 
 func (s *server) ListEvents(_ context.Context, r openapi.ListEventsRequestObject) (openapi.ListEventsResponseObject, error) {

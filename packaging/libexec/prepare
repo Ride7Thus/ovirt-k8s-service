@@ -1,0 +1,75 @@
+#!/bin/sh
+# ovirt-k8s-service-prepare.service, before every start of ovirt-k8s-service: writes to
+# /run/ovirt-k8s-service, so that the service needs no settings engine-setup already knows
+#
+#   auto.conf      the lowest layer of the configuration: the addresses of the engine, and of
+#                  ovirt-autoscaling and ovirt-provider-ovn on the same host
+#   ca.pem         the certificate authorities of the engine and of its Apache
+#   apache-ca.pem  the ones of its Apache only, for the nodes
+#   unit.env       the uid and gid of the service user, for the container units
+set -eu
+conf=/etc/ovirt-engine/engine.conf.d
+pki=/etc/pki/ovirt-engine
+user=ovirt-k8s-service
+run=/run/ovirt-k8s-service
+
+# the value of a KEY="value" line, the last one as the engine reads them
+setting() {
+    cat "$conf"/*.conf 2>/dev/null |
+        sed -n "s/^[[:space:]]*$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}[[:space:]]*\$/\1/p" | tail -n 1
+}
+
+# replaces a file at once
+put() {
+    cat > "$run/.$1"
+    chmod 0644 "$run/.$1"
+    mv -f "$run/.$1" "$run/$1"
+}
+
+mkdir -p "$run"
+chmod 0755 "$run"
+
+fqdn=$(setting ENGINE_FQDN)
+case $fqdn in
+    ''|*[!A-Za-z0-9.-]*)
+        echo "warning: no ENGINE_FQDN in $conf: not the host of the engine? Set the addresses in /etc/$user" >&2
+        fqdn= ;;
+esac
+if [ "$(setting ENGINE_PROXY_ENABLED)" = true ]; then
+    port=$(setting ENGINE_PROXY_HTTPS_PORT)
+else
+    port=$(setting ENGINE_HTTPS_PORT)
+fi
+case $port in
+    ''|443|*[!0-9]*) address=$fqdn ;;
+    *) address=$fqdn:$port ;;
+esac
+
+{
+    echo "# Written by /usr/libexec/$user/prepare at every start; /etc/$user overrides it"
+    if [ -n "$fqdn" ]; then
+        echo "[ENGINE]"
+        echo "url = https://$address/ovirt-engine"
+        # the Apache has a certificate of another authority when the administrator replaced it
+        if [ -r "$pki/ca.pem" ]; then
+            { cat "$pki/ca.pem"; echo; cat "$pki/apache-ca.pem" 2>/dev/null || :; } | put ca.pem
+            echo "ca-file = $run/ca.pem"
+        else
+            echo "warning: there is no $pki/ca.pem, set [ENGINE] ca-file" >&2
+        fi
+        echo "[AUTOSCALING]"
+        echo "url = https://$address/ovirt-autoscaling-api"
+        echo "[PROVIDER_OVN]"
+        echo "keystone-url = https://$fqdn:35357/v2.0"
+        if [ -r "$pki/apache-ca.pem" ]; then
+            put apache-ca.pem < "$pki/apache-ca.pem"
+            echo "[API]"
+            echo "public-ca-file = $run/apache-ca.pem"
+        fi
+    fi
+} | put auto.conf
+
+put unit.env <<EOF
+SERVICE_UID=$(id -u "$user")
+SERVICE_GID=$(id -g "$user")
+EOF

@@ -50,6 +50,7 @@ paths:
                 type: object
                 required: [product_info]
                 properties:
+                  authenticated_user: {$ref: '#/components/schemas/Link'}
                   product_info:
                     type: object
                     required: [version]
@@ -59,6 +60,97 @@ paths:
                         required: [full_version]
                         properties:
                           full_version: {type: string}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/users:
+    get:
+      operationId: listUsers
+      responses:
+        '200':
+          description: The users the engine knows; {} when there are none
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: {type: array, items: {$ref: '#/components/schemas/User'}}
+        default: {$ref: '#/components/responses/Fault'}
+    post:
+      operationId: addUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_name, domain]
+              properties:
+                user_name: {type: string}
+                domain: {type: object, required: [name], properties: {name: {type: string}}}
+      responses:
+        '201':
+          description: The user
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/users/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getUser
+      responses:
+        '200':
+          description: A user
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/users/{id}/roles:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: listUserRoles
+      responses:
+        '200': {$ref: '#/components/responses/Roles'}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/users/{id}/permissions:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: listUserPermissions
+      responses:
+        '200':
+          description: The roles on all objects
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  permission:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        role: {$ref: '#/components/schemas/Link'}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/roles:
+    get:
+      operationId: listRoles
+      responses:
+        '200': {$ref: '#/components/responses/Roles'}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/permissions:
+    post:
+      operationId: addPermission
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user, role]
+              properties:
+                user: {$ref: '#/components/schemas/Link'}
+                role: {$ref: '#/components/schemas/Link'}
+      responses:
+        '201': {description: The permission}
         default: {$ref: '#/components/responses/Fault'}
   /api/templates/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
@@ -120,6 +212,14 @@ components:
   parameters:
     Id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
   responses:
+    Roles:
+      description: Roles; {} when there are none
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              role: {type: array, items: {$ref: '#/components/schemas/Named'}}
     Fault:
       description: An error; without a body when there is no such object
       content:
@@ -138,6 +238,12 @@ components:
         error: {type: string}
         error_code: {type: string}
         error_description: {type: string}
+    User:
+      type: object
+      required: [id, user_name]
+      properties:
+        id: {type: string}
+        user_name: {type: string}
     Link:
       type: object
       required: [id]

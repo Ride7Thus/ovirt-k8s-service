@@ -3,8 +3,11 @@ package fake
 import (
 	_ "embed"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -26,7 +29,10 @@ var engineContract []byte
 // Engine is the oVirt engine.
 type Engine struct {
 	server
-	tokens    map[string]bool
+	// tokens tell the login they are of
+	tokens    map[string]string
+	accounts  map[string]*account
+	expiry    string
 	templates map[string]object
 	profiles  map[string]object
 	networks  map[string]object
@@ -35,10 +41,31 @@ type Engine struct {
 
 type object = map[string]any
 
+// account is a user who can sign in, "ovks@internal".
+type account struct {
+	password string
+	// id is "" while the engine does not know the user
+	id   string
+	name string
+	// system are the ids of the roles on the whole system, others the ones on an object
+	system, others []string
+}
+
+const (
+	// SuperUser is the id of the role that may do everything.
+	SuperUser = "00000000-0000-0000-0000-000000000001"
+	// UserRole is one without rights to administrate.
+	UserRole = "00000000-0000-0000-0001-000000000001"
+)
+
+var roles = map[string]string{SuperUser: "SuperUser", UserRole: "UserRole", "def0000c-0000-0000-0000-def00000000c": "ReadOnlyAdmin"}
+
 // NewEngine starts an engine that knows one user.
 func NewEngine(t testing.TB) *Engine {
 	e := &Engine{
-		tokens: map[string]bool{}, templates: map[string]object{}, profiles: map[string]object{},
+		// never, as the engine tells it
+		expiry: "9223372036854775807",
+		tokens: map[string]string{}, accounts: map[string]*account{}, templates: map[string]object{}, profiles: map[string]object{},
 		networks: map[string]object{}, vms: map[string]object{},
 	}
 	e.errorBody = func(operation string, status int, message string) any {
@@ -50,15 +77,26 @@ func NewEngine(t testing.TB) *Engine {
 		}
 		return object{"reason": "Operation Failed", "detail": message}
 	}
+	e.AddAccount(Username, password, SuperUser)
 	e.start(t, "engine", api{contract: engineContract, signedIn: e.signedIn, handlers: map[string]handler{
 		"signIn": e.signIn,
-		"getApi": func(*request) (int, any) {
-			return http.StatusOK, object{"product_info": object{"version": object{"full_version": "4.5.6-1.el9"}}}
+		"getApi": func(r *request) (int, any) {
+			return http.StatusOK, object{
+				"product_info":       object{"version": object{"full_version": "4.5.6-1.el9"}},
+				"authenticated_user": object{"id": e.caller(r.Request).id},
+			}
 		},
-		"getTemplate":    one(e.templates),
-		"getVnicProfile": one(e.profiles),
-		"getNetwork":     one(e.networks),
-		"getVm":          one(e.vms),
+		"listUsers":           e.listUsers,
+		"addUser":             e.addUser,
+		"getUser":             e.getUser,
+		"listUserRoles":       e.listUserRoles,
+		"listUserPermissions": e.listUserPermissions,
+		"listRoles":           e.listRoles,
+		"addPermission":       e.addPermission,
+		"getTemplate":         one(e.templates),
+		"getVnicProfile":      one(e.profiles),
+		"getNetwork":          one(e.networks),
+		"getVm":               one(e.vms),
 	}})
 	return e
 }
@@ -73,14 +111,15 @@ func one(objects map[string]object) handler {
 }
 
 func (e *Engine) signIn(r *request) (int, any) {
-	if r.FormValue("username") != Username || r.FormValue("password") != password {
+	user := e.accounts[r.FormValue("username")]
+	if user == nil || r.FormValue("password") != user.password {
 		// the engine refuses with 200 in some cases
 		return http.StatusOK, failure{http.StatusOK, "Cannot authenticate user"}
 	}
 	token := uuid.NewString()
-	e.tokens[token] = true
+	e.tokens[token] = r.FormValue("username")
 	return http.StatusOK, object{
-		"access_token": token, "token_type": "bearer", "scope": r.FormValue("scope"), "exp": "9223372036854775807",
+		"access_token": token, "token_type": "bearer", "scope": r.FormValue("scope"), "exp": e.expiry,
 	}
 }
 
@@ -99,7 +138,7 @@ func (e *Engine) accepts(r *http.Request) bool {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.tokens[token]
+	return e.tokens[token] != ""
 }
 
 // ExpireTokens ends all tokens.
@@ -150,4 +189,160 @@ func (e *Engine) add(to map[string]object, kind string, o object) string {
 	o["id"], o["href"] = id, "/ovirt-engine/api/"+kind+"/"+id
 	to[id] = o
 	return id
+}
+
+// SetTokenEnd makes the engine tell when its tokens end.
+func (e *Engine) SetTokenEnd(at time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.expiry = strconv.FormatInt(at.UnixMilli(), 10)
+}
+
+// AddAccount adds a user the engine knows, with roles on the whole system.
+func (e *Engine) AddAccount(login, password string, roles ...string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.accounts[login] = &account{password: password, id: uuid.NewString(), name: login + "-authz", system: roles}
+}
+
+// AddLogin adds a user who can sign in and whom the engine does not know yet, or changes the
+// password: ovirt-aaa-jdbc-tool does that.
+func (e *Engine) AddLogin(login, password string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.accounts[login] == nil {
+		e.accounts[login] = &account{name: login + "-authz"}
+	}
+	e.accounts[login].password = password
+}
+
+// GrantOnObject gives a user a role on one object only.
+func (e *Engine) GrantOnObject(login, role string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.accounts[login].others = append(e.accounts[login].others, role)
+}
+
+// caller is the user of a request, with the lock.
+func (e *Engine) caller(r *http.Request) *account {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return e.accounts[e.tokens[token]]
+}
+
+func (e *Engine) known(id string) *account {
+	for _, a := range e.accounts {
+		if a.id == id {
+			return a
+		}
+	}
+	return nil
+}
+
+// administrator tells whether the caller may see the users.
+func (e *Engine) administrator(r *request) bool {
+	a := e.caller(r.Request)
+	return slices.Contains(a.system, SuperUser)
+}
+
+func forbidden() (int, any) {
+	return fail(http.StatusBadRequest, "query execution failed due to insufficient permissions.")
+}
+
+func (a *account) object() object { return object{"id": a.id, "user_name": a.name} }
+
+func (e *Engine) listUsers(r *request) (int, any) {
+	if !e.administrator(r) {
+		return forbidden()
+	}
+	list := []object{}
+	for _, a := range e.accounts {
+		if a.id != "" {
+			list = append(list, a.object())
+		}
+	}
+	return http.StatusOK, listOf("user", list)
+}
+
+// listOf leaves the name out when there is nothing, as the engine does.
+func listOf(name string, list []object) object {
+	if len(list) == 0 {
+		return object{}
+	}
+	return object{name: list}
+}
+
+func (e *Engine) addUser(r *request) (int, any) {
+	if !e.administrator(r) {
+		return forbidden()
+	}
+	body := decode[struct {
+		Name string `json:"user_name"`
+	}](r)
+	for _, a := range e.accounts {
+		if a.name == body.Name {
+			if a.id == "" {
+				a.id = uuid.NewString()
+			}
+			return http.StatusCreated, a.object()
+		}
+	}
+	return fail(http.StatusBadRequest, "No such user in the directory")
+}
+
+func (e *Engine) user(r *request, answer func(*account) any) (int, any) {
+	if !e.administrator(r) {
+		return forbidden()
+	}
+	if a := e.known(r.PathValue("id")); a != nil {
+		return http.StatusOK, answer(a)
+	}
+	return fail(http.StatusNotFound, "Entity not found")
+}
+
+func (e *Engine) getUser(r *request) (int, any) {
+	return e.user(r, func(a *account) any { return a.object() })
+}
+
+func (e *Engine) listUserRoles(r *request) (int, any) {
+	return e.user(r, func(a *account) any {
+		list := []object{}
+		for _, id := range a.system {
+			list = append(list, object{"id": id, "name": roles[id]})
+		}
+		return listOf("role", list)
+	})
+}
+
+func (e *Engine) listUserPermissions(r *request) (int, any) {
+	return e.user(r, func(a *account) any {
+		list := []object{}
+		for _, id := range append(slices.Clone(a.system), a.others...) {
+			list = append(list, object{"id": uuid.NewString(), "role": object{"id": id}})
+		}
+		return listOf("permission", list)
+	})
+}
+
+func (e *Engine) listRoles(*request) (int, any) {
+	list := []object{}
+	for id, name := range roles {
+		list = append(list, object{"id": id, "name": name})
+	}
+	return http.StatusOK, listOf("role", list)
+}
+
+func (e *Engine) addPermission(r *request) (int, any) {
+	if !e.administrator(r) {
+		return forbidden()
+	}
+	type ref struct {
+		ID string `json:"id"`
+	}
+	body := decode[struct{ User, Role ref }](r)
+	a := e.known(body.User.ID)
+	if a == nil || roles[body.Role.ID] == "" {
+		return fail(http.StatusNotFound, "Entity not found")
+	}
+	a.system = append(a.system, body.Role.ID)
+	return http.StatusCreated, object{"id": uuid.NewString(), "role": object{"id": body.Role.ID}}
 }

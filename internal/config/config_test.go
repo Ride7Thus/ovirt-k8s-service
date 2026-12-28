@@ -179,3 +179,45 @@ func TestDrainTimeout(t *testing.T) {
 		}
 	}
 }
+
+func account(c *config.Config) string {
+	username, password := c.ProviderAccount()
+	return username + " " + password.Reveal()
+}
+
+func TestPasswords(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "engine.secret")
+	write(t, file, "hunter2\nnot this\n")
+	load := func(environ ...string) (*config.Config, error) {
+		for i := range environ {
+			environ[i] = "OVIRT_K8S_SERVICE__" + environ[i]
+		}
+		c, _, err := config.Load(t.TempDir(), t.TempDir(), environ)
+		return c, err
+	}
+	c, err := load("ENGINE__USERNAME=ovks@internal", "ENGINE__PASSWORD_FILE="+file)
+	if err != nil || c.Engine.Password.Reveal() != "hunter2" || account(c) != "ovks@internal hunter2" {
+		t.Errorf("%+v, %v", c, err)
+	}
+	c, err = load("ENGINE__USERNAME=ovks@internal", "ENGINE__PASSWORD=other",
+		"PROVIDER_OVN__USERNAME=admin@internal", "PROVIDER_OVN__PASSWORD_FILE="+file)
+	if err != nil || c.Engine.Password.Reveal() != "other" || account(c) != "admin@internal hunter2" {
+		t.Errorf("%+v, %v", c, err)
+	}
+	empty := filepath.Join(dir, "empty")
+	write(t, empty, "\nhunter2\n")
+	for _, wrong := range [][]string{
+		{"ENGINE__PASSWORD=hunter2", "ENGINE__PASSWORD_FILE=" + file},
+		{"ENGINE__PASSWORD_FILE=" + empty},
+		{"ENGINE__PASSWORD_FILE=" + filepath.Join(dir, "none")},
+		{"PROVIDER_OVN__PASSWORD=hunter2"},
+		{"AUTH__ADMIN_ROLE_ID=SuperUser"},
+		{"AUTH__ADMIN_ROLE_SCOPE=cluster"},
+		{"AUTH__TOKEN_CACHE_SECONDS=-1"},
+	} {
+		if _, err := load(wrong...); err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%v: %v", wrong[0], err)
+		}
+	}
+}

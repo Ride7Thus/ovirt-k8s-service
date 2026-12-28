@@ -5,8 +5,9 @@ AWS EKS: a cluster, its node groups and a kubeconfig. The VMs come from groups o
 [ovirt-autoscaling](https://github.com/Ride7Thus/ovirt-autoscaling), the load balancer of the
 Kubernetes API from [ovirt-provider-ovn](https://github.com/Ride7Thus/ovirt-provider-ovn).
 
-**Status: early development.** The service starts and answers `/healthz`, `/metrics` and
-`/v1/info`. The rest of the API is specified, but not implemented: it does not create clusters yet.
+**Status: early development.** The service creates and deletes clusters with one control plane VM
+and node groups, but only against test doubles of its neighbours so far: it has not run on a real
+oVirt yet.
 
 | Program | |
 |---|---|
@@ -22,8 +23,9 @@ make check                  # lint and tests, with PostgreSQL 12 and 18 and a Ku
 make generate               # Go code of the API contracts, after a change of one
 make contracts-sync         # renew contracts/ from the checkouts of the neighbours in ..
 make build                  # static binaries in dist/
-make image                  # the service image
+make image-tar              # the service image, also as a file for the RPM -image
 make rpm GOARCH=amd64       # RPMs for EL9 in dist/rpmbuild/RPMS/
+make test-rpm               # installs, swaps and removes them on a made-up engine host
 ```
 
 The API is described in [api/openapi/ovks-v1.yaml](api/openapi/ovks-v1.yaml). The Go types and the
@@ -34,44 +36,90 @@ server interface are generated from it, and the service checks every request aga
 Releases have RPMs for EL9 (x86_64 and aarch64) with `SHA256SUMS`, and the image
 `ghcr.io/ride7thus/ovirt-k8s-service:<version>`.
 
+On the host of the engine, as root:
+
 ```bash
-dnf install ./ovirt-k8s-service-<version>-1.el9.x86_64.rpm
-# the key of the secrets in the database
-(umask 077; echo "1 $(openssl rand -base64 32)" > /etc/pki/ovirt-k8s-service/keys/secret.key)
-chown ovirt-k8s-service: /etc/pki/ovirt-k8s-service/keys/secret.key
-# [DATABASE] url
-vi /etc/ovirt-k8s-service/ovirt-k8s-service.conf
-systemctl enable --now ovirt-k8s-service
-curl --cacert /etc/pki/ovirt-engine/ca.pem https://$(hostname -f)/ovirt-k8s-service-api/healthz
+dnf install ./ovirt-k8s-service-<version>-1.el9.x86_64.rpm ./ovirt-k8s-service-common-<version>-1.el9.noarch.rpm
+ovirt-k8s-service-setup db --engine     # a schema in the database of the engine, and the secret key
+ovirt-k8s-service-setup engine-user     # the user ovirt-k8s-service@internal; asks for the password of admin@internal
+ovirt-k8s-service-setup provider-ovn    # the account for ovirt-provider-ovn; asks for its password
+systemctl start ovirt-k8s-service
+curl --cacert /etc/pki/ovirt-engine/apache-ca.pem https://$(hostname -f)/ovirt-k8s-service-api/healthz
 ```
 
-The service needs a PostgreSQL database, 12 or later, and creates its schema and tables there
-itself. Several instances may share a database; the controller of one of them is active.
+Then make a cluster configuration profile in ovirt-autoscaling for the groups of this service
+(`POST /v2/cluster-profiles`, its limit counts for each group) and set
+`[AUTOSCALING] cluster-configuration-profile-id`.
 
-**Back up `/etc/pki/ovirt-k8s-service/keys/secret.key`** apart from the database: the private keys and tokens of the clusters are
-encrypted with it (AES-256-GCM) and lost without it. To rotate, add a line with a higher number,
-`2 <32 random bytes in base64>`: new secrets use it, the old ones still need the old line.
+Every command of the setup can be run again. It keeps passwords and keys that are there;
+`engine-user --rotate` makes a new password.
+
+- **Database.** PostgreSQL 12 or later. `db --engine` prepares a server on the same host itself, and
+  prints the SQL for the administrator of another one. `db --url` takes any other database. Several
+  instances may share one; the controller of one of them is active.
+- **The user of the service** gets the role SuperUser: ovirt-autoscaling lets no other in by default.
+  With another `[AUTH] admin-role-id` there, `engine-user --role` gives that one. It also has to see
+  the templates and the vNIC profiles.
+- **ovirt-provider-ovn** lets only `admin@internal` change networks by default. With another
+  `auth-plugin` give the account with `provider-ovn --username`.
+
+### In a container
+
+`ovirt-k8s-service-podman` and `ovirt-k8s-service-docker` run the image instead of the package
+`ovirt-k8s-service`, with the same configuration, setup and unit. `dnf swap ovirt-k8s-service
+ovirt-k8s-service-podman` goes from one to another. The unit does not pull the image
+`localhost/ovirt-k8s-service:<version>`: install `ovirt-k8s-service-image`, or name another one in
+`/etc/ovirt-k8s-service/container.env` and pull it.
+
+### Backup
+
+`engine-backup` saves the tables with the database of the engine, but not the files of this service.
+Keep a copy of
+
+- **`/etc/pki/ovirt-k8s-service/keys/secret.key`**: the private keys and tokens of the clusters are
+  encrypted with it (AES-256-GCM) and lost without it;
+- your own settings in `/etc/ovirt-k8s-service`. The accounts of the setup can be made again.
+
+After a restore on a new host install the package, put the key back (mode `0600`, owned by
+`ovirt-k8s-service`) and run the setup as above. It never replaces a lost key.
+
+To rotate the key, add a line with a higher number, `2 <32 random bytes in base64>`: new secrets use
+it, the old ones still need the old line.
+
+## Access
+
+The API takes SSO tokens of the engine, `Authorization: Bearer` or `X-Auth-Token`, also the ones of
+WebAdmin; `POST /v1/tokens` gives one for a user name and a password. The user must have the role
+`[AUTH] admin-role-id`. The service asks the REST API of the engine as that user, so it needs no SSO
+client of its own.
 
 ## Configuration
 
 `/etc/ovirt-k8s-service/ovirt-k8s-service.conf` and `conf.d/*.conf`; a variable
-`OVIRT_K8S_SERVICE__<SECTION>__<KEY>` overrides an option.
+`OVIRT_K8S_SERVICE__<SECTION>__<KEY>` overrides an option. On the host of the engine the addresses
+and certificate authorities need no settings: they come from `/run/ovirt-k8s-service/auto.conf`,
+written at every start.
 
 | Section | Key | Default | |
 |---|---|---|---|
 | `API` | `host`, `port` | `127.0.0.1`, `8096` | where the API listens, behind the engine's Apache at `/ovirt-k8s-service-api/` |
 | | `public-url` | `https://<host of the engine>/ovirt-k8s-service-api` | the address for the nodes and for ovirt-autoscaling |
 | | `public-ca-file` | `/etc/pki/ovirt-engine/apache-ca.pem` | its certificate authorities; the nodes trust no others |
+| `AUTH` | `admin-role-id` | `00000000-0000-0000-0000-000000000001` | the role of the engine a user must have: SuperUser |
+| | `admin-role-scope` | `system` | `system`: on the whole system; `any`: on any object |
+| | `token-cache-seconds` | `60` | how long a user is let in without asking the engine again, 0..3600 |
 | `DATABASE` | `url` | | `postgresql://<user>:<password>@<host>/<database>`, required |
 | | `schema` | `ovirt_k8s_service` | |
 | | `secret-key-file` | `/etc/pki/ovirt-k8s-service/keys/secret.key` | mode `0600`, owned by the user of the service |
 | `ENGINE` | `url` | | `https://<host>/ovirt-engine` |
 | | `ca-file` | | certificate authorities of the engine, ovirt-autoscaling and ovirt-provider-ovn, e.g. `/etc/pki/ovirt-engine/ca.pem`; the ones of the system are trusted anyway |
-| | `username`, `password` | | an account of the engine, `<user>@<profile>`, used for the two others as well |
+| | `username`, `password` | | an account of the engine, `<user>@<profile>`, used for ovirt-autoscaling as well |
+| | `password-file` | | instead of `password`: a file with it in the first line |
 | `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.1.0 or later |
 | | `cluster-configuration-profile-id` | | the cluster configuration profile for the groups, made for this service |
 | | `notification-ca-file` | `/run/ovirt-autoscaling/ca.pem` | the certificate authorities of `public-url` for the messages of ovirt-autoscaling: a file in its container |
 | `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |
+| | `username`, `password` or `password-file` | the ones of `ENGINE` | an account that may change the networks |
 | `NODES` | `drain-timeout` | `900` | seconds the pods of a worker that leaves have for moving; then it is deleted anyway |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
 
