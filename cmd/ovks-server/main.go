@@ -23,6 +23,7 @@ import (
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/bootstrap"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/controller"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/httpapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
@@ -115,13 +116,19 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 		"version": version.Version, "commit": version.Commit, "address": listener.Addr().String(),
 	}).Info("started")
 
+	work := func(ctx context.Context) { <-ctx.Done() }
+	if services.Autoscaling != nil && services.Engine != nil && services.OVN != nil {
+		work = controller.New(database, services.Autoscaling, services.Engine, services.OVN,
+			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling}, logger).Run
+	} else {
+		logger.Warn("nothing is done for the clusters: a service this one needs is not configured")
+	}
 	controlling, stopController := context.WithCancel(ctx)
 	controllerDone := make(chan struct{})
 	go func() {
 		defer close(controllerDone)
 		lease := &store.Lease{Store: database, Logger: logger, Holder: holder(), TTL: leaseTTL}
-		// the passes over the clusters come here
-		lease.Run(controlling, func(ctx context.Context) { <-ctx.Done() })
+		lease.Run(controlling, work)
 	}()
 	// before the database is closed: the lease is given up in it
 	defer func() { stopController(); <-controllerDone }()

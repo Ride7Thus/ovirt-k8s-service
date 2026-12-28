@@ -17,6 +17,7 @@ GOARCH ?=
 
 GO_IMAGE ?= docker.io/library/golang:1.27
 LINT_IMAGE ?= docker.io/golangci/golangci-lint:v2.16
+HELM_IMAGE ?= docker.io/alpine/helm:3.22.2
 # the oldest one an engine comes with, and the newest
 PG_VERSIONS := 12 18
 # where the neighbours are checked out, for contracts-sync
@@ -46,7 +47,7 @@ run = $(ENGINE) run --rm $(TTY) $(USER_FLAGS) -v $(CURDIR):/work:z -v $(CACHE):/
 	-e GOFLAGS=-buildvcs=false $(if $(GOARCH),-e GOARCH=$(GOARCH)) $(1)
 
 .DEFAULT_GOAL := help
-.PHONY: help check lint generate contracts-sync test-kubernetes fmt test test-db build image rpm shell clean
+.PHONY: help check lint generate contracts-sync addons test-kubernetes fmt test test-db build image rpm shell clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
@@ -78,6 +79,9 @@ contracts-sync: ## Copy the contracts of the neighbours from ../ovirt-autoscalin
 		echo "$$r $$(git -C $(NEIGHBOURS)/$$r describe --always --dirty --abbrev=12 --exclude '*')"; \
 	done > contracts/SOURCES
 
+addons: ## Manifests of the CNI (internal/addons), with helm
+	$(ENGINE) run --rm $(USER_FLAGS) -v $(CURDIR):/work:z -w /work --entrypoint sh $(HELM_IMAGE) hack/addons.sh
+
 fmt: ## Format the Go code
 	$(call run,$(LINT_IMAGE)) golangci-lint fmt ./...
 
@@ -86,8 +90,9 @@ test: ## Unit tests with the race detector
 
 test-kubernetes: ## Tests of the certificates and the nodes, with a real kubeadm and Kubernetes API
 	$(call run,-e OVKS_TEST_KUBERNETES=/cache/kubernetes-1.37.4 $(GO_IMAGE)) sh -euc \
-		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki ./internal/bootstrap'
+		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki ./internal/bootstrap ./internal/addons'
 
+TEST_DB ?= ./internal/store ./internal/bootstrap ./internal/controller ./internal/httpapi
 test-db: $(PG_VERSIONS:%=test-db-%) ## Tests of the database, with PostgreSQL $(PG_VERSIONS)
 
 # the tests share the network of a PostgreSQL that lives as long as they run
@@ -98,7 +103,7 @@ test-db-%:
 		i=$$((i + 1)); [ $$i -lt 60 ] || { $(ENGINE) logs $$pg; exit 1; }; sleep 0.5; done; \
 	echo "PostgreSQL $*"; \
 	$(call run,--network container:$$pg -e OVKS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1/postgres \
-		$(GO_IMAGE)) go test -race -count=1 ./internal/store ./internal/bootstrap
+		$(GO_IMAGE)) go test -race -count=1 $(TEST_DB)
 
 build: ## Static binaries in dist/ (GOARCH=amd64 to cross-build)
 	$(call run,$(GO_IMAGE)) sh -euc 'mkdir -p dist; for c in $(CMDS); do \

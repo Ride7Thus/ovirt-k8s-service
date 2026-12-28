@@ -17,54 +17,6 @@ func (unimplemented) CreateToken(context.Context, openapi.CreateTokenRequestObje
 	return nil, errNotImplemented
 }
 
-func (unimplemented) ListKubernetesVersions(context.Context, openapi.ListKubernetesVersionsRequestObject) (openapi.ListKubernetesVersionsResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) CreateKubernetesVersion(context.Context, openapi.CreateKubernetesVersionRequestObject) (openapi.CreateKubernetesVersionResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) GetKubernetesVersion(context.Context, openapi.GetKubernetesVersionRequestObject) (openapi.GetKubernetesVersionResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) UpdateKubernetesVersion(context.Context, openapi.UpdateKubernetesVersionRequestObject) (openapi.UpdateKubernetesVersionResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) DeleteKubernetesVersion(context.Context, openapi.DeleteKubernetesVersionRequestObject) (openapi.DeleteKubernetesVersionResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) ListClusters(context.Context, openapi.ListClustersRequestObject) (openapi.ListClustersResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) CreateCluster(context.Context, openapi.CreateClusterRequestObject) (openapi.CreateClusterResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) GetCluster(context.Context, openapi.GetClusterRequestObject) (openapi.GetClusterResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) UpdateCluster(context.Context, openapi.UpdateClusterRequestObject) (openapi.UpdateClusterResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) DeleteCluster(context.Context, openapi.DeleteClusterRequestObject) (openapi.DeleteClusterResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) ListNodes(context.Context, openapi.ListNodesRequestObject) (openapi.ListNodesResponseObject, error) {
-	return nil, errNotImplemented
-}
-
-func (unimplemented) ListEvents(context.Context, openapi.ListEventsRequestObject) (openapi.ListEventsResponseObject, error) {
-	return nil, errNotImplemented
-}
-
 func (unimplemented) ListNodeGroups(context.Context, openapi.ListNodeGroupsRequestObject) (openapi.ListNodeGroupsResponseObject, error) {
 	return nil, errNotImplemented
 }

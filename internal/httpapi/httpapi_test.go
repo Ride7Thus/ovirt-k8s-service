@@ -14,12 +14,14 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/google/uuid"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 )
 
 const id = "0000000a-000a-000a-000a-000000000398" // as the engine makes them, not RFC 4122
@@ -48,6 +50,18 @@ func (s *server) ReportNode(context.Context, openapi.ReportNodeRequestObject) (o
 	return nil, errNotImplemented
 }
 
+func (s *server) UpdateCluster(context.Context, openapi.UpdateClusterRequestObject) (openapi.UpdateClusterResponseObject, error) {
+	return nil, errNotImplemented
+}
+
+func (s *server) CreateKubernetesVersion(context.Context, openapi.CreateKubernetesVersionRequestObject) (openapi.CreateKubernetesVersionResponseObject, error) {
+	return nil, errNotImplemented
+}
+
+func (s *server) UpdateKubernetesVersion(context.Context, openapi.UpdateKubernetesVersionRequestObject) (openapi.UpdateKubernetesVersionResponseObject, error) {
+	return nil, errNotImplemented
+}
+
 func (s *server) ListEvents(_ context.Context, r openapi.ListEventsRequestObject) (openapi.ListEventsResponseObject, error) {
 	s.events = r.Params
 	return openapi.ListEvents200JSONResponse{}, nil
@@ -57,6 +71,13 @@ func (s *server) ListEvents(_ context.Context, r openapi.ListEventsRequestObject
 func open() map[string]Authenticator {
 	pass := func(r *http.Request) (*http.Request, error) { return r, nil }
 	return map[string]Authenticator{"userToken": pass, "instanceToken": pass, "webhookSignature": pass}
+}
+
+// asUser lets everybody in as an administrator.
+func asUser() map[string]Authenticator {
+	return map[string]Authenticator{"userToken": func(r *http.Request) (*http.Request, error) {
+		return r.WithContext(WithUser(r.Context(), "admin@internal")), nil
+	}}
 }
 
 // info are handlers that can answer /v1/info.
@@ -77,6 +98,10 @@ func (stub) Dependencies() []openapi.Dependency {
 }
 
 func (stub) Ready() error { return nil }
+
+func (stub) CheckCluster(context.Context, *store.Cluster) error { return nil }
+
+func (stub) CheckTemplate(context.Context, uuid.UUID) error { return nil }
 
 func newTest(t *testing.T, logs io.Writer, authenticators map[string]Authenticator, s openapi.StrictServerInterface) http.Handler {
 	t.Helper()
@@ -221,7 +246,8 @@ func TestNoClusterWithOldAutoscaling(t *testing.T) {
 	scaling := fake.NewAutoscaling(t, engine, provider)
 	services, err := neighbours.New(&config.Config{
 		Engine:      config.Engine{URL: engine.URL, Username: fake.Username, Password: fake.Password},
-		Autoscaling: config.Autoscaling{URL: scaling.URL},
+		Autoscaling: config.Autoscaling{URL: scaling.URL, Profile: scaling.Profile},
+		API:         config.API{PublicCAFile: fake.CAFile(t)},
 		ProviderOVN: config.ProviderOVN{KeystoneURL: provider.Keystone()},
 	}, logging.Discard())
 	if err != nil {
@@ -229,15 +255,11 @@ func TestNoClusterWithOldAutoscaling(t *testing.T) {
 	}
 	h := info(true, nil)
 	h.Neighbours = services
-	handler := newTest(t, io.Discard, open(), h)
+	handler := newTest(t, io.Discard, asUser(), h)
 	scaling.SetVersion("2.0.0")
 	answer := call(t, handler, http.MethodPost, "/v1/clusters", minimalCluster)
 	if answer.Code != http.StatusBadGateway ||
 		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.1.0 or later is needed") {
-		t.Errorf("%d %s", answer.Code, answer.Body)
-	}
-	scaling.SetVersion("2.1.0")
-	if answer := call(t, handler, http.MethodPost, "/v1/clusters", minimalCluster); answer.Code != http.StatusNotImplemented {
 		t.Errorf("%d %s", answer.Code, answer.Body)
 	}
 }

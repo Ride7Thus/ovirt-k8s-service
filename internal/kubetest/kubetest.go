@@ -90,7 +90,7 @@ apiServer: {certSANs: [127.0.0.1]}
 		"--tls-cert-file", c.Path("pki/apiserver.crt"), "--tls-private-key-file", c.Path("pki/apiserver.key"),
 		"--client-ca-file", c.Path("pki/ca.crt"), "--requestheader-client-ca-file", c.Path("pki/front-proxy-ca.crt"),
 		"--service-account-key-file", c.Path("pki/sa.pub"), "--service-account-signing-key-file", c.Path("pki/sa.key"),
-		"--service-account-issuer", "https://kubernetes.default.svc", "--authorization-mode", "RBAC",
+		"--service-account-issuer", "https://kubernetes.default.svc", "--authorization-mode", "RBAC", "--allow-privileged=true",
 		"--service-cluster-ip-range", "10.96.0.0/12", "--enable-bootstrap-token-auth")
 
 	client, err := c.Bundle.ClientCertificate("test", []string{"system:masters"}, time.Hour)

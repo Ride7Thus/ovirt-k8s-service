@@ -109,7 +109,7 @@ func (s *Service) Bootstrap(ctx context.Context, vm uuid.UUID, key, token secret
 		return nil, &UnavailableError{"the engine", err}
 	}
 	p := plan{
-		cluster: cluster, nodeGroup: nodeGroup, name: strings.ToLower(machine.Name), providerID: "ovirt://" + vm.String(),
+		cluster: cluster, nodeGroup: nodeGroup, name: strings.ToLower(machine.Name), providerID: kube.ProviderID(vm),
 		token: kube.NewBootstrapToken(vm, key),
 	}
 	if faults := validation.IsDNS1123Subdomain(p.name); len(faults) > 0 {

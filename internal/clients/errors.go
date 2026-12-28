@@ -98,3 +98,22 @@ func OutcomeUnknown(err error) bool {
 	refusal, ok := answered(err)
 	return ok && refusal.Status >= http.StatusInternalServerError
 }
+
+// Describe tells users why a request failed, without the addresses of the services. It returns ""
+// for an error that is not one of this package.
+func Describe(err error) string {
+	var (
+		signIn     *SignInError
+		refusal    *Error
+		unanswered *UnansweredError
+	)
+	switch {
+	case errors.As(err, &signIn):
+		return "cannot sign in to " + signIn.Service
+	case errors.As(err, &refusal):
+		return refusal.Error()
+	case errors.As(err, &unanswered):
+		return unanswered.Service + " does not answer"
+	}
+	return ""
+}

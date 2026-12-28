@@ -55,6 +55,7 @@ install -D -m 0755 dist/ovks-node %{buildroot}%{_bindir}/ovks-node
 install -D -m 0644 packaging/systemd/%{name}.service %{buildroot}%{_unitdir}/%{name}.service
 install -D -m 0644 packaging/systemd/ovks-node.service %{buildroot}%{_unitdir}/ovks-node.service
 install -d -m 0750 %{buildroot}%{_sysconfdir}/%{name}/conf.d
+install -d -m 0750 %{buildroot}%{_sysconfdir}/pki/%{name}/keys
 install -m 0640 packaging/%{name}.conf %{buildroot}%{_sysconfdir}/%{name}/%{name}.conf
 install -D -m 0644 packaging/httpd/z-ovirt-k8s-service-api.conf \
     %{buildroot}%{_sysconfdir}/httpd/conf.d/z-ovirt-k8s-service-api.conf
@@ -99,6 +100,8 @@ fi
 %{_unitdir}/%{name}.service
 %dir %attr(0750,root,%{name}) %{_sysconfdir}/%{name}
 %dir %attr(0750,root,%{name}) %{_sysconfdir}/%{name}/conf.d
+%dir %attr(0755,root,root) %{_sysconfdir}/pki/%{name}
+%dir %attr(0750,root,%{name}) %{_sysconfdir}/pki/%{name}/keys
 %config(noreplace) %attr(0640,root,%{name}) %{_sysconfdir}/%{name}/%{name}.conf
 %config(noreplace) %{_sysconfdir}/httpd/conf.d/z-ovirt-k8s-service-api.conf
 
@@ -106,6 +109,7 @@ fi
 %license LICENSE
 %{_bindir}/ovks-node
 %{_unitdir}/ovks-node.service
+%dir %attr(0755,root,root) %{_sysconfdir}/pki/%{name}
 
 %changelog
 * Sun Dec 27 2026 Ride7Thus <dred924@gmail.com> - 0.1.0-0.1.dev0

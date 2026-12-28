@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
@@ -34,6 +35,7 @@ type Neighbours struct {
 	Autoscaling *autoscaling.Client
 	OVN         *ovn.Client
 
+	cfg    *config.Config
 	logger *logrus.Logger
 	// missing tells by the service what the configuration lacks
 	missing map[string]string
@@ -50,7 +52,7 @@ func New(cfg *config.Config, logger *logrus.Logger) (*Neighbours, error) {
 	if err != nil {
 		return nil, fmt.Errorf("[ENGINE] ca-file: %w", err)
 	}
-	n := &Neighbours{logger: logger, missing: map[string]string{}, logged: map[string]string{}}
+	n := &Neighbours{cfg: cfg, logger: logger, missing: map[string]string{}, logged: map[string]string{}}
 	account := ""
 	if cfg.Engine.Username == "" || !cfg.Engine.Password.IsSet() {
 		account = "[ENGINE] username and password are not set"
@@ -95,6 +97,12 @@ func (n *Neighbours) Dependencies() []openapi.Dependency {
 
 // Ready tells why no cluster can be created now, nil when it can. It asks the services again.
 func (n *Neighbours) Ready() error {
+	if n.cfg.Autoscaling.Profile == uuid.Nil {
+		return errors.New("no cluster can be created: [AUTOSCALING] cluster-configuration-profile-id is not set")
+	}
+	if _, err := n.cfg.API.Authorities(); err != nil {
+		return fmt.Errorf("no cluster can be created: [API] public-ca-file: %w", err)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.check()

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 )
 
@@ -93,6 +95,38 @@ func TestNeighbours(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("%s: %v", wrong, err)
 		}
+	}
+}
+
+func TestPublicAddress(t *testing.T) {
+	load := func(environ ...string) (*config.Config, error) {
+		for i := range environ {
+			environ[i] = "OVIRT_K8S_SERVICE__" + environ[i]
+		}
+		c, _, err := config.Load(t.TempDir(), t.TempDir(), environ)
+		return c, err
+	}
+	c, err := load("ENGINE__URL=https://engine.example/ovirt-engine")
+	if err != nil || c.API.PublicURL != "https://engine.example/ovirt-k8s-service-api" || c.Autoscaling.Profile != uuid.Nil {
+		t.Errorf("%v %+v", err, c)
+	}
+	profile := uuid.New()
+	c, err = load("ENGINE__URL=https://engine.example/ovirt-engine", "API__PUBLIC_URL=https://api.example/x",
+		"AUTOSCALING__CLUSTER_CONFIGURATION_PROFILE_ID="+profile.String())
+	if err != nil || c.API.PublicURL != "https://api.example/x" || c.Autoscaling.Profile != profile {
+		t.Errorf("%v %+v", err, c)
+	}
+	for _, wrong := range []string{"API__PUBLIC_URL=http://engine", "AUTOSCALING__CLUSTER_CONFIGURATION_PROFILE_ID=x"} {
+		if _, err := load(wrong); err == nil {
+			t.Errorf("%s is taken", wrong)
+		}
+	}
+	// a key next to the certificate stays where it is
+	c.API.PublicCAFile = filepath.Join(t.TempDir(), "ca.pem")
+	certificate := "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+	write(t, c.API.PublicCAFile, "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"+certificate)
+	if got, err := c.API.Authorities(); err != nil || got != certificate {
+		t.Errorf("%v %q", err, got)
 	}
 }
 

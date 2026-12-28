@@ -130,6 +130,8 @@ CREATE TABLE resource (
     kind          text NOT NULL,
     name          text NOT NULL,
     external_id   text,
+    -- when it was last asked for, and it is not known what came of it
+    tried_at      timestamptz,
     -- the step of the creation it belongs to
     step          text NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now(),
@@ -150,6 +152,13 @@ CREATE TABLE event (
 );
 CREATE INDEX event_of_cluster ON event (cluster_id, id DESC);
 
+-- Secrets of the service itself, encrypted (internal/seal).
+CREATE TABLE service_secret (
+    name       text PRIMARY KEY,
+    value      bytea NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- One row: the instance of the service whose controller is active.
 CREATE TABLE controller_lease (
     id         smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
@@ -159,6 +168,7 @@ CREATE TABLE controller_lease (
 
 -- +goose Down
 DROP TABLE controller_lease;
+DROP TABLE service_secret;
 DROP TABLE event;
 DROP TABLE resource;
 DROP TABLE node;

@@ -36,15 +36,6 @@ func (h handlers) GetInfo(ctx context.Context, _ openapi.GetInfoRequestObject) (
 	}, nil
 }
 
-// CreateCluster refuses while a service it needs is missing or too old. The rest is still to be
-// written.
-func (h handlers) CreateCluster(ctx context.Context, request openapi.CreateClusterRequestObject) (openapi.CreateClusterResponseObject, error) {
-	if err := h.Neighbours.Ready(); err != nil {
-		return nil, &Error{Status: http.StatusBadGateway, Detail: err.Error()}
-	}
-	return h.unimplemented.CreateCluster(ctx, request)
-}
-
 // checkRules applies the rules the contract cannot express, before every handler.
 func checkRules(next openapi.StrictHandlerFunc, _ string) openapi.StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {

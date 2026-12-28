@@ -51,7 +51,7 @@ type server struct {
 
 // newHTTP makes a client that trusts the authorities in a file only, not the ones of the system.
 func newHTTP(caFile string) (*http.Client, error) {
-	pem, err := os.ReadFile(caFile) // #nosec G304 -- /etc/ovks/ca.pem
+	pem, err := os.ReadFile(caFile) // #nosec G304 -- /etc/pki/ovirt-k8s-service/ca.pem
 	if err != nil {
 		return nil, err
 	}

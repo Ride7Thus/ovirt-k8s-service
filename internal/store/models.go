@@ -137,8 +137,11 @@ type Resource struct {
 	Kind        string
 	Name        string
 	ExternalID  *string
-	Step        string
-	CreatedAt   time.Time
+	// TriedAt is when the object was last asked for. It is nil when that was refused, or when
+	// ExternalID tells what came of it: otherwise the object may still appear.
+	TriedAt   *time.Time
+	Step      string
+	CreatedAt time.Time
 }
 
 // Event is something that happened to a cluster.
@@ -151,6 +154,13 @@ type Event struct {
 	Message    string
 	ResourceID *string
 	UserName   *string
+}
+
+// serviceSecret is a secret of the service itself, see Store.ServiceSecret.
+type serviceSecret struct {
+	Name      string `gorm:"primaryKey"`
+	Value     []byte
+	UpdatedAt time.Time
 }
 
 // controllerLease is the one row that names the active controller, see Lease.

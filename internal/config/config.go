@@ -8,6 +8,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 )
 
@@ -27,6 +31,8 @@ const (
 	DefaultDir = "/etc/ovirt-k8s-service"
 	// DefaultRunDir holds the configuration derived from the engine.
 	DefaultRunDir = "/run/ovirt-k8s-service"
+	// DefaultPKIDir holds keys and certificates, laid out like /etc/pki/ovirt-engine.
+	DefaultPKIDir = "/etc/pki/ovirt-k8s-service"
 
 	mainFile  = "ovirt-k8s-service.conf"
 	envPrefix = "OVIRT_K8S_SERVICE__"
@@ -42,10 +48,35 @@ type Config struct {
 	Logging     Logging
 }
 
-// API is where the HTTP API listens.
+// API is where the HTTP API listens and how others reach it.
 type API struct {
 	Host string
 	Port int
+	// PublicURL is the address of the API for the nodes and for ovirt-autoscaling; by default the
+	// one behind the Apache of the engine
+	PublicURL string
+	// PublicCAFile has the certificate authorities of PublicURL: a node trusts no others
+	PublicCAFile string
+}
+
+// Authorities returns the certificates of PublicCAFile and nothing else of it: they go into the VMs.
+func (a API) Authorities() (string, error) {
+	data, err := os.ReadFile(a.PublicCAFile) // #nosec G304 -- named in the configuration
+	if err != nil {
+		return "", err
+	}
+	var certificates bytes.Buffer
+	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type == "CERTIFICATE" {
+			if err := pem.Encode(&certificates, &pem.Block{Type: block.Type, Bytes: block.Bytes}); err != nil {
+				return "", err
+			}
+		}
+	}
+	if certificates.Len() == 0 {
+		return "", fmt.Errorf("%s has no certificate", a.PublicCAFile)
+	}
+	return certificates.String(), nil
 }
 
 // Address is the listen address.
@@ -75,6 +106,11 @@ type Engine struct {
 type Autoscaling struct {
 	// URL is what comes before /v2
 	URL string
+	// Profile is the cluster configuration profile the groups get, a UUID
+	Profile uuid.UUID
+	// NotificationCAFile has the certificate authorities of API.PublicURL where ovirt-autoscaling
+	// runs: its container has files of its own
+	NotificationCAFile string
 }
 
 // ProviderOVN is ovirt-provider-ovn.
@@ -105,6 +141,16 @@ var settings = map[string]setter{
 		c.API.Port = port
 		return nil
 	},
+	"api/public-url": func(c *Config, v string) error {
+		if v != "" && !strings.HasPrefix(v, "https://") {
+			return errors.New("must be https://<host>/<path>: the certificates of the clusters go this way")
+		}
+		return setURL(&c.API.PublicURL, v)
+	},
+	"api/public-ca-file": func(c *Config, v string) error {
+		c.API.PublicCAFile = v
+		return nil
+	},
 	"database/url": func(c *Config, v string) error {
 		c.Database.URL = secret.New(v)
 		return nil
@@ -130,7 +176,23 @@ var settings = map[string]setter{
 		c.Engine.Password = secret.New(v)
 		return nil
 	},
-	"autoscaling/url":           func(c *Config, v string) error { return setURL(&c.Autoscaling.URL, v) },
+	"autoscaling/url": func(c *Config, v string) error { return setURL(&c.Autoscaling.URL, v) },
+	"autoscaling/cluster-configuration-profile-id": func(c *Config, v string) error {
+		if v == "" {
+			c.Autoscaling.Profile = uuid.Nil
+			return nil
+		}
+		id, err := uuid.Parse(v)
+		if err != nil {
+			return errors.New("must be a UUID")
+		}
+		c.Autoscaling.Profile = id
+		return nil
+	},
+	"autoscaling/notification-ca-file": func(c *Config, v string) error {
+		c.Autoscaling.NotificationCAFile = v
+		return nil
+	},
 	"provider_ovn/keystone-url": func(c *Config, v string) error { return setURL(&c.ProviderOVN.KeystoneURL, v) },
 	"logging/level": func(c *Config, v string) error {
 		c.Logging.Level = v
@@ -154,9 +216,11 @@ func setURL(field *string, value string) error {
 func defaults() *Config {
 	return &Config{
 		// behind the Apache of the engine at /ovirt-k8s-service-api/
-		API:      API{Host: "127.0.0.1", Port: 8096},
-		Database: Database{Schema: "ovirt_k8s_service", SecretKeyFile: filepath.Join(DefaultDir, "secret.key")},
-		Logging:  Logging{Level: "info"},
+		API: API{Host: "127.0.0.1", Port: 8096, PublicCAFile: "/etc/pki/ovirt-engine/apache-ca.pem"},
+		// the copy of the CA of the engine that ovirt-autoscaling makes for itself
+		Autoscaling: Autoscaling{NotificationCAFile: "/run/ovirt-autoscaling/ca.pem"},
+		Database:    Database{Schema: "ovirt_k8s_service", SecretKeyFile: filepath.Join(DefaultPKIDir, "keys", "secret.key")},
+		Logging:     Logging{Level: "info"},
 	}
 }
 
@@ -206,6 +270,9 @@ func Load(dir, runDir string, environ []string) (*Config, []string, error) {
 		if err := set(c, strings.TrimSpace(value)); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", name, err)
 		}
+	}
+	if engine, err := url.Parse(c.Engine.URL); err == nil && c.API.PublicURL == "" && engine.Host != "" {
+		c.API.PublicURL = "https://" + engine.Host + "/ovirt-k8s-service-api"
 	}
 	return c, warnings, nil
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
@@ -28,7 +29,22 @@ const maxBody = 1 << 20
 type Clusters interface {
 	pki.Secrets
 	Cluster(ctx context.Context, id uuid.UUID) (*store.Cluster, error)
+	Clusters(ctx context.Context) ([]store.Cluster, error)
+	AddCluster(ctx context.Context, row *store.Cluster, user string) error
+	ChangeCluster(ctx context.Context, id uuid.UUID, change func(*store.Cluster)) (*store.Cluster, error)
+	DeleteCluster(ctx context.Context, id uuid.UUID, user string) (*store.Cluster, error)
+	ClusterSteps(ctx context.Context, clusters ...uuid.UUID) (map[uuid.UUID][]store.ClusterStep, error)
+	Resources(ctx context.Context, clusters ...uuid.UUID) ([]store.Resource, error)
+	NodeGroups(ctx context.Context, clusters ...uuid.UUID) ([]store.NodeGroup, error)
+	Nodes(ctx context.Context, clusters ...uuid.UUID) ([]store.Node, error)
 	AddEvent(ctx context.Context, event store.Event) error
+	Events(ctx context.Context, cluster uuid.UUID, limit int) ([]store.Event, error)
+
+	Versions(ctx context.Context) ([]store.KubernetesVersion, error)
+	Version(ctx context.Context, version string) (*store.KubernetesVersion, error)
+	AddVersion(ctx context.Context, row *store.KubernetesVersion) error
+	UpdateVersion(ctx context.Context, row *store.KubernetesVersion) error
+	DeleteVersion(ctx context.Context, version string) error
 }
 
 // Neighbours tells how the services are that this one works with.
@@ -36,6 +52,10 @@ type Neighbours interface {
 	Dependencies() []openapi.Dependency
 	// Ready tells why no cluster can be created now; anybody may read the text
 	Ready() error
+	// CheckCluster tells what is wrong with the networks of a new cluster, as validation.Errors
+	CheckCluster(ctx context.Context, cluster *store.Cluster) error
+	// CheckTemplate tells whether VMs can be made from a template, as validation.Errors
+	CheckTemplate(ctx context.Context, id uuid.UUID) error
 }
 
 // Options is what the API works with.
@@ -179,6 +199,9 @@ func (a *api) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		a.writeJSON(w, http.StatusUnprocessableEntity, openapi.Error{Detail: invalid.Error(), Errors: &fields})
 	case errors.As(err, &tooLarge):
 		a.writeJSON(w, http.StatusRequestEntityTooLarge, openapi.Error{Detail: "The request is too large"})
+	case clients.Describe(err) != "":
+		a.Logger.WithError(err).WithFields(logrus.Fields{"method": r.Method, "path": r.URL.Path}).Warn("a service has failed")
+		a.writeJSON(w, http.StatusBadGateway, openapi.Error{Detail: clients.Describe(err)})
 	default:
 		a.Logger.WithError(err).WithFields(logrus.Fields{"method": r.Method, "path": r.URL.Path}).Error("request failed")
 		a.writeJSON(w, http.StatusInternalServerError, openapi.Error{Detail: "Internal error"})

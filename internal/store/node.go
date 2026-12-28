@@ -14,9 +14,19 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 )
 
-// ResourceAutoscalingGroup is the kind of a Resource: a group of ovirt-autoscaling. The one of the
-// cluster itself has its control plane.
-const ResourceAutoscalingGroup = "autoscaling-group"
+// The kinds of a Resource.
+const (
+	// ResourceAutoscalingGroup is a group of ovirt-autoscaling. The one of the cluster itself has
+	// its control plane.
+	ResourceAutoscalingGroup = "autoscaling-group"
+	ResourceLaunchTemplate   = "launch-template"
+	// ResourceLoadBalancer and ResourceFloatingIP lead to the API of the cluster
+	ResourceLoadBalancer = "load-balancer"
+	ResourceFloatingIP   = "floating-ip"
+	// ResourceNodesSecurityGroup is for all nodes, the other one for the control plane
+	ResourceNodesSecurityGroup        = "nodes-security-group"
+	ResourceControlPlaneSecurityGroup = "control-plane-security-group"
+)
 
 var (
 	// ErrNodeRejected tells that another one has asked for the configuration of this VM before,
@@ -278,4 +288,51 @@ func (s *Store) ReportNode(ctx context.Context, report NodeReport) error {
 		}
 		return tx.Model(&node).Select("bootstrap_state", "bootstrap_message", "bootstrapped_at", "updated_at").Updates(change).Error
 	})
+}
+
+// Nodes returns the nodes of clusters, the oldest first.
+func (s *Store) Nodes(ctx context.Context, clusters ...uuid.UUID) ([]Node, error) {
+	var rows []Node
+	err := s.db.WithContext(ctx).Where("cluster_id IN ?", clusters).Order("created_at, vm_id").Find(&rows).Error
+	return rows, err
+}
+
+// NodeFacts are what the other services tell about a node. A field that is nil does not change.
+type NodeFacts struct {
+	LifecycleState *string
+	// Ready is what Kubernetes says
+	Ready          *bool
+	KubeletVersion *string
+	InternalIP     *string
+}
+
+// SetNodeFacts stores what is new. The first time Kubernetes calls a node ready it is Ready for
+// good: it gets no configuration any more.
+func (s *Store) SetNodeFacts(ctx context.Context, node *Node, facts NodeFacts) error {
+	columns := map[string]any{}
+	set := func(column string, old, value *string) {
+		if value != nil && (old == nil || *old != *value) {
+			columns[column] = *value
+		}
+	}
+	set("lifecycle_state", node.LifecycleState, facts.LifecycleState)
+	set("kubelet_version", node.KubeletVersion, facts.KubeletVersion)
+	set("internal_ip", node.InternalIP, facts.InternalIP)
+	if facts.Ready != nil {
+		if *facts.Ready != node.KubernetesReady {
+			columns["kubernetes_ready"] = *facts.Ready
+		}
+		if *facts.Ready && node.BootstrapState != openapi.NodeBootstrapStateReady {
+			columns["bootstrap_state"], columns["bootstrap_message"] = openapi.NodeBootstrapStateReady, nil
+		}
+	}
+	if len(columns) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Model(node).Updates(columns).Error
+}
+
+// RemoveNode forgets a node whose VM is gone. The one with the init role needs ReleaseInit.
+func (s *Store) RemoveNode(ctx context.Context, vm uuid.UUID) error {
+	return s.db.WithContext(ctx).Where("NOT is_init").Delete(&Node{VMID: vm}).Error
 }

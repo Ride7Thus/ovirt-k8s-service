@@ -23,12 +23,12 @@ import (
 )
 
 const (
-	pointerPath = "/etc/ovks/node.json"
-	caPath      = "/etc/ovks/ca.pem"
+	pointerPath = "/etc/ovirt-k8s-service/node.json"
+	caPath      = "/etc/pki/ovirt-k8s-service/ca.pem"
 	hostsPath   = "/etc/hosts"
-	stateDir    = "/var/lib/ovks-node"
+	stateDir    = "/var/lib/ovirt-k8s-service"
 	// the configuration of kubeadm has a token: it is in memory only
-	kubeadmPath = "/run/ovks-node/kubeadm.yaml"
+	kubeadmPath = "/run/ovirt-k8s-service/kubeadm.yaml"
 
 	criSocket = "unix:///run/containerd/containerd.sock"
 	unit      = "ovks-node.service"

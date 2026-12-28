@@ -1,0 +1,215 @@
+// Package controller makes the clusters what their users want: it creates the objects in the other
+// services, waits for the nodes and deletes everything again. It may be stopped at any moment; the
+// next pass finds out what is there and goes on.
+package controller
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
+)
+
+const (
+	// passTimeout is for one pass over one cluster
+	passTimeout = 5 * time.Minute
+	// later is the pause while nothing is under way
+	later = time.Minute
+	// the pause after an error, doubled each time
+	firstPause = 5 * time.Second
+	maxPause   = 2 * time.Minute
+	// settle is how long an object may still appear whose creation got no answer
+	settle = 2 * clients.Timeout
+)
+
+// Kubernetes is the API of a cluster; *kube.Cluster is it.
+type Kubernetes interface {
+	Ready(ctx context.Context) error
+	Apply(ctx context.Context, manifest []byte) error
+	Nodes(ctx context.Context) ([]kube.Node, error)
+	DNSReady(ctx context.Context) (bool, error)
+	RevokeToken(ctx context.Context, vm uuid.UUID) error
+}
+
+// Settings are the parts of the configuration it needs.
+type Settings struct {
+	API         config.API
+	Autoscaling config.Autoscaling
+}
+
+// Controller works on all clusters, on each by itself: one that does not answer is no matter for
+// the others.
+type Controller struct {
+	Store       *store.Store
+	Autoscaling *autoscaling.Client
+	Engine      *engine.Client
+	OVN         *ovn.Client
+	Settings    Settings
+	Logger      *logrus.Logger
+	// Connect makes the client of the API of a cluster
+	Connect func(endpoint string, authorities *pki.Bundle) (Kubernetes, error)
+
+	now    func() time.Time
+	settle time.Duration
+	// every is how often the list of the clusters is read, soon the pause between two passes over a
+	// cluster while something is under way
+	every, soon time.Duration
+	// started is when this instance became the active one: nothing times out for the time before
+	started time.Time
+
+	mu sync.Mutex
+	// target is the notification target, once it is known to be right
+	target uuid.UUID
+}
+
+// New makes the controller.
+func New(database *store.Store, groups *autoscaling.Client, machines *engine.Client, networks *ovn.Client,
+	settings Settings, logger *logrus.Logger,
+) *Controller {
+	return &Controller{
+		Store: database, Autoscaling: groups, Engine: machines, OVN: networks, Settings: settings, Logger: logger,
+		Connect: func(endpoint string, authorities *pki.Bundle) (Kubernetes, error) {
+			return kube.Connect(endpoint, authorities)
+		},
+		now: time.Now, settle: settle, every: 2 * time.Second, soon: 5 * time.Second, started: time.Now(),
+	}
+}
+
+// job is the work on one cluster.
+type job struct {
+	status  openapi.ClusterStatus
+	running bool
+	next    time.Time
+	pause   time.Duration
+}
+
+type result struct {
+	id    uuid.UUID
+	after time.Duration
+	err   error
+}
+
+// Run works until ctx is done, and returns when all passes have ended.
+func (c *Controller) Run(ctx context.Context) {
+	c.begin()
+	var passes sync.WaitGroup
+	defer passes.Wait()
+	jobs, results := map[uuid.UUID]*job{}, make(chan result)
+	ticker := time.NewTicker(c.every)
+	defer ticker.Stop()
+	for {
+		clusters, err := c.Store.Clusters(ctx)
+		if err != nil && ctx.Err() == nil {
+			c.Logger.WithError(err).Warn("the clusters cannot be read")
+		}
+		for i := range clusters {
+			row := &clusters[i]
+			j := jobs[row.ID]
+			if j == nil {
+				j = &job{}
+				jobs[row.ID] = j
+			}
+			// what a user has asked for does not wait
+			if j.running || j.status == row.Status && c.now().Before(j.next) {
+				continue
+			}
+			if j.status != row.Status {
+				j.status, j.pause = row.Status, 0
+			}
+			j.running = true
+			passes.Go(func() {
+				after, err := c.Pass(ctx, row.ID)
+				select {
+				case results <- result{row.ID, after, err}:
+				case <-ctx.Done():
+				}
+			})
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case r := <-results:
+			c.plan(jobs, r)
+		case <-ticker.C:
+		}
+	}
+}
+
+// begin forgets what may have changed while another instance was the active one.
+func (c *Controller) begin() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.started, c.target = c.now(), uuid.Nil
+}
+
+func (c *Controller) plan(jobs map[uuid.UUID]*job, r result) {
+	j := jobs[r.id]
+	j.running = false
+	if errors.Is(r.err, store.ErrNotFound) {
+		delete(jobs, r.id)
+		return
+	}
+	if r.err != nil {
+		j.pause = min(max(2*j.pause, firstPause), maxPause)
+		j.next = c.now().Add(j.pause)
+		c.Logger.WithError(r.err).WithField("cluster", r.id).Warn("a pass over a cluster has failed")
+		return
+	}
+	j.pause, j.next = 0, c.now().Add(r.after)
+}
+
+// Pass does what can be done for a cluster now, and tells when to look again. store.ErrNotFound:
+// there is no such cluster (any more).
+func (c *Controller) Pass(ctx context.Context, id uuid.UUID) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, passTimeout)
+	defer cancel()
+	row, err := c.Store.Cluster(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	p := &pass{Controller: c, cluster: row, log: c.Logger.WithFields(logrus.Fields{"cluster": id, "name": row.Name})}
+	resources, err := c.Store.Resources(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	p.resources = resources
+	switch row.Status {
+	case openapi.ClusterStatusCREATING:
+		return p.create(ctx)
+	case openapi.ClusterStatusDELETING:
+		return p.delete(ctx)
+	case openapi.ClusterStatusFAILED:
+		return later, p.keep(ctx)
+	default:
+		return later, p.look(ctx)
+	}
+}
+
+// pass is one look at one cluster.
+type pass struct {
+	*Controller
+	cluster   *store.Cluster
+	resources []store.Resource
+	log       *logrus.Entry
+}
+
+// marker tells in the other services whose an object is.
+func (p *pass) marker() string { return tagCluster + "=" + p.cluster.ID.String() }
+
+// name of an object of the cluster in the other services.
+func (p *pass) name(what string) string { return "ovks-" + p.cluster.ShortID + "-" + what }
+
+const tagCluster = "ovks:cluster-id"

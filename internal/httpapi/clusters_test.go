@@ -1,0 +1,191 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/google/uuid"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store/storetest"
+)
+
+// service is the API with a database and the neighbours. Every answer has to match the contract.
+type service struct {
+	http.Handler
+	db     *storetest.DB
+	engine *fake.Engine
+	ovn    *fake.OVN
+}
+
+func startService(t *testing.T) *service {
+	t.Helper()
+	s := &service{db: storetest.New(t), engine: fake.NewEngine(t), ovn: fake.NewOVN(t)}
+	scaling := fake.NewAutoscaling(t, s.engine, s.ovn)
+	services, err := neighbours.New(&config.Config{
+		API:         config.API{PublicCAFile: fake.CAFile(t)},
+		Engine:      config.Engine{URL: s.engine.URL, Username: fake.Username, Password: fake.Password},
+		Autoscaling: config.Autoscaling{URL: scaling.URL, Profile: scaling.Profile},
+		ProviderOVN: config.ProviderOVN{KeystoneURL: s.ovn.Keystone()},
+	}, logging.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handler, err = New(Options{Logger: logging.Discard(), Clusters: s.db.Store, Neighbours: services, Authenticators: asUser()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// send expects a status, checks the answer by the contract and returns it.
+func (s *service) send(t *testing.T, status int, method, path, body string) string {
+	t.Helper()
+	answer := call(t, s, method, path, body)
+	if answer.Code != status {
+		t.Fatalf("%s %s: %d, not %d: %s", method, path, answer.Code, status, answer.Body)
+	}
+	all, err := operations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := answer.Body.String()
+	mux, found := http.NewServeMux(), false
+	for _, op := range all {
+		mux.HandleFunc(op.route.Method+" "+op.route.Path, func(_ http.ResponseWriter, r *http.Request) {
+			found = true
+			if err := openapi3filter.ValidateResponse(r.Context(), &openapi3filter.ResponseValidationInput{
+				RequestValidationInput: &openapi3filter.RequestValidationInput{Request: r, Route: &op.route},
+				Status:                 answer.Code, Header: answer.Header(), Body: io.NopCloser(strings.NewReader(text)),
+				Options: &openapi3filter.Options{IncludeResponseStatus: true},
+			}); err != nil {
+				t.Errorf("%s %s: %v", method, path, err)
+			}
+		})
+	}
+	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), method, path, nil))
+	if !found {
+		t.Errorf("%s %s is not in the contract", method, path)
+	}
+	return text
+}
+
+func contains(t *testing.T, text string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		if !strings.Contains(text, part) {
+			t.Errorf("no %s in %s", part, text)
+		}
+	}
+}
+
+const (
+	get, post, patch, remove = http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete
+	versions, clustersPath   = "/v1/kubernetes-versions", "/v1/clusters"
+)
+
+func TestVersions(t *testing.T) {
+	t.Parallel()
+	s := startService(t)
+	template, other := s.engine.AddTemplate("ovks-1.37"), s.engine.AddTemplate("ovks-1.37-new")
+	if got := s.send(t, 200, get, versions, ""); strings.TrimSpace(got) != "[]" {
+		t.Error(got)
+	}
+	body := func(version, template string) string {
+		return `{"version":"` + version + `","patch":"` + version + `.4","template_id":"` + template + `"}`
+	}
+	contains(t, s.send(t, 422, post, versions, body("1.37", uuid.NewString())), `"field":"template_id"`, "does not exist")
+	contains(t, s.send(t, 201, post, versions, body("1.37", template)), `"status":"available"`)
+	contains(t, s.send(t, 409, post, versions, body("1.37", template)), "in the catalog already")
+	s.send(t, 201, post, versions, body("1.9", template))
+	if got := s.send(t, 200, get, versions, ""); strings.Index(got, `"1.9"`) > strings.Index(got, `"1.37"`) {
+		t.Errorf("1.9 after 1.37: %s", got)
+	}
+	contains(t, s.send(t, 200, patch, versions+"/1.37", `{"patch":"1.37.5","template_id":"`+other+`"}`), "1.37.5", other, "available")
+	contains(t, s.send(t, 200, patch, versions+"/1.37", `{"status":"deprecated"}`), "1.37.5", other, "deprecated")
+	s.send(t, 422, patch, versions+"/1.37", `{"template_id":"`+uuid.NewString()+`"}`)
+	contains(t, s.send(t, 200, get, versions+"/1.37", ""), "1.37.5")
+	s.engine.Fail("getTemplate", fake.Status(http.StatusServiceUnavailable))
+	contains(t, s.send(t, 502, post, versions, body("1.38", template)), "answered 503")
+
+	s.db.AddCluster(t, "prod")
+	contains(t, s.send(t, 409, remove, versions+"/1.37", ""), "A cluster has this version")
+	s.send(t, 204, remove, versions+"/1.9", "")
+	for _, method := range []string{get, remove, patch} {
+		contains(t, s.send(t, 404, method, versions+"/1.9", "{}"), "not found")
+	}
+}
+
+func TestClusters(t *testing.T) {
+	t.Parallel()
+	s := startService(t)
+	_, subnet := s.ovn.AddNetwork("nodes", "10.0.0.0/24")
+	external, _ := s.ovn.AddNetwork("internet", "203.0.113.0/24")
+	s.ovn.Change(external, map[string]any{"provider:physical_network": "public"})
+	s.ovn.AddRouter("router", external, subnet)
+	body := `{"name":"prod","kubernetes_version":"1.37","network":{"vnic_profile_id":"` + s.engine.AddVnicProfile("nodes", "nodes") +
+		`","subnet_id":"` + subnet + `","external_network_id":"` + external + `"},"tags":{"team":"web"},"deletion_protection":true}`
+
+	if got := s.send(t, 200, get, clustersPath, ""); strings.TrimSpace(got) != "[]" {
+		t.Error(got)
+	}
+	contains(t, s.send(t, 422, post, clustersPath, body), `"field":"kubernetes_version"`, "is not in the catalog")
+	version := `{"version":"1.37","patch":"1.37.4","template_id":"` + s.engine.AddTemplate("ovks-1.37") + `","status":"deprecated"}`
+	s.send(t, 201, post, versions, version)
+	contains(t, s.send(t, 422, post, clustersPath, body), "is deprecated")
+	s.send(t, 200, patch, versions+"/1.37", `{"status":"available"}`)
+	contains(t, s.send(t, 422, post, clustersPath, strings.Replace(body, subnet, uuid.NewString(), 1)), `"field":"network.subnet_id"`)
+
+	var c openapi.Cluster
+	if err := json.Unmarshal([]byte(s.send(t, 201, post, clustersPath, body)), &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != openapi.ClusterStatusCREATING || len(c.Progress) != 10 || c.Summary.NodesDesired != 1 || c.Tags["team"] != "web" ||
+		c.Resources.LoadBalancerID != nil || !c.DeletionProtection {
+		t.Errorf("%+v", c)
+	}
+	contains(t, s.send(t, 409, post, clustersPath, body), "with this name")
+	path := clustersPath + "/" + c.ID.String()
+
+	// what the controller and the nodes add
+	lb, group := "lb-id", uuid.NewString()
+	s.db.Insert(t,
+		&store.Resource{ClusterID: c.ID, Kind: store.ResourceLoadBalancer, Name: "x", ExternalID: &lb, Step: "x"},
+		&store.Resource{ClusterID: c.ID, Kind: store.ResourceAutoscalingGroup, Name: "x", ExternalID: &group, Step: "x"},
+		&store.NodeGroup{ID: uuid.New(), ClusterID: c.ID, Name: "default", DesiredSize: 2, MaxSize: 3, CPU: 1, MemoryGB: 1, DiskSizeGB: 1, Status: "ACTIVE"},
+		&store.Node{VMID: uuid.New(), ClusterID: c.ID, Name: "n", Role: "control-plane", BootstrapState: "Ready", BootstrapKeyHash: []byte("x"), KubernetesReady: true},
+	)
+	for _, where := range []string{path, clustersPath} {
+		contains(t, s.send(t, 200, get, where, ""), `"load_balancer_id":"lb-id"`, group, `"floating_ip_id":null`,
+			`"node_groups":1`, `"nodes_desired":3`, `"nodes_ready":1`)
+	}
+	contains(t, s.send(t, 200, get, path+"/nodes", ""), `"role":"control-plane"`, `"kubernetes_ready":true`)
+	contains(t, s.send(t, 200, get, path+"/events", ""), "ClusterCreated", `"user":"admin@internal"`)
+
+	contains(t, s.send(t, 409, remove, path, ""), "deletion protection")
+	contains(t, s.send(t, 200, patch, path, `{"deletion_protection":false}`), `"team":"web"`, `"deletion_protection":false`)
+	contains(t, s.send(t, 200, patch, path, `{"tags":{}}`), `"tags":{}`)
+	contains(t, s.send(t, 202, remove, path, ""), "DELETING")
+	contains(t, s.send(t, 202, remove, path, ""), "DELETING")
+	contains(t, s.send(t, 409, patch, path, `{"tags":{}}`), "is being deleted")
+	if events := s.db.Events(t, c.ID); len(events) != 2 || events[1] != "ClusterDeleting" {
+		t.Errorf("events %v", events)
+	}
+
+	nobody := clustersPath + "/" + uuid.NewString()
+	for _, method := range []string{get, patch, remove} {
+		s.send(t, 404, method, nobody, "{}")
+	}
+	s.send(t, 404, get, nobody+"/nodes", "")
+	s.send(t, 404, get, nobody+"/events", "")
+}

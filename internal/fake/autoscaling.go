@@ -1028,3 +1028,34 @@ func (a *Autoscaling) Objects() []string {
 	slices.Sort(names)
 	return names
 }
+
+// Exists tells whether an instance is there.
+func (a *Autoscaling) Exists(vm uuid.UUID) bool { return a.stateOf(vm) != "" }
+
+// InService tells whether the load balancers have an instance.
+func (a *Autoscaling) InService(vm uuid.UUID) bool { return a.stateOf(vm) == "InService" }
+
+func (a *Autoscaling) stateOf(vm uuid.UUID) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if i := find(a.instances, func(i *instance) bool { return i.InstanceID == vm }); i != nil {
+		return i.state()
+	}
+	return ""
+}
+
+// Waiting returns the instances of a group in Pending:Wait with their names: those a test has to
+// play.
+func (a *Autoscaling) Waiting(group string) map[uuid.UUID]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	waiting := map[uuid.UUID]string{}
+	for _, g := range a.groups {
+		for _, i := range a.of(g) {
+			if g.Name == group && i.state() == "Pending:Wait" {
+				waiting[i.InstanceID] = i.name
+			}
+		}
+	}
+	return waiting
+}

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -15,14 +14,11 @@ import (
 // CreateKubeconfig issues a kubeconfig. The service does not keep it, but the events of the
 // cluster tell who got one.
 func (h handlers) CreateKubeconfig(ctx context.Context, request openapi.CreateKubeconfigRequestObject) (openapi.CreateKubeconfigResponseObject, error) {
-	user := userOf(ctx)
-	if user == "" {
-		return nil, errors.New("the authenticator told no user")
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
 	}
-	cluster, err := h.Clusters.Cluster(ctx, request.ClusterID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, &Error{Status: http.StatusNotFound, Detail: "Cluster not found"}
-	}
+	cluster, err := h.cluster(ctx, request.ClusterID)
 	if err != nil {
 		return nil, err
 	}

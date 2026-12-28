@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"database/sql/driver"
 	"embed"
@@ -172,6 +173,21 @@ func (s *Store) AddClusterSecret(ctx context.Context, cluster uuid.UUID, name st
 		return secret.Text{}, err
 	}
 	return s.ClusterSecret(ctx, cluster, name)
+}
+
+// ServiceSecret returns a random secret of the service itself. The first call makes it.
+func (s *Store) ServiceSecret(ctx context.Context, name string) (secret.Text, error) {
+	row := serviceSecret{Name: name, Value: s.keys.Seal([]byte(rand.Text()+rand.Text()), "service_secret", name)}
+	db := s.db.WithContext(ctx)
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		return secret.Text{}, err
+	}
+	var stored serviceSecret
+	if err := db.Where("name = ?", name).Take(&stored).Error; err != nil {
+		return secret.Text{}, err
+	}
+	value, err := s.keys.Open(stored.Value, "service_secret", name)
+	return secret.New(string(value)), err
 }
 
 // ClusterSecret returns a secret of a cluster, or ErrNotFound.

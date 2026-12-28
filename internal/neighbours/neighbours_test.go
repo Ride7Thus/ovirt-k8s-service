@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
@@ -28,7 +30,8 @@ func start(t *testing.T, change func(*config.Config)) *world {
 	w.autoscaling = fake.NewAutoscaling(t, w.engine, w.ovn)
 	cfg := &config.Config{
 		Engine:      config.Engine{URL: w.engine.URL, Username: fake.Username, Password: fake.Password},
-		Autoscaling: config.Autoscaling{URL: w.autoscaling.URL},
+		Autoscaling: config.Autoscaling{URL: w.autoscaling.URL, Profile: w.autoscaling.Profile},
+		API:         config.API{PublicCAFile: fake.CAFile(t)},
 		ProviderOVN: config.ProviderOVN{KeystoneURL: w.ovn.Keystone()},
 	}
 	if change != nil {
@@ -109,6 +112,18 @@ func TestNotConfigured(t *testing.T) {
 	expect(t, w.Dependencies(), map[openapi.DependencyName]string{
 		"autoscaling": account, "engine": account, "provider-ovn": account,
 	})
+}
+
+func TestNotReadyWithoutSettings(t *testing.T) {
+	for want, change := range map[string]func(*config.Config){
+		"cluster-configuration-profile-id is not set": func(c *config.Config) { c.Autoscaling.Profile = uuid.Nil },
+		"public-ca-file": func(c *config.Config) { c.API.PublicCAFile = "/no/such/file" },
+		"no certificate": func(c *config.Config) { c.API.PublicCAFile = "neighbours_test.go" },
+	} {
+		if err := start(t, change).Ready(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
 }
 
 // The messages are public: what helps an attacker is in the log only.

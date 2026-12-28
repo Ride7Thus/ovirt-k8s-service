@@ -1,0 +1,504 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/addons"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/store/storetest"
+)
+
+// world is the neighbouring services, the clusters in them and a controller that can be killed.
+type world struct {
+	db          *storetest.DB
+	engine      *fake.Engine
+	ovn         *fake.OVN
+	autoscaling *fake.Autoscaling
+	groups      *autoscaling.Client
+	account     *engine.Client
+	networks    *ovn.Client
+	settings    Settings
+	logs        *logBuffer
+
+	network, subnet, external string
+	profile, template         uuid.UUID
+
+	death death
+
+	mu   sync.Mutex
+	apis map[string]*api
+	// broken are the VMs whose kubeadm fails
+	broken map[uuid.UUID]bool
+	played map[uuid.UUID]bool
+	breaks int
+	// messages are the paths and events ovirt-autoscaling has sent
+	messages []string
+}
+
+type logBuffer struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.String()
+}
+
+// death ends the controller at one of its calls to another service.
+type death struct {
+	mu sync.Mutex
+	// left is how many calls it lives; 0 is for ever
+	left int
+	// after: the service still carries out the last call
+	after bool
+	kill  context.CancelFunc
+}
+
+var errKilled = errors.New("the controller was killed")
+
+func (d *death) call(send func() error) error {
+	d.mu.Lock()
+	last := false
+	if d.left > 0 {
+		d.left--
+		last = d.left == 0
+	}
+	kill, after := d.kill, d.after
+	d.mu.Unlock()
+	if !last {
+		return send()
+	}
+	if after {
+		_ = send()
+	}
+	kill()
+	return errKilled
+}
+
+type mortal struct {
+	http.RoundTripper
+	death *death
+}
+
+func (m mortal) RoundTrip(r *http.Request) (response *http.Response, err error) {
+	if killed := m.death.call(func() error {
+		response, err = m.RoundTripper.RoundTrip(r) //nolint:bodyclose // the client does it
+		if response != nil {
+			// carried out, not only sent
+			body, _ := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			response.Body = io.NopCloser(strings.NewReader(string(body)))
+		}
+		return err
+	}); errors.Is(killed, errKilled) {
+		return nil, killed
+	}
+	return response, err
+}
+
+// api is the Kubernetes of one cluster.
+type api struct {
+	world    *world
+	endpoint string
+	down     bool
+	// hangs until the context is done
+	hangs   bool
+	applied []string
+	revoked []uuid.UUID
+}
+
+func (a *api) call(ctx context.Context, do func() error) error {
+	return a.world.death.call(func() error {
+		a.world.mu.Lock()
+		hangs, down := a.hangs, a.down
+		a.world.mu.Unlock()
+		if hangs {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		if down || ctx.Err() != nil {
+			return errors.New("connection refused")
+		}
+		return do()
+	})
+}
+
+func (a *api) Ready(ctx context.Context) error {
+	return a.call(ctx, func() error {
+		nodes, err := a.world.serving(ctx, a.endpoint)
+		if err == nil && len(nodes) == 0 {
+			err = errors.New("connection refused")
+		}
+		return err
+	})
+}
+
+func (a *api) Apply(ctx context.Context, manifest []byte) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		if text := string(manifest); !slices.Contains(a.applied, text) {
+			a.applied = append(a.applied, text)
+		}
+		return nil
+	})
+}
+
+func (a *api) Nodes(ctx context.Context) (nodes []kube.Node, err error) {
+	return nodes, a.call(ctx, func() error {
+		running, err := a.world.serving(ctx, a.endpoint)
+		for _, n := range running {
+			nodes = append(nodes, kube.Node{
+				Name: n.Name, VM: n.VMID, KubeletVersion: "v1.37.4", InternalIP: "10.0.0.20",
+				Ready: slices.Contains(a.applied, string(addons.Network)),
+			})
+		}
+		return err
+	})
+}
+
+func (a *api) DNSReady(ctx context.Context) (ready bool, err error) {
+	return ready, a.call(ctx, func() error { ready = true; return nil })
+}
+
+func (a *api) RevokeToken(ctx context.Context, vm uuid.UUID) error {
+	return a.call(ctx, func() error { a.revoked = append(a.revoked, vm); return nil })
+}
+
+// serving are the nodes behind the endpoint of a cluster: in service, with kubeadm done.
+func (w *world) serving(ctx context.Context, endpoint string) ([]store.Node, error) {
+	clusters, err := w.db.Clusters(ctx)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(clusters, func(c store.Cluster) bool { return c.Endpoint != nil && *c.Endpoint == endpoint })
+	if i < 0 {
+		return nil, errors.New("nobody listens at " + endpoint)
+	}
+	nodes, err := w.db.Nodes(ctx, clusters[i].ID)
+	return slices.DeleteFunc(nodes, func(n store.Node) bool {
+		return n.BootstrappedAt == nil || !w.autoscaling.InService(n.VMID)
+	}), err
+}
+
+func (w *world) api(endpoint string) *api {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.apis[endpoint] == nil {
+		w.apis[endpoint] = &api{world: w, endpoint: endpoint}
+	}
+	return w.apis[endpoint]
+}
+
+func start(t *testing.T) *world {
+	t.Helper()
+	w := &world{
+		db: storetest.New(t), engine: fake.NewEngine(t), ovn: fake.NewOVN(t), logs: &logBuffer{}, apis: map[string]*api{},
+		broken: map[uuid.UUID]bool{}, played: map[uuid.UUID]bool{},
+	}
+	w.autoscaling = fake.NewAutoscaling(t, w.engine, w.ovn)
+	w.network, w.subnet = w.ovn.AddNetwork("nodes", "10.0.0.0/24")
+	w.external, _ = w.ovn.AddNetwork("internet", "203.0.113.0/24")
+	w.ovn.Change(w.external, map[string]any{"provider:physical_network": "public"})
+	w.ovn.AddRouter("router", w.external, w.subnet)
+	w.profile = uuid.MustParse(w.engine.AddVnicProfile("nodes", "nodes"))
+	w.template = uuid.MustParse(w.engine.AddTemplate("ovks-1.37"))
+	if err := w.db.AddVersion(t.Context(), &store.KubernetesVersion{
+		Version: "1.37", Patch: "1.37.4", TemplateID: w.template, Status: openapi.KubernetesVersionStatusAvailable,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	web, err := clients.NewHTTP("", clients.Timeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web.Transport = mortal{web.Transport, &w.death}
+	w.account = engine.New(w.engine.URL, fake.Username, fake.Password, web)
+	if w.groups, err = autoscaling.New(w.autoscaling.URL, w.account.Token(), web); err != nil {
+		t.Fatal(err)
+	}
+	w.networks = ovn.New(w.ovn.Keystone(), fake.Username, fake.Password, web)
+	authorities, err := pki.Ensure(t.Context(), w.db.Store, w.db.AddCluster(t, "only-for-its-ca").ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.db.Rows.WithContext(t.Context()).Where("name = ?", "only-for-its-ca").Delete(&store.Cluster{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(t.TempDir(), "apache-ca.pem")
+	if err := os.WriteFile(ca, []byte("a comment\n"+authorities.CACertificate()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// takes the messages of ovirt-autoscaling: the fake sends again what nobody takes
+	receiver := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.messages = append(w.messages, r.URL.Path+" "+r.Header.Get("X-Autoscaling-Event"))
+	}))
+	t.Cleanup(receiver.Close)
+	w.settings = Settings{
+		API:         config.API{PublicURL: receiver.URL, PublicCAFile: ca},
+		Autoscaling: config.Autoscaling{Profile: w.autoscaling.Profile, NotificationCAFile: "/run/ovirt-autoscaling/ca.pem"},
+	}
+	return w
+}
+
+// controller is a new instance of the service, which knows nothing of the one before.
+func (w *world) controller(t *testing.T) *Controller {
+	t.Helper()
+	logger, err := logging.New(w.logs, "debug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(w.db.Store, w.groups, w.account, w.networks, w.settings, logger)
+	c.Connect = func(endpoint string, _ *pki.Bundle) (Kubernetes, error) { return w.api(endpoint), nil }
+	c.settle, c.every, c.soon = 0, 5*time.Millisecond, 5*time.Millisecond
+	return c
+}
+
+func (w *world) cluster(t *testing.T, name string) uuid.UUID {
+	t.Helper()
+	row := &store.Cluster{
+		Name: name, KubernetesVersion: "1.37", ControlPlaneReplicas: 1, ControlPlaneCPU: 2, ControlPlaneMemoryGB: 4,
+		ControlPlaneDiskSizeGB: 40, VnicProfileID: w.profile, SubnetID: uuid.MustParse(w.subnet),
+		ExternalNetworkID: uuid.MustParse(w.external), PodCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12",
+		SSHAuthorizedKeys: []string{"ssh-ed25519 AAAA one"},
+	}
+	if err := w.db.Store.AddCluster(t.Context(), row, "admin@internal"); err != nil {
+		t.Fatal(err)
+	}
+	return row.ID
+}
+
+func (w *world) row(t *testing.T, id uuid.UUID) *store.Cluster {
+	t.Helper()
+	row, err := w.db.Cluster(t.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// play is a round of ovirt-autoscaling and of the nodes.
+func (w *world) play(ctx context.Context) error {
+	w.autoscaling.Pass()
+	clusters, err := w.db.Clusters(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range clusters {
+		for vm, name := range w.autoscaling.Waiting("ovks-" + c.ShortID + "-control-plane") {
+			w.mu.Lock()
+			played := w.played[vm]
+			w.played[vm] = true
+			if !played && w.breaks > 0 {
+				w.breaks--
+				w.broken[vm] = true
+			}
+			broken := w.broken[vm]
+			w.mu.Unlock()
+			if played {
+				continue
+			}
+			key := []byte(vm.String())
+			turn, err := w.db.ClaimNode(ctx, store.NodeClaim{VMID: vm, ClusterID: c.ID, Name: name, LifecycleState: "Pending:Wait", KeyHash: key})
+			if errors.Is(err, store.ErrClusterClosed) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			// what internal/bootstrap does when the VM with the role is gone
+			if turn.InitVM != nil && !w.autoscaling.Exists(*turn.InitVM) {
+				if err := w.db.ReleaseInit(ctx, c.ID, *turn.InitVM); err != nil {
+					return err
+				}
+				if turn, err = w.db.ClaimNode(ctx, store.NodeClaim{VMID: vm, ClusterID: c.ID, Name: name, LifecycleState: "Pending:Wait", KeyHash: key}); err != nil {
+					return err
+				}
+			}
+			if turn.Action != openapi.BootstrapActionInit {
+				return errors.New("the first node does not get the init role")
+			}
+			report := store.NodeReport{VMID: vm, KeyHash: key, State: openapi.NodeReportStateSucceeded, Message: "done"}
+			if broken {
+				report.State, report.Message = openapi.NodeReportStateFailed, "kubeadm init: no disk space"
+			}
+			if err := w.db.ReportNode(ctx, report); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// drive makes passes over a cluster until it has the status; "" is gone. Every pass has a new
+// death to die if left is set, and a controller of its own after it.
+func (w *world) drive(t *testing.T, id uuid.UUID, want openapi.ClusterStatus) {
+	t.Helper()
+	c := w.controller(t)
+	for range 60 {
+		row := w.row(t, id)
+		if row == nil && want == "" || row != nil && row.Status == want {
+			return
+		}
+		if row == nil {
+			t.Fatalf("the cluster is gone, not %s", want)
+		}
+		ctx, kill := context.WithCancel(t.Context())
+		w.death.mu.Lock()
+		w.death.kill = kill
+		w.death.mu.Unlock()
+		_, err := c.Pass(ctx, id)
+		if ctx.Err() != nil {
+			c = w.controller(t)
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Logf("a pass: %v", err)
+		}
+		kill()
+		if err := w.play(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := w.row(t, id)
+	steps, _ := w.db.ClusterSteps(t.Context(), id)
+	for _, s := range steps[id] {
+		t.Logf("%s %s %s", s.Step, s.State, text(s.Message))
+	}
+	t.Fatalf("the cluster is %v and does not become %q\n%s", row.Status, want, w.logs)
+}
+
+func (w *world) remove(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	if _, err := w.db.DeleteCluster(t.Context(), id, "admin@internal"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// objects is what is there of all clusters.
+func (w *world) objects() []string { return append(w.autoscaling.Objects(), w.ovn.Objects()...) }
+
+// expect compares the objects with the ones a cluster has.
+func (w *world) expect(t *testing.T, id uuid.UUID, secured bool) {
+	t.Helper()
+	got := w.objects()
+	prefix := "ovks-" + id.String()[:8]
+	want := []string{"launch template " + prefix + "-control-plane", "group " + prefix + "-control-plane", "instance", "floating IP"}
+	for _, kind := range []string{"load balancer ", "listener ", "pool ", "health monitor"} {
+		want = append(want, strings.TrimSuffix(kind+prefix+"-api", ""))
+	}
+	if secured {
+		want = append(want, "security group "+prefix+"-nodes", "security group "+prefix+"-control-plane")
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d objects, not %d:\n%s", len(got), len(want), strings.Join(got, "\n"))
+	}
+	for _, w := range want {
+		w = strings.Replace(w, "health monitor"+prefix+"-api", "health monitor", 1)
+		if !slices.ContainsFunc(got, func(g string) bool { return strings.HasPrefix(g, w) }) {
+			t.Errorf("no %s:\n%s", w, strings.Join(got, "\n"))
+		}
+	}
+}
+
+func (w *world) empty(t *testing.T) {
+	t.Helper()
+	if left := w.objects(); len(left) > 0 {
+		t.Fatalf("left behind:\n%s", strings.Join(left, "\n"))
+	}
+}
+
+// The service may die at any call to another service, before or after it is carried out.
+func TestKilledAtEveryCall(t *testing.T) {
+	const shards = 3 // side by side, each with every third call
+	for _, name := range []string{"create", "delete"} {
+		for _, after := range []bool{true, false} {
+			for shard := range shards {
+				t.Run(fmt.Sprintf("%s/%t/%d", name, after, shard), func(t *testing.T) {
+					t.Parallel()
+					w := start(t)
+					w.ovn.Change(w.network, map[string]any{"port_security_enabled": true})
+					w.death.after = after
+					for n := shard + 1; ; n += shards {
+						id := w.cluster(t, "prod")
+						// the first instance has tokens of its own to get
+						w.engine.ExpireTokens()
+						w.ovn.ExpireTokens()
+						survived := false
+						if name == "create" {
+							survived = w.driveMortal(t, id, openapi.ClusterStatusACTIVE, n)
+						} else {
+							w.drive(t, id, openapi.ClusterStatusACTIVE)
+						}
+						w.expect(t, id, true)
+						w.remove(t, id)
+						if name == "delete" {
+							survived = w.driveMortal(t, id, "", n)
+						} else {
+							w.drive(t, id, "")
+						}
+						w.empty(t)
+						if survived {
+							if n < 20 {
+								t.Errorf("only %d calls", n)
+							}
+							t.Logf("less than %d calls", n)
+							return
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// driveMortal is drive with a controller that dies at its nth call. It returns true when there were
+// not so many.
+func (w *world) driveMortal(t *testing.T, id uuid.UUID, want openapi.ClusterStatus, n int) bool {
+	t.Helper()
+	w.death.mu.Lock()
+	w.death.left = n
+	w.death.mu.Unlock()
+	w.drive(t, id, want)
+	w.death.mu.Lock()
+	defer w.death.mu.Unlock()
+	survived := w.death.left > 0
+	w.death.left = 0
+	return survived
+}

@@ -1,0 +1,17 @@
+# The values of the Cilium chart; `make addons` renders cilium.yaml with them.
+# VXLAN: the traffic of the pods has the addresses of the nodes, so the port security of OVN lets
+# it through. The MTU comes from the interface of the node, less the header of VXLAN.
+kubeProxyReplacement: false
+routingMode: tunnel
+tunnelProtocol: vxlan
+# the pod network of kubeadm: the manifests are the same for all clusters
+ipam:
+  mode: kubernetes
+# without them there is nothing with a key in the manifests
+hubble:
+  enabled: false
+envoy:
+  enabled: false
+# one control plane node is enough for a cluster to start
+operator:
+  replicas: 1

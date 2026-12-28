@@ -18,8 +18,12 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 )
 
+// otherClusters are the methods this test does not need.
+type otherClusters interface{ Clusters }
+
 // oneCluster is a store with one cluster.
 type oneCluster struct {
+	otherClusters
 	cluster  store.Cluster
 	secret   secret.Text
 	events   []store.Event
@@ -58,11 +62,8 @@ func TestCreateKubeconfig(t *testing.T) {
 	}
 	h := info(true, nil)
 	h.Clusters = clusters
-	asUser := map[string]Authenticator{"userToken": func(r *http.Request) (*http.Request, error) {
-		return r.WithContext(WithUser(r.Context(), "admin@internal")), nil
-	}}
 	var logs strings.Builder
-	handler := newTest(t, &logs, asUser, h)
+	handler := newTest(t, &logs, asUser(), h)
 	path := "/v1/clusters/" + clusters.cluster.ID.String() + "/kubeconfig"
 
 	if answer := call(t, handler, http.MethodPost, path, "{}"); answer.Code != http.StatusConflict {

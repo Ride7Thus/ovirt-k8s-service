@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -31,7 +32,10 @@ const (
 )
 
 // Cluster is the API of a cluster.
-type Cluster struct{ api kubernetes.Interface }
+type Cluster struct {
+	api     kubernetes.Interface
+	objects dynamic.Interface
+}
 
 // Connect makes a client with a certificate of its own. Nothing is sent yet. The group has all
 // rights without a binding, which the service needs before there is any.
@@ -40,17 +44,22 @@ func Connect(endpoint string, authorities *pki.Bundle) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	api, err := kubernetes.NewForConfig(&rest.Config{
+	config := &rest.Config{
 		Host: endpoint, Timeout: timeout, UserAgent: "ovirt-k8s-service",
 		TLSClientConfig: rest.TLSClientConfig{
 			CAData:   []byte(authorities.CACertificate()),
 			CertData: []byte(client.Certificate), KeyData: []byte(client.Key.Reveal()),
 		},
-	})
+	}
+	api, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return nil, fmt.Errorf("the client of the Kubernetes API: %w", err)
 	}
-	return &Cluster{api: api}, nil
+	objects, err := dynamic.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("the client of the Kubernetes API: %w", err)
+	}
+	return &Cluster{api: api, objects: objects}, nil
 }
 
 // BootstrapToken lets one node join a cluster.
