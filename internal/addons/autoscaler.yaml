@@ -1,0 +1,79 @@
+# The rights of cluster-autoscaler 1.37, as in its examples. It runs beside ovirt-k8s-service and
+# signs in with a certificate.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: "ovks:cluster-autoscaler"
+rules:
+  - apiGroups: ["", "events.k8s.io"]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [pods/status]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, update]
+  - apiGroups: [""]
+    resources: [namespaces, pods, services, replicationcontrollers, persistentvolumeclaims, persistentvolumes]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [statefulsets, replicasets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch]
+  - apiGroups: [resource.k8s.io]
+    resources: [deviceclasses, resourceslices, resourceclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses, csinodes, csidrivers, csistoragecapacities, volumeattachments]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: "ovks:cluster-autoscaler"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: "ovks:cluster-autoscaler"
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: "ovks:cluster-autoscaler"
+---
+# its state, in the ConfigMap cluster-autoscaler-status
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: "ovks:cluster-autoscaler"
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create, list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [cluster-autoscaler-status]
+    verbs: [get, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: "ovks:cluster-autoscaler"
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: "ovks:cluster-autoscaler"
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: "ovks:cluster-autoscaler"

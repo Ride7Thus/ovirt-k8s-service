@@ -173,6 +173,40 @@ func (p *pass) judge(ctx context.Context, g *store.NodeGroup, ready int, updatin
 	return p.Store.SetNodeGroupStatus(ctx, g, status, stored, short, event)
 }
 
+// removeChosen deletes the VMs the cluster-autoscaler has chosen, before the size of the group is
+// compared: with a smaller size and those VMs still there the group would choose others.
+func (p *pass) removeChosen(ctx context.Context, now *autoscaling.Group, m machines) error {
+	for _, vm := range m.group.Leaving {
+		instance, err := p.Autoscaling.Instance(ctx, vm)
+		if clients.IsNotFound(err) {
+			if err := p.Store.ForgetLeaving(ctx, m.group, vm); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		p.busy = true
+		if instance.TerminationRequested != nil || leaving(instance) {
+			continue
+		}
+		smaller := now.DesiredCapacity > int(m.desired)
+		if smaller && now.MinSize > int(m.minimum) {
+			if *now, err = p.Autoscaling.UpdateGroup(ctx, now.ID, autoscaling.GroupUpdate{MinSize: new(int(m.minimum))}); err != nil {
+				return err
+			}
+		}
+		if err := p.Autoscaling.DeleteInstance(ctx, vm, autoscaling.DeleteInstanceParams{DecrementDesiredCapacity: &smaller}); err != nil {
+			return err
+		}
+		if smaller {
+			now.DesiredCapacity--
+		}
+	}
+	return nil
+}
+
 // settings gives the nodes the labels and taints of the group, and takes away the former ones. New
 // nodes come with them, or with the ones of before.
 func (p *pass) settings(ctx context.Context, api Kubernetes, seen []kube.Node, g *store.NodeGroup, instances map[uuid.UUID]autoscaling.Instance) error {

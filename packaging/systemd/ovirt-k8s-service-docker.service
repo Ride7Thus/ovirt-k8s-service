@@ -18,7 +18,7 @@ ExecStart=/usr/bin/docker run --rm --name ovirt-k8s-service --pull never --netwo
     --volume /etc/ovirt-k8s-service:/etc/ovirt-k8s-service:ro,z \
     --volume /etc/pki/ovirt-k8s-service:/etc/pki/ovirt-k8s-service:ro,z \
     --volume /run/ovirt-k8s-service:/run/ovirt-k8s-service:ro,z \
-    --user ${SERVICE_UID}:${SERVICE_GID} --read-only \
+    --user ${SERVICE_UID}:${SERVICE_GID} --read-only --tmpfs /tmp \
     --security-opt no-new-privileges --cap-drop ALL \
     ${IMAGE}
 ExecStop=/usr/bin/docker stop -t 30 ovirt-k8s-service

@@ -22,7 +22,8 @@ dnf -q -y install rpm-build systemd-rpm-macros tar gzip >/dev/null
 rm -rf "$top"
 mkdir -p "$top/SOURCES"
 tar -czf "$top/SOURCES/$name-$version.tar.gz" --transform "s,^,$name-$version/," \
-    dist/ovks-server dist/ovks-node packaging README.md LICENSE AUTHORS
+    dist/ovks-server dist/ovks-node dist/cluster-autoscaler internal/autoscaler/protos/LICENSE \
+    packaging README.md LICENSE AUTHORS
 image=
 if [ -e "dist/image-$arch.tar" ]; then
     cp "dist/image-$arch.tar" "$top/SOURCES/image.tar"

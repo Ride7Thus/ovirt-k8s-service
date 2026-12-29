@@ -23,6 +23,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/auth"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/autoscaler"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/bootstrap"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
@@ -157,7 +158,8 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	}
 	if services.Autoscaling != nil && services.Engine != nil && services.OVN != nil {
 		work = append(work, controller.New(database, services.Autoscaling, services.Engine, services.OVN,
-			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes}, logger).Run)
+			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes}, logger).Run,
+			autoscaler.New(database, services.Autoscaling, autoscaler.Settings(cfg.Autoscaler), logger).Run)
 	} else {
 		logger.Warn("nothing is done for the clusters: a service this one needs is not configured")
 	}

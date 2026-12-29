@@ -413,6 +413,9 @@ func (e VolumeStatus) Valid() bool {
 	}
 }
 
+// Autoscaling By default false. `desired_size` follows the pods, from `min_size` to `max_size`: a cluster-autoscaler adds nodes for pods without room and removes nodes that are hardly used. Nobody else can set it then.
+type Autoscaling = bool
+
 // AutoscalingMessage A message of ovirt-autoscaling, in the format of AWS. A lifecycle action has `LifecycleTransition`, any other message has `Event`; fields not listed here are ignored.
 type AutoscalingMessage struct {
 	AutoScalingGroupID *openapi_types.UUID `json:"AutoScalingGroupId,omitempty"`
@@ -855,6 +858,8 @@ type NodeRole string
 
 // NodeGroup defines model for NodeGroup.
 type NodeGroup struct {
+	// Autoscaling `desired_size` follows the pods
+	Autoscaling        bool               `json:"autoscaling"`
 	AutoscalingGroupID *string            `json:"autoscaling_group_id"`
 	ClusterID          openapi_types.UUID `json:"cluster_id"`
 	CPU                int32              `json:"cpu"`
@@ -902,6 +907,9 @@ type NodeGroup struct {
 
 // NodeGroupCreate defines model for NodeGroupCreate.
 type NodeGroupCreate struct {
+	// Autoscaling By default false. `desired_size` follows the pods, from `min_size` to `max_size`: a cluster-autoscaler adds nodes for pods without room and removes nodes that are hardly used. Nobody else can set it then.
+	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
+
 	// CPU vCPUs
 	CPU int32 `json:"cpu"`
 
@@ -936,8 +944,10 @@ type NodeGroupStatus string
 
 // NodeGroupUpdate What is left out stays as it is; labels and taints are replaced as a whole.
 type NodeGroupUpdate struct {
-	CPU        *int32 `json:"cpu,omitempty"`
-	DiskSizeGb *int32 `json:"disk_size_gb,omitempty"`
+	// Autoscaling By default false. `desired_size` follows the pods, from `min_size` to `max_size`: a cluster-autoscaler adds nodes for pods without room and removes nodes that are hardly used. Nobody else can set it then.
+	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
+	CPU         *int32       `json:"cpu,omitempty"`
+	DiskSizeGb  *int32       `json:"disk_size_gb,omitempty"`
 
 	// Labels Labels of the Kubernetes nodes. Keys of kubernetes.io and k8s.io are reserved but for node.kubernetes.io, kubelet.kubernetes.io, topology.kubernetes.io/region and topology.kubernetes.io/zone.
 	Labels   *NodeLabels `json:"labels,omitempty"`

@@ -22,6 +22,8 @@ TEST_RPM_IMAGE := localhost/ovirt-k8s-service-test-rpm
 HELM_IMAGE ?= docker.io/alpine/helm:3.22.2
 # the oldest one an engine comes with, and the newest
 PG_VERSIONS := 12 18
+AUTOSCALER_VERSION := $(shell sed -n 's/^ARG AUTOSCALER_IMAGE=.*:v\(.*\)@.*/\1/p' container/Containerfile)
+HOST_ARCH := $(shell uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 # where the neighbours are checked out, for contracts-sync
 NEIGHBOURS ?= ..
 OAPI_CODEGEN := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.9.0
@@ -90,9 +92,13 @@ fmt: ## Format the Go code
 test: ## Unit tests with the race detector
 	$(call run,$(GO_IMAGE)) go test -race ./...
 
-test-kubernetes: ## Tests of the certificates and the nodes, with a real kubeadm and Kubernetes API
-	$(call run,-e OVKS_TEST_KUBERNETES=/cache/kubernetes-1.37.4 $(GO_IMAGE)) sh -euc \
-		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki ./internal/bootstrap ./internal/addons ./internal/kube'
+# the program of the official image
+dist/cluster-autoscaler-$(AUTOSCALER_VERSION)-%/cluster-autoscaler:
+	$(ENGINE) build --platform linux/$* --target autoscaler --output type=local,dest=$(@D) -f container/Containerfile .
+
+test-kubernetes: dist/cluster-autoscaler-$(AUTOSCALER_VERSION)-$(HOST_ARCH)/cluster-autoscaler ## Tests with a real kubeadm, Kubernetes API and cluster-autoscaler
+	$(call run,-e OVKS_TEST_AUTOSCALER=/work/$< -e OVKS_TEST_KUBERNETES=/cache/kubernetes-1.37.4 $(GO_IMAGE)) sh -euc \
+		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki ./internal/bootstrap ./internal/addons ./internal/kube ./internal/autoscaler'
 
 TEST_DB ?= ./internal/store ./internal/bootstrap ./internal/controller ./internal/enginelog ./internal/httpapi ./internal/setup ./internal/volumes
 test-db: $(PG_VERSIONS:%=test-db-%) ## Tests of the database, with PostgreSQL $(PG_VERSIONS)
@@ -107,7 +113,8 @@ test-db-%:
 	$(call run,--network container:$$pg -e OVKS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1/postgres \
 		$(GO_IMAGE)) go test -race -count=1 $(TEST_DB)
 
-build: ## Static binaries in dist/ (GOARCH=amd64 to cross-build)
+build: dist/cluster-autoscaler-$(AUTOSCALER_VERSION)-$(or $(GOARCH),$(HOST_ARCH))/cluster-autoscaler ## Static binaries in dist/ (GOARCH=amd64 to cross-build)
+	cp $< dist/cluster-autoscaler
 	$(call run,$(GO_IMAGE)) sh -euc 'mkdir -p dist; for c in $(CMDS); do \
 		CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$$c ./cmd/$$c; done'
 

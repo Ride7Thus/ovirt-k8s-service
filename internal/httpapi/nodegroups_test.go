@@ -85,6 +85,13 @@ func TestNodeGroups(t *testing.T) {
 	contains(t, s.send(t, 422, patch, path, `{"scaling":{"max_size":3}}`), `"field":"scaling.desired_size"`)
 	contains(t, s.send(t, 200, get, path, ""), `"max_size":5`)
 
+	contains(t, s.send(t, 200, get, path, ""), `"autoscaling":false`)
+	contains(t, s.send(t, 200, patch, path, `{"autoscaling":true,"scaling":{"desired_size":3}}`), `"autoscaling":true`, `"desired_size":3`)
+	contains(t, s.send(t, 422, patch, path, `{"scaling":{"desired_size":4}}`), `"field":"scaling.desired_size"`, "follows the pods")
+	contains(t, s.send(t, 200, patch, path, `{"scaling":{"max_size":2}}`), `"desired_size":2`, `"max_size":2`)
+	contains(t, s.send(t, 200, patch, path, `{"scaling":{"min_size":4,"max_size":6}}`), `"desired_size":4`, `"min_size":4`)
+	contains(t, s.send(t, 422, patch, path, `{"scaling":{"min_size":7}}`), "scaling")
+	contains(t, s.send(t, 200, patch, path, `{"autoscaling":false,"scaling":{"desired_size":5}}`), `"autoscaling":false`, `"desired_size":5`)
 	contains(t, s.send(t, 202, remove, path, ""), "DELETING")
 	contains(t, s.send(t, 202, remove, path+"?force=true", ""), "DELETING")
 	contains(t, s.send(t, 409, patch, path, `{"cpu":1}`), "is being deleted")

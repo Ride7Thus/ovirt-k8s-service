@@ -23,7 +23,8 @@ Name:           ovirt-k8s-service
 Version:        %{ks_version}
 Release:        %{ks_release}%{?dist}
 Summary:        Kubernetes clusters in oVirt
-License:        GPLv2+
+# cluster-autoscaler is under ASL 2.0
+License:        GPLv2+ and ASL 2.0
 URL:            https://github.com/Ride7Thus/ovirt-k8s-service
 Source0:        %{name}-%{version}.tar.gz
 ExclusiveArch:  x86_64 aarch64
@@ -31,6 +32,7 @@ ExclusiveArch:  x86_64 aarch64
 BuildRequires:  systemd-rpm-macros
 Requires:       %{name}-common = %{version}-%{release}
 Provides:       %{name}-runtime = %{version}-%{release}
+Provides:       bundled(cluster-autoscaler) = 1.37.0
 Conflicts:      %{name}-podman
 Conflicts:      %{name}-docker
 
@@ -75,6 +77,8 @@ not on the engine host or the hypervisors.
 
 %install
 install -D -m 0755 dist/ovks-server %{buildroot}%{_bindir}/ovks-server
+install -D -m 0755 dist/cluster-autoscaler %{buildroot}%{_libexecdir}/%{name}/cluster-autoscaler
+cp internal/autoscaler/protos/LICENSE LICENSE.cluster-autoscaler
 install -D -m 0644 packaging/systemd/%{name}.service %{buildroot}%{_unitdir}/%{name}.service
 
 sed -i 's|@IMAGE@|%{ks_image}|' packaging/%{name}-setup
@@ -160,8 +164,9 @@ fi
 %systemd_postun ovks-node.service
 
 %files
-%license LICENSE
+%license LICENSE LICENSE.cluster-autoscaler
 %{_bindir}/ovks-server
+%{_libexecdir}/%{name}/cluster-autoscaler
 %{_unitdir}/%{name}.service
 
 %files common

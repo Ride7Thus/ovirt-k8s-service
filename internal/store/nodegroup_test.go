@@ -212,3 +212,62 @@ func TestNodeGroups(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The sizes of a cluster-autoscaler.
+func TestAutoscaling(t *testing.T) {
+	t.Parallel()
+	s := migrated(t)
+	ctx, id := t.Context(), s.addCluster(t, "prod")
+	g := &NodeGroup{ClusterID: id, Name: "g", MinSize: 1, DesiredSize: 2, MaxSize: 4, CPU: 1, MemoryGB: 1, DiskSizeGB: 1, Autoscaling: true}
+	fixed := &NodeGroup{ClusterID: id, Name: "fixed", DesiredSize: 2, MaxSize: 4, CPU: 1, MemoryGB: 1, DiskSizeGB: 1}
+	for _, row := range []*NodeGroup{g, fixed} {
+		if err := s.AddNodeGroup(ctx, row, "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	check := func(what string, err, wanted error, size int32, leaving ...uuid.UUID) {
+		t.Helper()
+		row, failed := s.NodeGroup(ctx, g.ID)
+		if failed != nil {
+			t.Fatal(failed)
+		}
+		if !errors.Is(err, wanted) || row.DesiredSize != size || !slices.Equal(row.Leaving, leaving) {
+			t.Errorf("%s: %v, %d nodes, %v", what, err, row.DesiredSize, row.Leaving)
+		}
+	}
+	s.touched(t, id)
+	check("two more", s.ScaleNodeGroup(ctx, g.ID, 2), nil, 4)
+	if !s.touched(t, id) {
+		t.Error("the controller does not look")
+	}
+	check("too many", s.ScaleNodeGroup(ctx, g.ID, 1), ErrSize, 4)
+	check("nodes go", s.RemoveNodes(ctx, g.ID, []uuid.UUID{a, b}), nil, 2, a, b)
+	check("one of them again", s.RemoveNodes(ctx, g.ID, []uuid.UUID{b, c}), nil, 1, a, b, c)
+	check("too few", s.RemoveNodes(ctx, g.ID, []uuid.UUID{uuid.New()}), ErrSize, 1, a, b, c)
+	check("nothing new", s.RemoveNodes(ctx, g.ID, []uuid.UUID{a}), nil, 1, a, b, c)
+	check("one is gone", s.ForgetLeaving(ctx, g, b), nil, 1, a, c)
+	if err := s.ScaleNodeGroup(ctx, fixed.ID, 1); !errors.Is(err, ErrNotAutoscaled) {
+		t.Error(err)
+	}
+	if err := s.RemoveNodes(ctx, uuid.New(), nil); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
+	}
+	s.set(t, &NodeGroup{ID: g.ID}, "status", openapi.NodeGroupStatusDELETING)
+	check("deleted", s.ScaleNodeGroup(ctx, g.ID, 1), ErrGroupClosed, 1, a, c)
+	events, err := s.Events(ctx, id, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	for _, e := range events {
+		if e.Reason == "NodeGroupScaled" {
+			told = append(told, e.Message)
+		}
+	}
+	if want := []string{
+		"g: from 2 to 1 nodes, for nodes that are hardly used", "g: from 4 to 2 nodes, for nodes that are hardly used", "g: from 2 to 4 nodes, for pods without room",
+	}; !slices.Equal(told, want) {
+		t.Errorf("%q", told)
+	}
+}

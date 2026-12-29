@@ -18,6 +18,15 @@ fail() {
     exit 1
 }
 status() { curl -s -o /dev/null -w '%{http_code}' --cacert /etc/pki/ovirt-engine/apache-ca.pem "$@" || :; }
+# the program is there, of this architecture, and there is a place for its files: without a cluster
+# it only complains
+autoscaler() {
+    local run= said
+    [ "$1" = package ] || run="podman exec $name"
+    said=$($run /usr/libexec/$name/cluster-autoscaler 2>&1 || :)
+    [[ $said = *'in-cluster config'* ]] || fail "$1: cluster-autoscaler: $said"
+    [ "$1" = package ] || $run test -w /tmp || fail "$1: /tmp cannot be written"
+}
 # the service answers through the Apache, and lets nobody in without a token
 serves() {
     for _ in $(seq 60); do
@@ -25,6 +34,7 @@ serves() {
             [ "$(status $api/v1/clusters)" = 401 ] || fail "$1: open without a token"
             [ "$(status -H 'X-Auth-Token: x' $api/v1/clusters)" = 502 ] || fail "$1: no engine, and no 502"
             systemctl is-enabled -q $name || [ "$1" = podman ] || fail "$1: not enabled"
+            autoscaler "$1"
             echo "$1: serves"
             return
         fi

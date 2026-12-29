@@ -20,7 +20,10 @@ import (
 )
 
 // ProviderID is how Kubernetes names the VM of a node.
-func ProviderID(vm uuid.UUID) string { return "ovirt://" + vm.String() }
+func ProviderID(vm uuid.UUID) string { return ProviderScheme + vm.String() }
+
+// ProviderScheme is what every ProviderID begins with.
+const ProviderScheme = "ovirt://"
 
 // Ready asks the API whether it can work: its etcd included.
 func (c *Cluster) Ready(ctx context.Context) error {

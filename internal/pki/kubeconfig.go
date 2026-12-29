@@ -117,6 +117,25 @@ func (b *Bundle) AdminKubeconfig(cluster, server, user string, ttl time.Duration
 	if err != nil {
 		return secret.Text{}, time.Time{}, err
 	}
+	text, err := b.kubeconfig(cluster, server, user, client)
+	return text, client.ExpiresAt, err
+}
+
+// AutoscalerUser is the cluster-autoscaler of this service in the API of a cluster. The users of
+// oVirt have an @ in their names.
+const AutoscalerUser = userPrefix + "cluster-autoscaler"
+
+// AutoscalerKubeconfig issues the kubeconfig of the cluster-autoscaler. Its rights are in the cluster
+// (package addons).
+func (b *Bundle) AutoscalerKubeconfig(cluster, server string, ttl time.Duration) (secret.Text, error) {
+	client, err := b.ClientCertificate(AutoscalerUser, nil, ttl)
+	if err != nil {
+		return secret.Text{}, err
+	}
+	return b.kubeconfig(cluster, server, AutoscalerUser, client)
+}
+
+func (b *Bundle) kubeconfig(cluster, server, user string, client Client) (secret.Text, error) {
 	// unlike the user, the name of the entry has the cluster in it: kubectl merges the files of
 	// several clusters by these names
 	entry := user + "/" + cluster
@@ -131,9 +150,9 @@ func (b *Bundle) AdminKubeconfig(cluster, server, user string, ttl time.Duration
 		Clusters: []namedCluster{c}, Users: []namedUser{u}, Contexts: []namedContext{x},
 	})
 	if err != nil {
-		return secret.Text{}, time.Time{}, errors.New("the kubeconfig cannot be written")
+		return secret.Text{}, errors.New("the kubeconfig cannot be written")
 	}
-	return secret.New(string(data)), client.ExpiresAt, nil
+	return secret.New(string(data)), nil
 }
 
 func base64Of(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }

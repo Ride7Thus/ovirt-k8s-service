@@ -49,13 +49,19 @@ func (nothingStored) AddClusterSecret(_ context.Context, _ uuid.UUID, _ string, 
 // Start starts the API and waits until it is ready. The test is skipped without the programs.
 func Start(t *testing.T) *Cluster {
 	t.Helper()
+	return StartFor(t, nothingStored{}, uuid.New())
+}
+
+// StartFor is Start for a cluster that has its authorities in secrets.
+func StartFor(t *testing.T, secrets pki.Secrets, cluster uuid.UUID) *Cluster {
+	t.Helper()
 	programs := os.Getenv(programsEnv)
 	if programs == "" {
 		t.Skip(programsEnv + " is not set: run make test-kubernetes")
 	}
 	c := &Cluster{programs: programs, dir: t.TempDir()}
 	var err error
-	if c.Bundle, err = pki.Ensure(t.Context(), nothingStored{}, uuid.New()); err != nil {
+	if c.Bundle, err = pki.Ensure(t.Context(), secrets, cluster); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range c.Bundle.ControlPlaneFiles() {

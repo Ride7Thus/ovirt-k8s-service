@@ -143,6 +143,11 @@ func (p *pass) resize(ctx context.Context, group uuid.UUID, m machines) error {
 	if err != nil {
 		return err
 	}
+	if m.group != nil {
+		if err := p.removeChosen(ctx, &now, m); err != nil {
+			return err
+		}
+	}
 	if now.MinSize == int(m.minimum) && now.DesiredCapacity == int(m.desired) && now.MaxSize == int(m.maximum) {
 		return nil
 	}

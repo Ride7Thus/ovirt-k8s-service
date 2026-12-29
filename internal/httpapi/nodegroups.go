@@ -50,8 +50,8 @@ func (h handlers) answerGroups(ctx context.Context, cluster uuid.UUID, rows ...s
 		g := openapi.NodeGroup{
 			ID: row.ID, ClusterID: row.ClusterID, Name: row.Name, Os: row.OS,
 			KubernetesVersion: row.KubernetesVersion, PlatformVersion: row.Patch, Status: row.Status, StatusReason: row.StatusReason,
-			Scaling: openapi.Scaling{MinSize: row.MinSize, DesiredSize: row.DesiredSize, MaxSize: row.MaxSize},
-			CPU:     row.CPU, MemoryGb: row.MemoryGB, DiskSizeGb: row.DiskSizeGB,
+			Scaling: openapi.Scaling{MinSize: row.MinSize, DesiredSize: row.DesiredSize, MaxSize: row.MaxSize}, Autoscaling: row.Autoscaling,
+			CPU: row.CPU, MemoryGb: row.MemoryGB, DiskSizeGb: row.DiskSizeGB,
 			// null is not in the contract
 			Labels: openapi.NodeLabels{}, Taints: append(openapi.Taints{}, row.Taints...),
 			OvirtClusterID: row.OvirtClusterID, VnicProfileID: row.VnicProfileID,
@@ -127,6 +127,9 @@ func (h handlers) CreateNodeGroup(ctx context.Context, request openapi.CreateNod
 		MaxSize: body.Scaling.MaxSize, CPU: body.CPU, MemoryGB: body.MemoryGb, DiskSizeGB: body.DiskSizeGb,
 		OvirtClusterID: body.OvirtClusterID, VnicProfileID: body.VnicProfileID,
 	}
+	if body.Autoscaling != nil {
+		row.Autoscaling = *body.Autoscaling
+	}
 	if body.Os != nil {
 		row.OS = *body.Os
 		version, err := h.Clusters.Version(ctx, cluster.KubernetesVersion)
@@ -174,10 +177,21 @@ func (h handlers) UpdateNodeGroup(ctx context.Context, request openapi.UpdateNod
 	}
 	row, err := h.Clusters.ChangeNodeGroup(ctx, request.NodeGroupID, user, func(row *store.NodeGroup) error {
 		body := request.Body
+		follows := row.Autoscaling
+		if body.Autoscaling != nil {
+			row.Autoscaling = *body.Autoscaling
+		}
+		follows = follows && row.Autoscaling
 		if s := body.Scaling; s != nil {
+			if follows && s.DesiredSize != nil && *s.DesiredSize != row.DesiredSize {
+				return invalid("scaling.desired_size", "follows the pods: turn autoscaling off to set it")
+			}
 			assign(&row.MinSize, s.MinSize)
 			assign(&row.DesiredSize, s.DesiredSize)
 			assign(&row.MaxSize, s.MaxSize)
+			if follows && row.MinSize <= row.MaxSize {
+				row.DesiredSize = min(max(row.DesiredSize, row.MinSize), row.MaxSize)
+			}
 			// what was left out counts too
 			if errs := validation.Scaling(openapi.Scaling{MinSize: row.MinSize, DesiredSize: row.DesiredSize, MaxSize: row.MaxSize}); len(errs) > 0 {
 				return errs

@@ -113,6 +113,27 @@ WebAdmin; `POST /v1/tokens` gives one for a user name and a password. The user m
 `[AUTH] admin-role-id`. The service asks the REST API of the engine as that user, so it needs no SSO
 client of its own.
 
+## Autoscaling
+
+With `"autoscaling": true` (in the UI: the checkbox of the node group) the size of a node group
+follows the pods, from `min_size` to `max_size`; `min_size` may be 0. The service runs the
+[cluster-autoscaler](https://github.com/kubernetes/autoscaler) of Kubernetes for it, one process for
+each cluster that has such a node group, beside itself and not in the cluster. It comes with the
+package and the image.
+
+- **More nodes** come when a pod waits because no node has room for it: what counts are the
+  `requests` of the pods, not the load. Without `requests` nothing is ever too full.
+- **A node goes** when for 10 minutes (`[CLUSTER_AUTOSCALER] scale-down-after`) less than half of it
+  is requested and its pods fit on other nodes. It is drained first.
+- A node **stays** as long as it has a pod that nothing would start again, a pod of `kube-system`
+  without a PodDisruptionBudget (not counting DaemonSets), or one with the annotation
+  `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`.
+- While the nodes of a group are replaced after a change or an upgrade, none is removed for being idle.
+
+Nobody else can set `desired_size` of such a group. In the cluster the ConfigMap
+`cluster-autoscaler-status` of `kube-system` and the events of the waiting pods tell what the
+cluster-autoscaler thinks.
+
 ## Snapshots of the nodes
 
 **Do not make snapshots of the VMs of the clusters**, and leave these VMs out of backup software that
@@ -135,8 +156,8 @@ origin `ovirt-k8s-service` and the VM or the oVirt cluster it is about:
 
 | Severity | Events |
 |---|---|
-| normal | a cluster or a node group is created, changed, ready, deleted; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
-| warning | the API of a cluster does not answer; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; a persistent volume cannot be detached from a VM |
+| normal | a cluster or a node group is created, changed, scaled, ready, deleted; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
+| warning | the API of a cluster does not answer; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM |
 | error | the creation of a cluster has failed; the only control plane node is about to be deleted |
 | alert | a second machine has asked for the configuration of a node |
 
@@ -172,6 +193,8 @@ written at every start.
 | `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |
 | | `username`, `password` or `password-file` | the ones of `ENGINE` | an account that may change the networks |
 | `NODES` | `drain-timeout` | `900` | seconds the pods of a worker that leaves have for moving; then it is deleted anyway |
+| `CLUSTER_AUTOSCALER` | `scale-down-after` | `600` | seconds a node must have been hardly used before it is removed, 60..86400 |
+| | `program` | `/usr/libexec/ovirt-k8s-service/cluster-autoscaler` | |
 | `VOLUMES` | `storage-domains` | | the storage domains of the engine for the persistent volumes of the clusters, separated by commas; without them no volumes can be made |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
 

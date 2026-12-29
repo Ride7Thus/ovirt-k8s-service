@@ -12,6 +12,12 @@ import (
 //go:embed cilium.yaml
 var Network []byte
 
+// Autoscaler gives the cluster-autoscaler of this service its rights, the ones of its release. It is
+// applied where a node group has autoscaling.
+//
+//go:embed autoscaler.yaml
+var Autoscaler []byte
+
 // Access gives the users with a kubeconfig of this service all rights. They end with this object.
 var Access = []byte(`apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

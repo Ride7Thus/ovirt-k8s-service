@@ -121,13 +121,17 @@ type NodeGroup struct {
 	MinSize           int32
 	DesiredSize       int32
 	MaxSize           int32
-	CPU               int32
-	MemoryGB          int32             `gorm:"column:memory_gb"`
-	DiskSizeGB        int32             `gorm:"column:disk_size_gb"`
-	Labels            map[string]string `gorm:"serializer:json;default:'{}'"`
-	Taints            []openapi.Taint   `gorm:"serializer:json;default:'[]'"`
-	OvirtClusterID    *uuid.UUID
-	VnicProfileID     *uuid.UUID
+	// Autoscaling: a cluster-autoscaler sets DesiredSize
+	Autoscaling bool
+	// Leaving are the VMs it has chosen to go, until they are gone; DesiredSize is without them
+	Leaving        []uuid.UUID `gorm:"serializer:json;default:'[]'"`
+	CPU            int32
+	MemoryGB       int32             `gorm:"column:memory_gb"`
+	DiskSizeGB     int32             `gorm:"column:disk_size_gb"`
+	Labels         map[string]string `gorm:"serializer:json;default:'{}'"`
+	Taints         []openapi.Taint   `gorm:"serializer:json;default:'[]'"`
+	OvirtClusterID *uuid.UUID
+	VnicProfileID  *uuid.UUID
 	// RetiredLabels and RetiredTaints are what it once had and has no more
 	RetiredLabels []string        `gorm:"serializer:json;default:'[]'"`
 	RetiredTaints []openapi.Taint `gorm:"serializer:json;default:'[]'"`

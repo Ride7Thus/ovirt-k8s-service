@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -161,11 +162,92 @@ func (s *Store) changeNodeGroup(ctx context.Context, id uuid.UUID, change func(*
 		}
 		// it has its time for the new size
 		row.ShortSince = nil
-		return tx.Model(&row).Select("min_size", "desired_size", "max_size", "cpu", "memory_gb", "disk_size_gb", "labels", "taints",
+		return tx.Model(&row).Select("min_size", "desired_size", "max_size", "autoscaling", "cpu", "memory_gb", "disk_size_gb", "labels", "taints",
 			"retired_labels", "retired_taints", "kubernetes_version", "patch", "template_id",
 			"status", "status_reason", "short_since", "updated_at").Updates(row).Error
 	})
 	return &row, err
+}
+
+// What a cluster-autoscaler cannot have.
+var (
+	ErrNotAutoscaled = errors.New("the size of the node group is not set by an autoscaler")
+	ErrSize          = errors.New("the node group cannot have this size")
+)
+
+// ScaleNodeGroup changes the desired size for a cluster-autoscaler. ErrSize: it would not be between
+// the smallest and the largest one.
+func (s *Store) ScaleNodeGroup(ctx context.Context, id uuid.UUID, by int32) error {
+	return s.autoscale(ctx, id, func(row *NodeGroup) (string, error) {
+		row.DesiredSize += by
+		// it has its time for the new size
+		row.ShortSince = nil
+		if by > 0 {
+			return "for pods without room", nil
+		}
+		return "for the nodes that did not come", nil
+	})
+}
+
+// RemoveNodes has the controller delete these VMs, for a cluster-autoscaler. The size goes down in
+// the same transaction: else the group would replace them, or choose others to go. The ones that go
+// already do not count.
+func (s *Store) RemoveNodes(ctx context.Context, id uuid.UUID, vms []uuid.UUID) error {
+	return s.autoscale(ctx, id, func(row *NodeGroup) (string, error) {
+		for _, vm := range vms {
+			if !slices.Contains(row.Leaving, vm) {
+				row.Leaving = append(row.Leaving, vm)
+				row.DesiredSize--
+			}
+		}
+		return "for nodes that are hardly used", nil
+	})
+}
+
+func (s *Store) autoscale(ctx context.Context, id uuid.UUID, change func(*NodeGroup) (string, error)) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row NodeGroup
+		if err := lockNodeGroup(tx, id, &row); err != nil {
+			return err
+		}
+		if row.Status == openapi.NodeGroupStatusDELETING {
+			return ErrGroupClosed
+		}
+		if !row.Autoscaling {
+			return ErrNotAutoscaled
+		}
+		before := row.DesiredSize
+		why, err := change(&row)
+		if err != nil || row.DesiredSize == before {
+			return err
+		}
+		if row.DesiredSize < row.MinSize || row.DesiredSize > row.MaxSize {
+			return ErrSize
+		}
+		if err := tx.Model(&row).Select("desired_size", "leaving", "short_since", "updated_at").Updates(row).Error; err != nil {
+			return err
+		}
+		resource := row.ID.String()
+		if err := tx.Create(&Event{
+			ClusterID: row.ClusterID, Type: openapi.EventTypeNormal, Reason: "NodeGroupScaled", ResourceID: &resource,
+			Message: fmt.Sprintf("%s: from %d to %d nodes, %s", row.Name, before, row.DesiredSize, why),
+		}).Error; err != nil {
+			return err
+		}
+		return touch(tx, row.ClusterID)
+	})
+}
+
+// ForgetLeaving is for a VM of RemoveNodes that is gone.
+func (s *Store) ForgetLeaving(ctx context.Context, row *NodeGroup, vm uuid.UUID) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var now NodeGroup
+		if err := lockNodeGroup(tx, row.ID, &now); err != nil {
+			return err
+		}
+		now.Leaving = slices.DeleteFunc(now.Leaving, func(id uuid.UUID) bool { return id == vm })
+		return tx.Model(&now).Select("leaving").UpdateColumns(now).Error
+	})
 }
 
 // sameMachines tells whether the nodes of a can stay when it becomes b.

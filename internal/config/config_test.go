@@ -231,3 +231,21 @@ func TestStorageDomains(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoscaler(t *testing.T) {
+	load := func(key, value string) (config.Autoscaler, error) {
+		c, _, err := config.Load(t.TempDir(), t.TempDir(), []string{"OVIRT_K8S_SERVICE__CLUSTER_AUTOSCALER__" + key + "=" + value})
+		if err != nil {
+			return config.Autoscaler{}, err
+		}
+		return c.Autoscaler, nil
+	}
+	if a, err := load("SCALE_DOWN_AFTER", "120"); err != nil || a.ScaleDownAfter != 2*time.Minute || a.Program != "/usr/libexec/ovirt-k8s-service/cluster-autoscaler" {
+		t.Errorf("%v %+v", err, a)
+	}
+	for key, value := range map[string]string{"SCALE_DOWN_AFTER": "59", "PROGRAM": "cluster-autoscaler"} {
+		if _, err := load(key, value); err == nil {
+			t.Errorf("%s=%s is taken", key, value)
+		}
+	}
+}

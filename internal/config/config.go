@@ -49,6 +49,7 @@ type Config struct {
 	ProviderOVN ProviderOVN
 	Nodes       Nodes
 	Volumes     Volumes
+	Autoscaler  Autoscaler
 	Logging     Logging
 }
 
@@ -158,6 +159,13 @@ type Nodes struct {
 type Volumes struct {
 	// StorageDomains are the names of the ones they may be in; none: there are no volumes
 	StorageDomains []string
+}
+
+// Autoscaler is the cluster-autoscaler, one process for each cluster that needs it.
+type Autoscaler struct {
+	Program string
+	// ScaleDownAfter is how long a node is hardly used before it goes
+	ScaleDownAfter time.Duration
 }
 
 // Logging is the log of the service.
@@ -291,6 +299,21 @@ var settings = map[string]setter{
 		}
 		return nil
 	},
+	"cluster_autoscaler/program": func(c *Config, v string) error {
+		if !filepath.IsAbs(v) {
+			return errors.New("must be an absolute path")
+		}
+		c.Autoscaler.Program = v
+		return nil
+	},
+	"cluster_autoscaler/scale-down-after": func(c *Config, v string) error {
+		seconds, err := strconv.Atoi(v)
+		if err != nil || seconds < 60 || seconds > 86400 {
+			return errors.New("must be a number of seconds, 60..86400")
+		}
+		c.Autoscaler.ScaleDownAfter = time.Duration(seconds) * time.Second
+		return nil
+	},
 	"logging/level": func(c *Config, v string) error {
 		c.Logging.Level = v
 		return nil
@@ -321,6 +344,7 @@ func defaults() *Config {
 		Database:    Database{Schema: "ovirt_k8s_service", SecretKeyFile: filepath.Join(DefaultPKIDir, "keys", "secret.key")},
 		Logging:     Logging{Level: "info"},
 		Nodes:       Nodes{DrainTimeout: 15 * time.Minute},
+		Autoscaler:  Autoscaler{Program: "/usr/libexec/ovirt-k8s-service/cluster-autoscaler", ScaleDownAfter: 10 * time.Minute},
 	}
 }
 

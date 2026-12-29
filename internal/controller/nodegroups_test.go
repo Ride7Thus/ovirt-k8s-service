@@ -751,3 +751,49 @@ func TestTouched(t *testing.T) {
 		t.Error(err, known)
 	}
 }
+
+// The nodes a cluster-autoscaler has chosen go, and no others: however often the service dies.
+func TestChosenNodesGo(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "g", 4)
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.Autoscaling = true })
+	f.active(t, g.ID)
+	before := f.serve("g")
+	chosen := slices.Sorted(maps.Keys(maps.Collect(func(yield func(string, bool) bool) {
+		for vm := range before {
+			if !yield(vm.String(), true) {
+				return
+			}
+		}
+	})))[:2]
+	vms := []uuid.UUID{uuid.MustParse(chosen[0]), uuid.MustParse(chosen[1])}
+	if err := f.db.RemoveNodes(t.Context(), g.ID, vms); err != nil {
+		t.Fatal(err)
+	}
+	f.until(t, "forgotten", func() bool { return len(f.now(t, g.ID).Leaving) == 0 })
+	f.active(t, g.ID)
+	after := f.serve("g")
+	for vm := range before {
+		if _, stays := after[vm]; stays == slices.Contains(vms, vm) {
+			t.Errorf("%s: %t", vm, stays)
+		}
+	}
+	if len(after) != 2 || len(f.api.drained) != 2 {
+		t.Errorf("%d nodes, %d drained", len(after), len(f.api.drained))
+	}
+	// one goes and one comes at the same time
+	last := f.any(t, "g")
+	if err := f.db.RemoveNodes(t.Context(), g.ID, []uuid.UUID{last}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ScaleNodeGroup(t.Context(), g.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.until(t, "replaced", func() bool { return len(f.now(t, g.ID).Leaving) == 0 })
+	f.active(t, g.ID)
+	if now := f.serve("g"); len(now) != 2 || now[last] != "" {
+		t.Errorf("%v", now)
+	}
+	f.quiet(t, f.id)
+}
