@@ -32,7 +32,9 @@ chmod 0755 "$run"
 fqdn=$(setting ENGINE_FQDN)
 case $fqdn in
     ''|*[!A-Za-z0-9.-]*)
-        echo "warning: no ENGINE_FQDN in $conf: not the host of the engine? Set the addresses in /etc/$user" >&2
+        # on a host of its own `ovirt-k8s-service-setup host` sets the addresses
+        [ -e "/etc/$user/conf.d/30-host.conf" ] ||
+            echo "warning: no ENGINE_FQDN in $conf: not the host of the engine? Run $user-setup host" >&2
         fqdn= ;;
 esac
 if [ "$(setting ENGINE_PROXY_ENABLED)" = true ]; then

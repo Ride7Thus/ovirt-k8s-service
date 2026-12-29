@@ -1,5 +1,5 @@
 #!/bin/bash
-# `make test-rpm`: the packages on a made-up engine host, in a container that runs systemd. It has a
+# `make test-rpm`: the packages on a made-up engine host, and on a host of their own, in a container that runs systemd. It has a
 # PostgreSQL as engine-setup leaves it and the files of the engine the service reads; there is no
 # engine that answers.
 #   packaging/test-rpm.sh <version>
@@ -9,6 +9,7 @@ name=ovirt-k8s-service
 rpms=$(mktemp -d)
 cp "/work/dist/rpmbuild/RPMS/$(uname -m)"/*.rpm /work/dist/rpmbuild/RPMS/noarch/*.rpm "$rpms"
 api=https://engine.test/ovirt-k8s-service-api
+ca=/etc/pki/ovirt-engine/apache-ca.pem
 
 step() { echo "== $*"; }
 fail() {
@@ -17,7 +18,7 @@ fail() {
     journalctl --no-pager -o cat -n 30 -u $name -u $name-prepare | cut -c 1-300 >&2 || :
     exit 1
 }
-status() { curl -s -o /dev/null -w '%{http_code}' --cacert /etc/pki/ovirt-engine/apache-ca.pem "$@" || :; }
+status() { curl -s -o /dev/null -w '%{http_code}' --cacert $ca "$@" || :; }
 # the program is there, of this architecture, and there is a place for its files: without a cluster
 # it only complains
 autoscaler() {
@@ -135,5 +136,33 @@ packages
 [ ! -e /etc/systemd/system/multi-user.target.wants/$name.service ] || fail "still enabled"
 systemctl is-active -q httpd || fail "httpd does not run"
 [ "$(status $api/healthz)" = 404 ] || fail "Apache still has the proxy"
+
+step "a host of its own"
+# this container plays both hosts; the files of the engine are not here any more
+ca=/root/engine-ca.pem
+cp /etc/pki/ovirt-engine/ca.pem $ca
+mv /etc/ovirt-engine /root/engine-etc
+mv /etc/pki/ovirt-engine /root/engine-pki
+printf '<Location /ovirt-engine/api>\nRequire all denied\n</Location>\n' > /etc/httpd/conf.d/engine.conf
+systemctl reload httpd
+sed -i '0,/^host/s/^host/host    ovks            ovks            127.0.0.1\/32            md5\nhost/' $hba
+systemctl reload postgresql
+runuser -u postgres -- psql -q -c "CREATE ROLE ovks LOGIN PASSWORD 'ovks'" -c "CREATE DATABASE ovks OWNER ovks"
+separate() {
+    $name-setup host --engine-url https://engine.test/ovirt-engine --engine-ca-file $ca --public-host engine.test | tee /root/said
+    if grep WARNING /root/said; then fail "its own Apache is not trusted"; fi
+    echo ovks | $name-setup db --url postgresql://ovks@127.0.0.1/ovks
+}
+dnf -q -y install $name
+separate
+grep -q "public-ca-file = /etc/pki/$name/engine-ca.pem" /etc/$name/conf.d/30-host.conf || fail "$(cat /etc/$name/conf.d/30-host.conf)"
+systemctl start $name
+serves package
+if journalctl --no-pager -o cat -u $name-prepare -n 5 | grep "not the host of the engine"; then fail "it is told already"; fi
+dnf -q -y swap $name $name-podman
+dnf -q -y install $name-image
+separate
+systemctl restart $name
+serves podman
 
 echo "all right"

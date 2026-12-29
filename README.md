@@ -11,7 +11,7 @@ oVirt yet.
 
 | Program | |
 |---|---|
-| `ovks-server` | the service, on the engine host |
+| `ovks-server` | the service, on the engine host or a VM of its own |
 | `ovks-node` | the node agent, in the image of the cluster VMs |
 
 ## Development
@@ -83,6 +83,44 @@ Every command of the setup can be run again. It keeps passwords and keys that ar
 - **ovirt-provider-ovn** lets only `admin@internal` change networks by default. With another
   `auth-plugin` give the account with `provider-ovn --username`.
 
+### On a VM of its own
+
+The host of the engine is the usual place, also for dozens of clusters. A VM of its own keeps the
+load of the service and its updates away from the engine: worth it for many clusters with
+autoscaling, which takes about 100 MB for each of them. The VM has EL9, a static address and
+
+- port 443 open for the nodes of the clusters, the host of the engine and the users;
+- a way to the engine on port 443 and to ovirt-provider-ovn on the ports of its services: 35357,
+  9696 and its `octavia-port`;
+- a certificate for its name in the Apache (`/etc/httpd/conf.d/ssl.conf`). One that the engine signs is
+  the least work: the nodes, ovirt-autoscaling and the UI trust its authority already.
+
+  ```bash
+  # on the VM
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$(hostname -f)" -keyout ovks.key -out ovks.req
+  # on the host of the engine, with ovks.req in /etc/pki/ovirt-engine/requests: makes certs/ovks.cer
+  /usr/share/ovirt-engine/bin/pki-enroll-request.sh --name=ovks --subject="/CN=<name of the VM>" --san=DNS:<name of the VM>
+  ```
+
+Copy `/etc/pki/ovirt-engine/ca.pem` of the engine to the VM. If its Apache has a certificate of another
+authority, append `apache-ca.pem`. Then, on the VM as root:
+
+```bash
+dnf install ./ovirt-k8s-service-<version>-1.el9.x86_64.rpm ./ovirt-k8s-service-common-<version>-1.el9.noarch.rpm
+ovirt-k8s-service-setup host --engine-url https://<engine>/ovirt-engine --engine-ca-file /root/ca.pem
+ovirt-k8s-service-setup db --url postgresql://<user>@<host>/<database>
+ovirt-k8s-service-setup engine-user     # prints two commands for the host of the engine, then asks for the password
+ovirt-k8s-service-setup provider-ovn
+systemctl start ovirt-k8s-service
+```
+
+`host` checks the certificates and writes the addresses; `--public-host` gives another name than
+`hostname`, `--public-ca-file` the authorities of a certificate the engine has not signed. The
+database can be on the VM, or a schema in the one of the engine if the VM may connect to it.
+`engine-backup` saves only the latter: back up any other with `pg_dump`. For the UI, which stays on the
+host of the engine, set `OVKS_URL=https://<name of the VM>/ovirt-k8s-service-api` in
+`/etc/ovirt-k8s-service-ui/ui.env`.
+
 ### In a container
 
 `ovirt-k8s-service-podman` and `ovirt-k8s-service-docker` run the image instead of the package
@@ -93,7 +131,7 @@ ovirt-k8s-service-podman` goes from one to another. The unit does not pull the i
 
 ### Backup
 
-`engine-backup` saves the tables with the database of the engine, but not the files of this service.
+`engine-backup` saves the tables that are in the database of the engine, but not the files of this service.
 Keep a copy of
 
 - **`/etc/pki/ovirt-k8s-service/keys/secret.key`**: the private keys and tokens of the clusters are

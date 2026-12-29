@@ -95,6 +95,10 @@ func TestCommands(t *testing.T) {
 		{"db --engine --schema other", "--schema goes with --url"},
 		{"db --engine", "not the host of the engine"},
 		{"db --url mysql://user:hunter2@b/c", "is not postgresql://"},
+		{"host", "--engine-url and --engine-ca-file"},
+		{"host --engine-url http://engine.example.com/ovirt-engine --engine-ca-file x", "is not https://"},
+		{"host --engine-url https://engine.example.com --engine-ca-file x", "is not https://"},
+		{"host --engine-url https://engine.example.com/ovirt-engine --engine-ca-file x --public-host ovks", "no full name"},
 		{"engine-user now", "unexpected argument"},
 		{"engine-user", "[ENGINE] url is not set"},
 		{"provider-ovn", "[PROVIDER_OVN] keystone-url is not set"},
@@ -189,8 +193,9 @@ func TestEngineUser(t *testing.T) {
 func TestEngineUserFailures(t *testing.T) {
 	server := fake.NewEngine(t)
 	s := newSetup(t, "OVIRT_K8S_SERVICE__ENGINE__URL="+server.URL)
-	if err := s.Run(t.Context(), []string{"engine-user"}); err == nil || !strings.Contains(err.Error(), "host of the engine") {
-		t.Errorf("no tool: %v", err)
+	if err := s.Run(t.Context(), []string{"engine-user", "--admin-user", fake.Username}); err == nil || !strings.Contains(err.Error(), "asked for The password") ||
+		!strings.Contains(s.out.String(), "user add "+login) {
+		t.Errorf("no tool: %v\n%s", err, s.out.String())
 	}
 	put(t, s.host(aaaTool), "")
 	s.run = s.aaa(server)

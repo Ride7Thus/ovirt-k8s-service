@@ -1,4 +1,4 @@
-// Package setup prepares the host of the engine for the service: `ovks-server setup`, which the
+// Package setup prepares the host of the engine, or one of its own, for the service: `ovks-server setup`, which the
 // packages install as ovirt-k8s-service-setup. Every command can be run again: it keeps what is
 // there and does the rest.
 package setup
@@ -34,6 +34,7 @@ const (
 
 const usage = `Usage: ovirt-k8s-service-setup <command> [options]
 
+  host              the addresses, on a host other than the one of the engine
   db --engine       the tables in a schema of the database of the engine
   db --url URL      the tables in another PostgreSQL database
   engine-user       an account of the engine for the service
@@ -83,6 +84,8 @@ func (s *Setup) Run(ctx context.Context, args []string) error {
 	flags.SetOutput(s.Out)
 	var work func(context.Context) error
 	switch args[0] {
+	case "host":
+		work = s.separateHost(flags)
 	case "db":
 		work = s.database(flags)
 	case "engine-user":
@@ -151,6 +154,17 @@ func (e *programError) Unwrap() error { return e.err }
 
 // host returns where a file of the host is.
 func (s *Setup) host(path string) string { return s.root + path }
+
+// given returns where a file of the host is that the administrator has named; "" stays "".
+func (s *Setup) given(path string) (string, error) {
+	if path == "" || s.root == "" {
+		return path, nil
+	}
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s: give the whole path, the setup runs in a container", path)
+	}
+	return s.host(path), nil
+}
 
 func (s *Setup) hostHas(path string) bool {
 	_, err := os.Stat(s.host(path))
