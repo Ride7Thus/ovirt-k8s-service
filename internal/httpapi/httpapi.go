@@ -81,6 +81,8 @@ type Options struct {
 	Neighbours Neighbours
 	// Nodes answers the VMs of the clusters; nil when a service it needs is not configured
 	Nodes Nodes
+	// Volumes makes the volumes of the clusters; nil without an engine
+	Volumes Volumes
 	// Users signs users in; nil without an engine
 	Users Users
 	// Authenticators by the name of a security scheme of the contract. An operation none of

@@ -37,6 +37,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/setup"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/version"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/volumes"
 )
 
 const (
@@ -107,6 +108,7 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 		Clusters: database, Neighbours: services,
 		Authenticators: map[string]httpapi.Authenticator{
 			"instanceToken": httpapi.InstanceToken,
+			"volumeToken":   httpapi.VolumeToken(database),
 			"webhookSignature": httpapi.WebhookSignature(func(ctx context.Context) (secret.Text, error) {
 				return database.ServiceSecret(ctx, controller.WebhookSecret)
 			}),
@@ -127,6 +129,9 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	}
 	if services.Autoscaling != nil && services.Engine != nil {
 		options.Nodes = bootstrap.New(database, services.Autoscaling, services.Engine, logger)
+	}
+	if services.Engine != nil {
+		options.Volumes = volumes.New(database, services.Engine, cfg.Volumes.StorageDomains)
 	}
 	handler, err := httpapi.New(options)
 	if err != nil {

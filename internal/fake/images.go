@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// The import of an image: disks, transfers, VMs that are not run, and templates.
+// The import of an image: transfers, VMs that are not run, and templates.
 
 func (e *Engine) imageHandlers(handlers map[string]handler) {
 	for operation, h := range map[string]handler{
@@ -21,14 +21,6 @@ func (e *Engine) imageHandlers(handlers map[string]handler) {
 			}
 			return http.StatusOK, listOf("template", list)
 		},
-		"addDisk": func(r *request) (int, any) {
-			disk := decode[object](r)
-			disk["id"], disk["status"], disk["polls"] = uuid.NewString(), "locked", 1
-			e.disks[disk["id"].(string)] = disk
-			return http.StatusCreated, disk
-		},
-		"getDisk":    func(r *request) (int, any) { return e.settling(e.disks, r, "ok") },
-		"deleteDisk": func(r *request) (int, any) { return remove(e.disks, r) },
 		"addImageTransfer": func(r *request) (int, any) {
 			disk := decode[struct{ Disk struct{ ID string } }](r).Disk.ID
 			if e.disks[disk] == nil {
@@ -92,11 +84,6 @@ func (e *Engine) imageHandlers(handlers map[string]handler) {
 			e.vms[r.PathValue("id")]["nic"] = decode[object](r)["name"]
 			return http.StatusCreated, object{"id": uuid.NewString()}
 		},
-		"addDiskAttachment": func(r *request) (int, any) {
-			disk := decode[struct{ Disk struct{ ID string } }](r).Disk.ID
-			e.vms[r.PathValue("id")]["disk"] = disk
-			return http.StatusCreated, object{"id": disk}
-		},
 		"addTemplate": func(r *request) (int, any) {
 			body := decode[struct {
 				Name string
@@ -140,7 +127,7 @@ func remove(objects map[string]object, r *request) (int, any) {
 	return http.StatusOK, nil
 }
 
-// Left returns how many disks and VMs there are, and the templates by their name: the NIC and the
+// Left returns how many disks and VMs there are that nobody has deleted, and the templates by their name: the NIC and the
 // content.
 func (e *Engine) Left() (disks, vms int, templates map[string][2]any) {
 	e.mu.Lock()
@@ -149,5 +136,10 @@ func (e *Engine) Left() (disks, vms int, templates map[string][2]any) {
 	for _, t := range e.templates {
 		templates[t["name"].(string)] = [2]any{t["nic"], t["content"]}
 	}
-	return len(e.disks), len(e.vms), templates
+	for _, d := range e.disks {
+		if d["deleting"] == nil {
+			disks++
+		}
+	}
+	return disks, len(e.vms), templates
 }

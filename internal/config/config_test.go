@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +219,15 @@ func TestPasswords(t *testing.T) {
 	} {
 		if _, err := load(wrong...); err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("%v: %v", wrong[0], err)
+		}
+	}
+}
+
+func TestStorageDomains(t *testing.T) {
+	for value, want := range map[string][]string{"": nil, " , ": nil, "nfs": {"nfs"}, " nfs, san-1 ,": {"nfs", "san-1"}} {
+		c, _, err := config.Load(t.TempDir(), t.TempDir(), []string{"OVIRT_K8S_SERVICE__VOLUMES__STORAGE_DOMAINS=" + value})
+		if err != nil || !slices.Equal(c.Volumes.StorageDomains, want) {
+			t.Errorf("%q: %v, %v", value, c, err)
 		}
 	}
 }

@@ -48,6 +48,7 @@ type Config struct {
 	Autoscaling Autoscaling
 	ProviderOVN ProviderOVN
 	Nodes       Nodes
+	Volumes     Volumes
 	Logging     Logging
 }
 
@@ -151,6 +152,12 @@ type ProviderOVN struct {
 type Nodes struct {
 	// DrainTimeout is how long the pods of a node that leaves have for moving
 	DrainTimeout time.Duration
+}
+
+// Volumes are the persistent volumes of the clusters.
+type Volumes struct {
+	// StorageDomains are the names of the ones they may be in; none: there are no volumes
+	StorageDomains []string
 }
 
 // Logging is the log of the service.
@@ -273,6 +280,15 @@ var settings = map[string]setter{
 			return errors.New("must be a number of seconds, 0..86400")
 		}
 		c.Nodes.DrainTimeout = time.Duration(seconds) * time.Second
+		return nil
+	},
+	"volumes/storage-domains": func(c *Config, v string) error {
+		c.Volumes.StorageDomains = nil
+		for name := range strings.SplitSeq(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				c.Volumes.StorageDomains = append(c.Volumes.StorageDomains, name)
+			}
+		}
 		return nil
 	},
 	"logging/level": func(c *Config, v string) error {

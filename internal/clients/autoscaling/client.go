@@ -22,8 +22,9 @@ const (
 	// Name of the service.
 	Name = "autoscaling"
 	// MinVersion is the first one that leaves the nodes to its clients and has security groups. An
-	// older one drains nodes itself, in the one Kubernetes cluster it knows.
-	MinVersion = "2.1.0"
+	// older one drains nodes itself, in the one Kubernetes cluster it knows. 2.1.0 deletes the
+	// persistent volumes attached to a VM together with it.
+	MinVersion = "2.1.1"
 )
 
 // Client calls ovirt-autoscaling with the account of the engine client.

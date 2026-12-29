@@ -53,6 +53,8 @@ type VnicProfile struct {
 	Name        string
 	NetworkID   string
 	NetworkName string
+	// DataCenterID is the one of the network, and so of the VMs that use it
+	DataCenterID string
 }
 
 // New makes the client. address is the one of the engine, https://<host>/ovirt-engine.
@@ -164,13 +166,15 @@ func (c *Client) VnicProfile(ctx context.Context, id string) (VnicProfile, error
 		return VnicProfile{}, err
 	}
 	var network struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		DataCenter link   `json:"data_center"`
 	}
 	if err := c.get(ctx, "/networks/"+url.PathEscape(profile.Network.ID), &network); err != nil {
 		return VnicProfile{}, err
 	}
 	return VnicProfile{
 		ID: profile.ID, Name: profile.Name, NetworkID: profile.Network.ID, NetworkName: network.Name,
+		DataCenterID: network.DataCenter.ID,
 	}, nil
 }
 

@@ -172,11 +172,32 @@ paths:
   /api/disks:
     post:
       operationId: addDisk
-      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, format, sparse, provisioned_size, storage_domains]
+              properties:
+                id: {type: string, format: uuid}
+                name: {type: string, pattern: '^[A-Za-z0-9._-]+$', maxLength: 255}
+                description: {type: string}
+                format: {type: string, enum: [raw, cow]}
+                sparse: {type: boolean}
+                provisioned_size: {type: integer, minimum: 1}
+                initial_size: {type: integer}
+                disk_profile: {$ref: '#/components/schemas/Reference'}
+                storage_domains:
+                  type: object
+                  required: [storage_domain]
+                  properties:
+                    storage_domain: {type: array, minItems: 1, maxItems: 1, items: {type: object}}
       responses:
         '201':
-          description: Done
-          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+          description: Locked until it is made
+          content: {application/json: {schema: {$ref: '#/components/schemas/Disk'}}}
         default: {$ref: '#/components/responses/Fault'}
   /api/disks/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
@@ -184,14 +205,75 @@ paths:
       operationId: getDisk
       responses:
         '200':
-          description: Done
-          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+          description: The VMs are there only with the header All-Content
+          content: {application/json: {schema: {$ref: '#/components/schemas/Disk'}}}
+        default: {$ref: '#/components/responses/Fault'}
+    put:
+      operationId: updateDisk
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [provisioned_size]
+              properties:
+                provisioned_size: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Locked, with the old size, until it is larger
+          content: {application/json: {schema: {$ref: '#/components/schemas/Disk'}}}
         default: {$ref: '#/components/responses/Fault'}
     delete:
       operationId: deleteDisk
       responses:
         '200':
-          description: Done
+          description: Locked until it is gone
+        default: {$ref: '#/components/responses/Fault'}
+  /api/storagedomains:
+    get:
+      operationId: listStorageDomains
+      responses:
+        '200':
+          description: The storage domains
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  storage_domain:
+                    type: array
+                    items:
+                      allOf: [{$ref: '#/components/schemas/Named'}]
+                      required: [type, storage]
+                      properties:
+                        type: {type: string}
+                        available: {type: string}
+                        storage: {type: object, required: [type], properties: {type: {type: string}}}
+                        data_centers:
+                          type: object
+                          properties:
+                            data_center: {type: array, items: {$ref: '#/components/schemas/Link'}}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/diskprofiles:
+    get:
+      operationId: listDiskProfiles
+      responses:
+        '200':
+          description: The disk profiles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  disk_profile:
+                    type: array
+                    items:
+                      allOf: [{$ref: '#/components/schemas/Named'}]
+                      required: [storage_domain]
+                      properties:
+                        storage_domain: {$ref: '#/components/schemas/Link'}
         default: {$ref: '#/components/responses/Fault'}
   /api/imagetransfers:
     post:
@@ -275,11 +357,43 @@ paths:
     parameters: [{$ref: '#/components/parameters/Id'}]
     post:
       operationId: addDiskAttachment
-      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [active, bootable, interface, disk]
+              properties:
+                active: {type: boolean}
+                bootable: {type: boolean}
+                interface: {type: string}
+                disk: {$ref: '#/components/schemas/Reference'}
       responses:
         '201':
           description: Done
-          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/DiskAttachment'}}}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/vms/{id}/diskattachments/{disk}:
+    parameters:
+      - {$ref: '#/components/parameters/Id'}
+      - {name: disk, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getDiskAttachment
+      responses:
+        '200':
+          description: The attachment; 404 also without the VM
+          content: {application/json: {schema: {$ref: '#/components/schemas/DiskAttachment'}}}
+        default: {$ref: '#/components/responses/Fault'}
+    delete:
+      operationId: deleteDiskAttachment
+      parameters:
+        # without it the engine deletes the disk too
+        - {name: detach_only, in: query, required: true, schema: {type: boolean, enum: [true]}}
+      responses:
+        '200':
+          description: Done
         default: {$ref: '#/components/responses/Fault'}
   /images/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
@@ -400,6 +514,21 @@ components:
       properties:
         id: {type: string}
         status: {type: string}
+    Disk:
+      type: object
+      required: [id, status, provisioned_size]
+      properties:
+        id: {type: string}
+        status: {type: string}
+        # numbers and booleans are strings in the answers
+        provisioned_size: {type: string}
+    DiskAttachment:
+      type: object
+      required: [id, active, interface]
+      properties:
+        id: {type: string}
+        active: {type: string, enum: ['true', 'false']}
+        interface: {type: string}
     Reference:
       type: object
       required: [id]

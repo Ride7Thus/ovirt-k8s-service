@@ -113,7 +113,7 @@ func differences(before, after *Cluster) string {
 }
 
 // DeleteCluster marks a cluster for deletion; the controller does the rest. ErrProtected: it is not
-// allowed.
+// allowed. *VolumesError: its volumes have to be deleted before.
 func (s *Store) DeleteCluster(ctx context.Context, id uuid.UUID, user string) (*Cluster, error) {
 	var row *Cluster
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -126,6 +126,9 @@ func (s *Store) DeleteCluster(ctx context.Context, id uuid.UUID, user string) (*
 		}
 		if row.DeletionProtection {
 			return ErrProtected
+		}
+		if err := withoutVolumes(tx, id); err != nil {
+			return err
 		}
 		row.Status, row.StatusReason = openapi.ClusterStatusDELETING, nil
 		if err := tx.Model(row).Select("status", "status_reason", "updated_at").Updates(*row).Error; err != nil {

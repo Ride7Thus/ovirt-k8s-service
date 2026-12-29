@@ -50,7 +50,7 @@ func (e *Event) AfterCreate(tx *gorm.DB) error {
 
 // ofNode tells whether the resource of an event is a VM.
 func ofNode(reason string) bool {
-	return reason == "InitNodeLost" || strings.HasPrefix(reason, "Node") && !strings.HasPrefix(reason, "NodeGroup")
+	return reason == "InitNodeLost" || reason == "VolumeNotDetached" || strings.HasPrefix(reason, "Node") && !strings.HasPrefix(reason, "NodeGroup")
 }
 
 func deref(text *string) string {

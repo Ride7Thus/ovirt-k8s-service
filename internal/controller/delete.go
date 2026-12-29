@@ -2,11 +2,13 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/volumes"
 )
 
 // delete takes away what the cluster has in the other services, and then the cluster. It looks for
@@ -14,7 +16,8 @@ import (
 // more. What others depend on goes last, once the others are gone.
 func (p *pass) delete(ctx context.Context) (time.Duration, error) {
 	for _, remove := range []func(context.Context) (string, error){
-		p.deleteGroups, p.deleteLaunchTemplates,
+		// a volume may be attached to a VM until the VMs are gone
+		p.deleteGroups, p.deleteVolumes, p.deleteLaunchTemplates,
 		// before the load balancer, which would only cut it off: nobody could tell whose it is, but
 		// for its description
 		p.deleteFloatingIPs, p.deleteLoadBalancers, p.deleteSecurityGroups,
@@ -85,6 +88,15 @@ func (p *pass) deleteGroups(ctx context.Context) (string, error) {
 		}
 	}
 	return left, nil
+}
+
+func (p *pass) deleteVolumes(ctx context.Context) (string, error) {
+	left, err := volumes.New(p.Store, p.Engine, nil).Clean(ctx, p.cluster.ID)
+	var conflict *volumes.ConflictError
+	if errors.As(err, &conflict) {
+		return "", waitFor("%v", err)
+	}
+	return left, err
 }
 
 func (p *pass) deleteLaunchTemplates(ctx context.Context) (string, error) {

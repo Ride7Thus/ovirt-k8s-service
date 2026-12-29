@@ -95,7 +95,7 @@ type message struct {
 // NewAutoscaling starts the service. It accepts the tokens of the engine and looks for the pools
 // in the provider.
 func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
-	a := &Autoscaling{Profile: uuid.New(), engine: engine, ovn: ovn, version: "2.1.0"}
+	a := &Autoscaling{Profile: uuid.New(), engine: engine, ovn: ovn, version: "2.1.1"}
 	a.errorBody = func(_ string, _ int, message string) any { return object{"detail": message} }
 	a.start(t, "autoscaling", api{
 		contract: contracts.Autoscaling, signedIn: a.signedIn, after: a.deliver,

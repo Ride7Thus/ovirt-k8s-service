@@ -176,6 +176,30 @@ type Resource struct {
 	CreatedAt time.Time
 }
 
+// Volume is a persistent volume of a cluster, on the disk of the engine with the same id.
+type Volume struct {
+	ID        uuid.UUID `gorm:"primaryKey"`
+	ClusterID uuid.UUID
+	Name      string
+	// SizeBytes is the size asked for; the engine has the real one
+	SizeBytes       int64
+	StorageDomainID uuid.UUID
+	DiskProfileID   *uuid.UUID
+	// Format and Sparse are the ones of the disk
+	Format string
+	Sparse bool
+	// State is VolumeCreating, VolumeReady or VolumeDeleting
+	State string
+	// TriedAt is when the disk was last asked for: without Made it may still appear
+	TriedAt *time.Time
+	// Made: the engine has had the disk
+	Made bool
+	// Problem is why it could not be detached the last time
+	Problem   *string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 // Event is something that happened to a cluster.
 type Event struct {
 	ID         int64 `gorm:"primaryKey"`

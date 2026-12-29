@@ -134,8 +134,8 @@ origin `ovirt-k8s-service` and the VM or the oVirt cluster it is about:
 
 | Severity | Events |
 |---|---|
-| normal | a cluster or a node group is created, changed, ready, deleted; a node is ready or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
-| warning | the API of a cluster does not answer; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes |
+| normal | a cluster or a node group is created, changed, ready, deleted; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
+| warning | the API of a cluster does not answer; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; a persistent volume cannot be detached from a VM |
 | error | the creation of a cluster has failed; the only control plane node is about to be deleted |
 | alert | a second machine has asked for the configuration of a node |
 
@@ -165,12 +165,13 @@ written at every start.
 | | `ca-file` | | certificate authorities of the engine, ovirt-autoscaling and ovirt-provider-ovn, e.g. `/etc/pki/ovirt-engine/ca.pem`; the ones of the system are trusted anyway |
 | | `username`, `password` | | an account of the engine, `<user>@<profile>`, used for ovirt-autoscaling as well |
 | | `password-file` | | instead of `password`: a file with it in the first line |
-| `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.1.0 or later |
+| `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.1.1 or later |
 | | `cluster-configuration-profile-id` | | the cluster configuration profile for the groups, made for this service |
 | | `notification-ca-file` | `/run/ovirt-autoscaling/ca.pem` | the certificate authorities of `public-url` for the messages of ovirt-autoscaling: a file in its container |
 | `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |
 | | `username`, `password` or `password-file` | the ones of `ENGINE` | an account that may change the networks |
 | `NODES` | `drain-timeout` | `900` | seconds the pods of a worker that leaves have for moving; then it is deleted anyway |
+| `VOLUMES` | `storage-domains` | | the storage domains of the engine for the persistent volumes of the clusters, separated by commas; without them no volumes can be made |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
 
 The service starts without its neighbours; `GET /v1/info` tells which of them it can use.

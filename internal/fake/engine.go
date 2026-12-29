@@ -2,6 +2,7 @@ package fake
 
 import (
 	_ "embed"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -40,6 +41,12 @@ type Engine struct {
 	disks     map[string]object
 	transfers map[string]object
 	events    []Event
+	// domains and diskProfiles are lists
+	domains, diskProfiles []object
+	// attachments are the disks of the VMs by the id of the disk
+	attachments map[string]attachment
+	// snapshots are the disks in a snapshot
+	snapshots map[string]bool
 }
 
 type object = map[string]any
@@ -79,6 +86,7 @@ func NewEngine(t testing.TB) *Engine {
 		expiry: "9223372036854775807",
 		tokens: map[string]string{}, accounts: map[string]*account{}, templates: map[string]object{}, profiles: map[string]object{},
 		networks: map[string]object{}, vms: map[string]object{}, disks: map[string]object{}, transfers: map[string]object{},
+		attachments: map[string]attachment{}, snapshots: map[string]bool{},
 	}
 	e.errorBody = func(operation string, status int, message string) any {
 		if operation == "signIn" {
@@ -110,6 +118,7 @@ func NewEngine(t testing.TB) *Engine {
 		"getNetwork":          one(e.networks),
 	}
 	e.imageHandlers(handlers)
+	e.diskHandlers(handlers)
 	e.start(t, "engine", api{contract: engineContract, signedIn: e.signedIn, handlers: handlers})
 	return e
 }
@@ -168,7 +177,7 @@ func (e *Engine) AddTemplate(name string) string {
 
 // AddVnicProfile adds a vNIC profile of a network with this name and returns its id.
 func (e *Engine) AddVnicProfile(name, network string) string {
-	id := e.add(e.networks, "networks", object{"name": network})
+	id := e.add(e.networks, "networks", object{"name": network, "data_center": object{"id": DataCenter}})
 	return e.add(e.profiles, "vnicprofiles", object{
 		"name": name, "network": object{"id": id, "href": "/ovirt-engine/api/networks/" + id},
 	})
@@ -188,11 +197,13 @@ func (e *Engine) SetVMStatus(id, status string) {
 	e.vms[id]["status"] = status
 }
 
-// Remove deletes a virtual machine.
+// Remove deletes a virtual machine and keeps the disks that were attached to it, as
+// ovirt-autoscaling does.
 func (e *Engine) Remove(id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.vms, id)
+	maps.DeleteFunc(e.attachments, func(_ string, a attachment) bool { return a.vm == id })
 }
 
 func (e *Engine) add(to map[string]object, kind string, o object) string {

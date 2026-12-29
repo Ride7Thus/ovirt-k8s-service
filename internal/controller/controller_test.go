@@ -31,6 +31,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store/storetest"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/volumes"
 )
 
 // world is the neighbouring services, the clusters in them and a controller that can be killed.
@@ -601,4 +602,23 @@ func (w *world) driveMortal(t *testing.T, id uuid.UUID, want openapi.ClusterStat
 	survived := w.death.left > 0
 	w.death.left = 0
 	return survived
+}
+
+// The CSI driver is gone with the cluster: nobody else deletes the disk it has just asked for.
+func TestDeletionTakesUnfinishedVolumes(t *testing.T) {
+	t.Parallel()
+	w := start(t)
+	w.engine.AddStorageDomain("nfs", "nfs", 1<<40, "")
+	id := w.cluster(t, "prod")
+	w.drive(t, id, openapi.ClusterStatusACTIVE)
+	v, err := volumes.New(w.db.Store, w.account, []string{"nfs"}).Create(t.Context(), id, &openapi.VolumeCreate{Name: "a"})
+	if err != nil || v.Status != openapi.VolumeStatusCreating || len(w.engine.Disks()) != 1 {
+		t.Fatalf("%+v, %v", v, err)
+	}
+	w.remove(t, id)
+	w.drive(t, id, "")
+	w.empty(t)
+	if left := w.engine.Disks(); len(left) != 0 {
+		t.Errorf("left: %v", left)
+	}
 }

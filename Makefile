@@ -94,7 +94,7 @@ test-kubernetes: ## Tests of the certificates and the nodes, with a real kubeadm
 	$(call run,-e OVKS_TEST_KUBERNETES=/cache/kubernetes-1.37.4 $(GO_IMAGE)) sh -euc \
 		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki ./internal/bootstrap ./internal/addons ./internal/kube'
 
-TEST_DB ?= ./internal/store ./internal/bootstrap ./internal/controller ./internal/enginelog ./internal/httpapi ./internal/setup
+TEST_DB ?= ./internal/store ./internal/bootstrap ./internal/controller ./internal/enginelog ./internal/httpapi ./internal/setup ./internal/volumes
 test-db: $(PG_VERSIONS:%=test-db-%) ## Tests of the database, with PostgreSQL $(PG_VERSIONS)
 
 # the tests share the network of a PostgreSQL that lives as long as they run

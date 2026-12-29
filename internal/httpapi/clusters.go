@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -268,11 +269,17 @@ func (h handlers) DeleteCluster(ctx context.Context, request openapi.DeleteClust
 		return nil, err
 	}
 	row, err := h.Clusters.DeleteCluster(ctx, request.ClusterID, user)
+	var volumes *store.VolumesError
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, errNoCluster
 	case errors.Is(err, store.ErrProtected):
 		return nil, &Error{Status: http.StatusConflict, Detail: "The deletion protection of the cluster is on"}
+	case errors.As(err, &volumes):
+		return nil, &Error{
+			Status: http.StatusConflict,
+			Detail: fmt.Sprintf("The cluster has %d persistent volumes: delete them in Kubernetes first", volumes.Count),
+		}
 	case err != nil:
 		return nil, err
 	}

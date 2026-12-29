@@ -97,7 +97,7 @@ func (s *server) ListEvents(_ context.Context, r openapi.ListEventsRequestObject
 // open lets everybody in.
 func open() map[string]Authenticator {
 	pass := func(r *http.Request) (*http.Request, error) { return r, nil }
-	return map[string]Authenticator{"userToken": pass, "instanceToken": pass, "webhookSignature": pass}
+	return map[string]Authenticator{"userToken": pass, "instanceToken": pass, "webhookSignature": pass, "volumeToken": pass}
 }
 
 // asUser lets everybody in as an administrator.
@@ -288,7 +288,7 @@ func TestNoClusterWithOldAutoscaling(t *testing.T) {
 	scaling.SetVersion("2.0.0")
 	answer := call(t, handler, http.MethodPost, "/v1/clusters", minimalCluster)
 	if answer.Code != http.StatusBadGateway ||
-		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.1.0 or later is needed") {
+		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.1.1 or later is needed") {
 		t.Errorf("%d %s", answer.Code, answer.Body)
 	}
 }

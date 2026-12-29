@@ -8,7 +8,7 @@ info:
     Every /v2 path but POST /v2/tokens needs an SSO token of the engine, as
     'Authorization: Bearer <token>' or 'X-Auth-Token: <token>', of a user the [AUTH] auth-plugin
     allows. /healthz and /metrics are open (probes, Prometheus).
-  version: 2.1.0
+  version: 2.1.1
 paths:
   /healthz:
     get:

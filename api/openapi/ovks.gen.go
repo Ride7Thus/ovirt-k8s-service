@@ -371,6 +371,48 @@ func (e TaintEffect) Valid() bool {
 	}
 }
 
+// Defines values for VolumeAttachmentStatus.
+const (
+	VolumeAttachmentStatusAttached  VolumeAttachmentStatus = "Attached"
+	VolumeAttachmentStatusAttaching VolumeAttachmentStatus = "Attaching"
+)
+
+// Valid indicates whether the value is a known member of the VolumeAttachmentStatus enum.
+func (e VolumeAttachmentStatus) Valid() bool {
+	switch e {
+	case VolumeAttachmentStatusAttached:
+		return true
+	case VolumeAttachmentStatusAttaching:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VolumeStatus.
+const (
+	VolumeStatusCreating  VolumeStatus = "Creating"
+	VolumeStatusExpanding VolumeStatus = "Expanding"
+	VolumeStatusFailed    VolumeStatus = "Failed"
+	VolumeStatusReady     VolumeStatus = "Ready"
+)
+
+// Valid indicates whether the value is a known member of the VolumeStatus enum.
+func (e VolumeStatus) Valid() bool {
+	switch e {
+	case VolumeStatusCreating:
+		return true
+	case VolumeStatusExpanding:
+		return true
+	case VolumeStatusFailed:
+		return true
+	case VolumeStatusReady:
+		return true
+	default:
+		return false
+	}
+}
+
 // AutoscalingMessage A message of ovirt-autoscaling, in the format of AWS. A lifecycle action has `LifecycleTransition`, any other message has `Event`; fields not listed here are ignored.
 type AutoscalingMessage struct {
 	AutoScalingGroupID *openapi_types.UUID `json:"AutoScalingGroupId,omitempty"`
@@ -988,6 +1030,56 @@ type TokenRequest struct {
 	Username string `json:"username"`
 }
 
+// Volume defines model for Volume.
+type Volume struct {
+	// Error Only with `Failed`
+	Error *string            `json:"error"`
+	ID    openapi_types.UUID `json:"id"`
+	Name  string             `json:"name"`
+
+	// SizeBytes The size the disk has now
+	SizeBytes int64        `json:"size_bytes"`
+	Status    VolumeStatus `json:"status"`
+}
+
+// VolumeAttachment defines model for VolumeAttachment.
+type VolumeAttachment struct {
+	// DiskID The serial number of the device in the VM
+	DiskID string `json:"disk_id"`
+
+	// DiskInterface Example: virtio_scsi
+	DiskInterface string                 `json:"disk_interface"`
+	Status        VolumeAttachmentStatus `json:"status"`
+}
+
+// VolumeAttachmentStatus defines model for VolumeAttachment.status.
+type VolumeAttachmentStatus string
+
+// VolumeCreate defines model for VolumeCreate.
+type VolumeCreate struct {
+	Name string `json:"name"`
+
+	// Parameters The parameters of the StorageClass: `storageDomainName` or `diskProfileName`, without either the storage domain with the most space; `storageDomainSelectionPolicy`, only `leastUsed`; `thinProvisioning`, `true` by default. `fsType` and `csi.storage.k8s.io/...` are ignored
+	Parameters *map[string]string `json:"parameters,omitempty"`
+
+	// SizeBytes Rounded up to a MiB; 0 is 1 MiB
+	SizeBytes int64 `json:"size_bytes"`
+}
+
+// VolumeExpand defines model for VolumeExpand.
+type VolumeExpand struct {
+	SizeBytes int64 `json:"size_bytes"`
+}
+
+// VolumeService defines model for VolumeService.
+type VolumeService struct {
+	// StorageDomains The names of the ones volumes can be in
+	StorageDomains []string `json:"storage_domains"`
+}
+
+// VolumeStatus defines model for VolumeStatus.
+type VolumeStatus string
+
 // ClusterID defines model for ClusterId.
 type ClusterID = openapi_types.UUID
 
@@ -998,6 +1090,12 @@ type NodeGroupID = openapi_types.UUID
 //
 // Example: 1.37
 type Version = MinorVersion
+
+// VolumeID defines model for VolumeId.
+type VolumeID = string
+
+// VolumeNodeID defines model for VolumeNodeId.
+type VolumeNodeID = string
 
 // BadGateway defines model for BadGateway.
 type BadGateway = Error
@@ -1010,6 +1108,9 @@ type Forbidden = Error
 
 // Invalid defines model for Invalid.
 type Invalid = Error
+
+// NoSpace defines model for NoSpace.
+type NoSpace = Error
 
 // NotFound defines model for NotFound.
 type NotFound = Error
@@ -1033,6 +1134,12 @@ type DeleteNodeGroupParams struct {
 	// Force Delete the VMs at once, without draining the nodes
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
 }
+
+// CreateVolumeJSONRequestBody defines body for CreateVolume for application/json ContentType.
+type CreateVolumeJSONRequestBody = VolumeCreate
+
+// ExpandVolumeJSONRequestBody defines body for ExpandVolume for application/json ContentType.
+type ExpandVolumeJSONRequestBody = VolumeExpand
 
 // ReceiveAutoscalingMessageJSONRequestBody defines body for ReceiveAutoscalingMessage for application/json ContentType.
 type ReceiveAutoscalingMessageJSONRequestBody = AutoscalingMessage
@@ -1072,6 +1179,27 @@ type CreateTokenJSONRequestBody = TokenRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// GetVolumeService Whether volumes can be made
+	// (GET /csi/v1/clusters/{cluster_id})
+	GetVolumeService(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// CreateVolume Make a volume
+	// (POST /csi/v1/clusters/{cluster_id}/volumes)
+	CreateVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// DeleteVolume Delete a volume with its data
+	// (DELETE /csi/v1/clusters/{cluster_id}/volumes/{volume_id})
+	DeleteVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID)
+	// GetVolume A volume
+	// (GET /csi/v1/clusters/{cluster_id}/volumes/{volume_id})
+	GetVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID)
+	// ExpandVolume Make a volume larger
+	// (PATCH /csi/v1/clusters/{cluster_id}/volumes/{volume_id})
+	ExpandVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID)
+	// DetachVolume Detach a volume from a node
+	// (DELETE /csi/v1/clusters/{cluster_id}/volumes/{volume_id}/attachments/{node_id})
+	DetachVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID, nodeID VolumeNodeID)
+	// AttachVolume Attach a volume to a node
+	// (PUT /csi/v1/clusters/{cluster_id}/volumes/{volume_id}/attachments/{node_id})
+	AttachVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID, nodeID VolumeNodeID)
 	// ReceiveAutoscalingMessage A message of ovirt-autoscaling
 	// (POST /hooks/v1/autoscaling)
 	ReceiveAutoscalingMessage(w http.ResponseWriter, r *http.Request)
@@ -1157,6 +1285,251 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// GetVolumeService operation middleware
+func (siw *ServerInterfaceWrapper) GetVolumeService(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetVolumeService(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateVolume operation middleware
+func (siw *ServerInterfaceWrapper) CreateVolume(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateVolume(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteVolume operation middleware
+func (siw *ServerInterfaceWrapper) DeleteVolume(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "volume_id" -------------
+	var volumeID VolumeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "volume_id", r.PathValue("volume_id"), &volumeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "volume_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteVolume(w, r, clusterID, volumeID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetVolume operation middleware
+func (siw *ServerInterfaceWrapper) GetVolume(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "volume_id" -------------
+	var volumeID VolumeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "volume_id", r.PathValue("volume_id"), &volumeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "volume_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetVolume(w, r, clusterID, volumeID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ExpandVolume operation middleware
+func (siw *ServerInterfaceWrapper) ExpandVolume(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "volume_id" -------------
+	var volumeID VolumeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "volume_id", r.PathValue("volume_id"), &volumeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "volume_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExpandVolume(w, r, clusterID, volumeID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DetachVolume operation middleware
+func (siw *ServerInterfaceWrapper) DetachVolume(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "volume_id" -------------
+	var volumeID VolumeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "volume_id", r.PathValue("volume_id"), &volumeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "volume_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "node_id" -------------
+	var nodeID VolumeNodeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "node_id", r.PathValue("node_id"), &nodeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "node_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DetachVolume(w, r, clusterID, volumeID, nodeID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AttachVolume operation middleware
+func (siw *ServerInterfaceWrapper) AttachVolume(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "volume_id" -------------
+	var volumeID VolumeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "volume_id", r.PathValue("volume_id"), &volumeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "volume_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "node_id" -------------
+	var nodeID VolumeNodeID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "node_id", r.PathValue("node_id"), &nodeID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "node_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AttachVolume(w, r, clusterID, volumeID, nodeID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // ReceiveAutoscalingMessage operation middleware
 func (siw *ServerInterfaceWrapper) ReceiveAutoscalingMessage(w http.ResponseWriter, r *http.Request) {
@@ -1895,6 +2268,13 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/node/v1/bootstrap", wrapper.BootstrapNode)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/node/v1/report", wrapper.ReportNode)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/hooks/v1/autoscaling", wrapper.ReceiveAutoscalingMessage)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/csi/v1/clusters/{cluster_id}", wrapper.GetVolumeService)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/csi/v1/clusters/{cluster_id}/volumes", wrapper.CreateVolume)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/csi/v1/clusters/{cluster_id}/volumes/{volume_id}", wrapper.DeleteVolume)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/csi/v1/clusters/{cluster_id}/volumes/{volume_id}", wrapper.GetVolume)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/csi/v1/clusters/{cluster_id}/volumes/{volume_id}", wrapper.ExpandVolume)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/csi/v1/clusters/{cluster_id}/volumes/{volume_id}/attachments/{node_id}", wrapper.DetachVolume)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/csi/v1/clusters/{cluster_id}/volumes/{volume_id}/attachments/{node_id}", wrapper.AttachVolume)
 
 	return m
 }
@@ -1906,6 +2286,8 @@ type ConflictJSONResponse Error
 type ForbiddenJSONResponse Error
 
 type InvalidJSONResponse Error
+
+type NoSpaceJSONResponse Error
 
 type NotFoundJSONResponse Error
 
@@ -1921,6 +2303,726 @@ type TooManyRequestsJSONResponse struct {
 }
 
 type UnauthorizedJSONResponse Error
+
+type GetVolumeServiceRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+}
+
+type GetVolumeServiceResponseObject interface {
+	VisitGetVolumeServiceResponse(w http.ResponseWriter) error
+}
+
+type GetVolumeService200JSONResponse VolumeService
+
+func (response GetVolumeService200JSONResponse) VisitGetVolumeServiceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolumeService401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetVolumeService401JSONResponse) VisitGetVolumeServiceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolumeService422JSONResponse struct{ InvalidJSONResponse }
+
+func (response GetVolumeService422JSONResponse) VisitGetVolumeServiceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolumeService502JSONResponse struct{ BadGatewayJSONResponse }
+
+func (response GetVolumeService502JSONResponse) VisitGetVolumeServiceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadGatewayJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolumeServicedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response GetVolumeServicedefaultJSONResponse) VisitGetVolumeServiceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateVolumeRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+	Body      *CreateVolumeJSONRequestBody
+}
+
+type CreateVolumeResponseObject interface {
+	VisitCreateVolumeResponse(w http.ResponseWriter) error
+}
+
+type CreateVolume200JSONResponse Volume
+
+func (response CreateVolume200JSONResponse) VisitCreateVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateVolume401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response CreateVolume401JSONResponse) VisitCreateVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateVolume409JSONResponse struct{ ConflictJSONResponse }
+
+func (response CreateVolume409JSONResponse) VisitCreateVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateVolume422JSONResponse struct{ InvalidJSONResponse }
+
+func (response CreateVolume422JSONResponse) VisitCreateVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateVolume502JSONResponse struct{ BadGatewayJSONResponse }
+
+func (response CreateVolume502JSONResponse) VisitCreateVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadGatewayJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateVolume507JSONResponse struct{ NoSpaceJSONResponse }
+
+func (response CreateVolume507JSONResponse) VisitCreateVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NoSpaceJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(507)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateVolumedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response CreateVolumedefaultJSONResponse) VisitCreateVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteVolumeRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+	VolumeID  VolumeID  `json:"volume_id"`
+}
+
+type DeleteVolumeResponseObject interface {
+	VisitDeleteVolumeResponse(w http.ResponseWriter) error
+}
+
+type DeleteVolume202Response struct {
+}
+
+func (response DeleteVolume202Response) VisitDeleteVolumeResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type DeleteVolume204Response struct {
+}
+
+func (response DeleteVolume204Response) VisitDeleteVolumeResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteVolume401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DeleteVolume401JSONResponse) VisitDeleteVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteVolume409JSONResponse struct{ ConflictJSONResponse }
+
+func (response DeleteVolume409JSONResponse) VisitDeleteVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteVolume422JSONResponse struct{ InvalidJSONResponse }
+
+func (response DeleteVolume422JSONResponse) VisitDeleteVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteVolume502JSONResponse struct{ BadGatewayJSONResponse }
+
+func (response DeleteVolume502JSONResponse) VisitDeleteVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadGatewayJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteVolumedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DeleteVolumedefaultJSONResponse) VisitDeleteVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolumeRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+	VolumeID  VolumeID  `json:"volume_id"`
+}
+
+type GetVolumeResponseObject interface {
+	VisitGetVolumeResponse(w http.ResponseWriter) error
+}
+
+type GetVolume200JSONResponse Volume
+
+func (response GetVolume200JSONResponse) VisitGetVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolume401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetVolume401JSONResponse) VisitGetVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolume404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetVolume404JSONResponse) VisitGetVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolume422JSONResponse struct{ InvalidJSONResponse }
+
+func (response GetVolume422JSONResponse) VisitGetVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolume502JSONResponse struct{ BadGatewayJSONResponse }
+
+func (response GetVolume502JSONResponse) VisitGetVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadGatewayJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetVolumedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response GetVolumedefaultJSONResponse) VisitGetVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExpandVolumeRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+	VolumeID  VolumeID  `json:"volume_id"`
+	Body      *ExpandVolumeJSONRequestBody
+}
+
+type ExpandVolumeResponseObject interface {
+	VisitExpandVolumeResponse(w http.ResponseWriter) error
+}
+
+type ExpandVolume200JSONResponse Volume
+
+func (response ExpandVolume200JSONResponse) VisitExpandVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExpandVolume401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ExpandVolume401JSONResponse) VisitExpandVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExpandVolume404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ExpandVolume404JSONResponse) VisitExpandVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExpandVolume409JSONResponse struct{ ConflictJSONResponse }
+
+func (response ExpandVolume409JSONResponse) VisitExpandVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExpandVolume422JSONResponse struct{ InvalidJSONResponse }
+
+func (response ExpandVolume422JSONResponse) VisitExpandVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExpandVolume502JSONResponse struct{ BadGatewayJSONResponse }
+
+func (response ExpandVolume502JSONResponse) VisitExpandVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadGatewayJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExpandVolume507JSONResponse struct{ NoSpaceJSONResponse }
+
+func (response ExpandVolume507JSONResponse) VisitExpandVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NoSpaceJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(507)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExpandVolumedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ExpandVolumedefaultJSONResponse) VisitExpandVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachVolumeRequestObject struct {
+	ClusterID ClusterID    `json:"cluster_id"`
+	VolumeID  VolumeID     `json:"volume_id"`
+	NodeID    VolumeNodeID `json:"node_id"`
+}
+
+type DetachVolumeResponseObject interface {
+	VisitDetachVolumeResponse(w http.ResponseWriter) error
+}
+
+type DetachVolume202Response struct {
+}
+
+func (response DetachVolume202Response) VisitDetachVolumeResponse(w http.ResponseWriter) error {
+	w.WriteHeader(202)
+	return nil
+}
+
+type DetachVolume204Response struct {
+}
+
+func (response DetachVolume204Response) VisitDetachVolumeResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DetachVolume401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DetachVolume401JSONResponse) VisitDetachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachVolume409JSONResponse struct{ ConflictJSONResponse }
+
+func (response DetachVolume409JSONResponse) VisitDetachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachVolume422JSONResponse struct{ InvalidJSONResponse }
+
+func (response DetachVolume422JSONResponse) VisitDetachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachVolume502JSONResponse struct{ BadGatewayJSONResponse }
+
+func (response DetachVolume502JSONResponse) VisitDetachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadGatewayJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachVolumedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DetachVolumedefaultJSONResponse) VisitDetachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachVolumeRequestObject struct {
+	ClusterID ClusterID    `json:"cluster_id"`
+	VolumeID  VolumeID     `json:"volume_id"`
+	NodeID    VolumeNodeID `json:"node_id"`
+}
+
+type AttachVolumeResponseObject interface {
+	VisitAttachVolumeResponse(w http.ResponseWriter) error
+}
+
+type AttachVolume200JSONResponse VolumeAttachment
+
+func (response AttachVolume200JSONResponse) VisitAttachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachVolume401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response AttachVolume401JSONResponse) VisitAttachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachVolume404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response AttachVolume404JSONResponse) VisitAttachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachVolume409JSONResponse struct{ ConflictJSONResponse }
+
+func (response AttachVolume409JSONResponse) VisitAttachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachVolume422JSONResponse struct{ InvalidJSONResponse }
+
+func (response AttachVolume422JSONResponse) VisitAttachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachVolume502JSONResponse struct{ BadGatewayJSONResponse }
+
+func (response AttachVolume502JSONResponse) VisitAttachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadGatewayJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachVolumedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AttachVolumedefaultJSONResponse) VisitAttachVolumeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type ReceiveAutoscalingMessageRequestObject struct {
 	Body *ReceiveAutoscalingMessageJSONRequestBody
@@ -4414,6 +5516,27 @@ func (response CreateTokendefaultJSONResponse) VisitCreateTokenResponse(w http.R
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// GetVolumeService Whether volumes can be made
+	// (GET /csi/v1/clusters/{cluster_id})
+	GetVolumeService(ctx context.Context, request GetVolumeServiceRequestObject) (GetVolumeServiceResponseObject, error)
+	// CreateVolume Make a volume
+	// (POST /csi/v1/clusters/{cluster_id}/volumes)
+	CreateVolume(ctx context.Context, request CreateVolumeRequestObject) (CreateVolumeResponseObject, error)
+	// DeleteVolume Delete a volume with its data
+	// (DELETE /csi/v1/clusters/{cluster_id}/volumes/{volume_id})
+	DeleteVolume(ctx context.Context, request DeleteVolumeRequestObject) (DeleteVolumeResponseObject, error)
+	// GetVolume A volume
+	// (GET /csi/v1/clusters/{cluster_id}/volumes/{volume_id})
+	GetVolume(ctx context.Context, request GetVolumeRequestObject) (GetVolumeResponseObject, error)
+	// ExpandVolume Make a volume larger
+	// (PATCH /csi/v1/clusters/{cluster_id}/volumes/{volume_id})
+	ExpandVolume(ctx context.Context, request ExpandVolumeRequestObject) (ExpandVolumeResponseObject, error)
+	// DetachVolume Detach a volume from a node
+	// (DELETE /csi/v1/clusters/{cluster_id}/volumes/{volume_id}/attachments/{node_id})
+	DetachVolume(ctx context.Context, request DetachVolumeRequestObject) (DetachVolumeResponseObject, error)
+	// AttachVolume Attach a volume to a node
+	// (PUT /csi/v1/clusters/{cluster_id}/volumes/{volume_id}/attachments/{node_id})
+	AttachVolume(ctx context.Context, request AttachVolumeRequestObject) (AttachVolumeResponseObject, error)
 	// ReceiveAutoscalingMessage A message of ovirt-autoscaling
 	// (POST /hooks/v1/autoscaling)
 	ReceiveAutoscalingMessage(ctx context.Context, request ReceiveAutoscalingMessageRequestObject) (ReceiveAutoscalingMessageResponseObject, error)
@@ -4531,6 +5654,209 @@ type strictHandler struct {
 	ssi         StrictServerInterface
 	middlewares []StrictMiddlewareFunc
 	options     StrictHTTPServerOptions
+}
+
+// GetVolumeService operation middleware
+func (sh *strictHandler) GetVolumeService(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request GetVolumeServiceRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetVolumeService(ctx, request.(GetVolumeServiceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetVolumeService")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetVolumeServiceResponseObject); ok {
+		if err := validResponse.VisitGetVolumeServiceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateVolume operation middleware
+func (sh *strictHandler) CreateVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request CreateVolumeRequestObject
+
+	request.ClusterID = clusterID
+
+	var body CreateVolumeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateVolume(ctx, request.(CreateVolumeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateVolume")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateVolumeResponseObject); ok {
+		if err := validResponse.VisitCreateVolumeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteVolume operation middleware
+func (sh *strictHandler) DeleteVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID) {
+	var request DeleteVolumeRequestObject
+
+	request.ClusterID = clusterID
+	request.VolumeID = volumeID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteVolume(ctx, request.(DeleteVolumeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteVolume")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteVolumeResponseObject); ok {
+		if err := validResponse.VisitDeleteVolumeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetVolume operation middleware
+func (sh *strictHandler) GetVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID) {
+	var request GetVolumeRequestObject
+
+	request.ClusterID = clusterID
+	request.VolumeID = volumeID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetVolume(ctx, request.(GetVolumeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetVolume")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetVolumeResponseObject); ok {
+		if err := validResponse.VisitGetVolumeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ExpandVolume operation middleware
+func (sh *strictHandler) ExpandVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID) {
+	var request ExpandVolumeRequestObject
+
+	request.ClusterID = clusterID
+	request.VolumeID = volumeID
+
+	var body ExpandVolumeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ExpandVolume(ctx, request.(ExpandVolumeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ExpandVolume")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ExpandVolumeResponseObject); ok {
+		if err := validResponse.VisitExpandVolumeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DetachVolume operation middleware
+func (sh *strictHandler) DetachVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID, nodeID VolumeNodeID) {
+	var request DetachVolumeRequestObject
+
+	request.ClusterID = clusterID
+	request.VolumeID = volumeID
+	request.NodeID = nodeID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DetachVolume(ctx, request.(DetachVolumeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DetachVolume")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DetachVolumeResponseObject); ok {
+		if err := validResponse.VisitDetachVolumeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AttachVolume operation middleware
+func (sh *strictHandler) AttachVolume(w http.ResponseWriter, r *http.Request, clusterID ClusterID, volumeID VolumeID, nodeID VolumeNodeID) {
+	var request AttachVolumeRequestObject
+
+	request.ClusterID = clusterID
+	request.VolumeID = volumeID
+	request.NodeID = nodeID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.AttachVolume(ctx, request.(AttachVolumeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AttachVolume")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AttachVolumeResponseObject); ok {
+		if err := validResponse.VisitAttachVolumeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
 }
 
 // ReceiveAutoscalingMessage operation middleware
