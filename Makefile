@@ -17,6 +17,7 @@ GOARCH ?=
 
 GO_IMAGE ?= docker.io/library/golang:1.27
 LINT_IMAGE ?= docker.io/golangci/golangci-lint:v2.16
+QEMU_IMAGE := localhost/ovirt-k8s-service-qemu
 TEST_RPM_IMAGE := localhost/ovirt-k8s-service-test-rpm
 HELM_IMAGE ?= docker.io/alpine/helm:3.22.2
 # the oldest one an engine comes with, and the newest
@@ -48,7 +49,7 @@ run = $(ENGINE) run --rm $(TTY) $(USER_FLAGS) -v $(CURDIR):/work:z -v $(CACHE):/
 	-e GOFLAGS=-buildvcs=false $(if $(GOARCH),-e GOARCH=$(GOARCH)) $(1)
 
 .DEFAULT_GOAL := help
-.PHONY: help check lint generate contracts-sync addons test-kubernetes fmt test test-db test-rpm build image image-tar rpm shell clean
+.PHONY: help check lint generate contracts-sync addons test-kubernetes fmt test test-db test-rpm build image image-tar rpm node-image test-node-image shell clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
@@ -123,6 +124,18 @@ image-tar: image ## The image in dist/, which `make rpm` packs as the package -i
 rpm: build ## RPMs in an EL9 container (GOARCH=amd64 for x86_64)
 	$(ENGINE) run --rm -v $(CURDIR):/work:z -w /work quay.io/centos/centos:stream9 \
 		packaging/rpmbuild.sh $(VERSION) $(GOARCH)
+
+# oVirt runs on x86_64. The image boots in QEMU while it is made: with /dev/kvm it takes minutes
+OS ?= rocky-9
+node-image: ## The VM image of the nodes, dist/ovks-node-*.qcow2 (OS=, a file of node-image/os)
+	$(MAKE) rpm GOARCH=amd64
+	$(ENGINE) build -q -t $(QEMU_IMAGE) -f node-image/Containerfile node-image
+	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -v $(CACHE):/cache -w /work \
+		$(QEMU_IMAGE) node-image/build.sh /cache $(VERSION) $(OS)
+
+test-node-image: ## A cluster of two VMs from the image of `make node-image`, without the internet (OS=)
+	$(ENGINE) build -q -t $(QEMU_IMAGE) -f node-image/Containerfile node-image
+	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work $(QEMU_IMAGE) node-image/test.sh $(OS)
 
 # systemd and podman run in the container: it needs --privileged, and a volume for the images
 test-rpm: ## The RPMs of `make image-tar rpm` on a made-up engine host

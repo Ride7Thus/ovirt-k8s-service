@@ -47,6 +47,8 @@ type world struct {
 
 	network, subnet, external string
 	profile, template         uuid.UUID
+	// os is that of the new clusters
+	os string
 
 	death death
 
@@ -270,7 +272,7 @@ func start(t *testing.T) *world {
 	t.Helper()
 	w := &world{
 		db: storetest.New(t), engine: fake.NewEngine(t), ovn: fake.NewOVN(t), logs: &logBuffer{}, apis: map[string]*api{},
-		broken: map[uuid.UUID]bool{}, played: map[uuid.UUID]bool{},
+		broken: map[uuid.UUID]bool{}, played: map[uuid.UUID]bool{}, os: "rocky-9",
 	}
 	w.autoscaling = fake.NewAutoscaling(t, w.engine, w.ovn)
 	w.network, w.subnet = w.ovn.AddNetwork("nodes", "10.0.0.0/24")
@@ -280,7 +282,8 @@ func start(t *testing.T) *world {
 	w.profile = uuid.MustParse(w.engine.AddVnicProfile("nodes", "nodes"))
 	w.template = uuid.MustParse(w.engine.AddTemplate("ovks-1.37"))
 	if err := w.db.AddVersion(t.Context(), &store.KubernetesVersion{
-		Version: "1.37", Patch: "1.37.4", TemplateID: w.template, Status: openapi.KubernetesVersionStatusAvailable,
+		Version: "1.37", Status: openapi.KubernetesVersionStatusAvailable, DefaultOS: "rocky-9",
+		Images: []store.KubernetesVersionImage{{OS: "rocky-9", Patch: "1.37.4", TemplateID: w.template}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +340,7 @@ func (w *world) controller(t *testing.T) *Controller {
 func (w *world) cluster(t *testing.T, name string) uuid.UUID {
 	t.Helper()
 	row := &store.Cluster{
-		Name: name, KubernetesVersion: "1.37", ControlPlaneReplicas: 1, ControlPlaneCPU: 2, ControlPlaneMemoryGB: 4,
+		Name: name, KubernetesVersion: "1.37", OS: w.os, ControlPlaneReplicas: 1, ControlPlaneCPU: 2, ControlPlaneMemoryGB: 4,
 		ControlPlaneDiskSizeGB: 40, VnicProfileID: w.profile, SubnetID: uuid.MustParse(w.subnet),
 		ExternalNetworkID: uuid.MustParse(w.external), PodCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12",
 		SSHAuthorizedKeys: []string{"ssh-ed25519 AAAA one"},

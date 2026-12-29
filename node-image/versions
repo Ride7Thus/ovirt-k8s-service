@@ -1,0 +1,3 @@
+# What the images of the nodes have, whatever their system. `make node-image` reads it.
+kubernetes=1.37.4
+containerd=2.4.3

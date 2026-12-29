@@ -152,6 +152,127 @@ paths:
       responses:
         '201': {description: The permission}
         default: {$ref: '#/components/responses/Fault'}
+  /api/templates:
+    get:
+      operationId: listTemplates
+      parameters: [{name: search, in: query, schema: {type: string}}]
+      responses:
+        '200':
+          description: The templates that fit; {} when there are none
+          content: {application/json: {schema: {type: object, properties: {template: {type: array, items: {$ref: '#/components/schemas/Named'}}}}}}
+        default: {$ref: '#/components/responses/Fault'}
+    post:
+      operationId: addTemplate
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '201':
+          description: Done
+          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/disks:
+    post:
+      operationId: addDisk
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '201':
+          description: Done
+          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/disks/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getDisk
+      responses:
+        '200':
+          description: Done
+          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+        default: {$ref: '#/components/responses/Fault'}
+    delete:
+      operationId: deleteDisk
+      responses:
+        '200':
+          description: Done
+        default: {$ref: '#/components/responses/Fault'}
+  /api/imagetransfers:
+    post:
+      operationId: addImageTransfer
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '201':
+          description: Done
+          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/imagetransfers/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getImageTransfer
+      responses:
+        '200':
+          description: Done
+          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/imagetransfers/{id}/finalize:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      operationId: finalizeImageTransfer
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '200':
+          description: Done
+        default: {$ref: '#/components/responses/Fault'}
+  /api/imagetransfers/{id}/cancel:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      operationId: cancelImageTransfer
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '200':
+          description: Done
+        default: {$ref: '#/components/responses/Fault'}
+  /api/vms:
+    post:
+      operationId: addVm
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '201':
+          description: Done
+          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/vms/{id}/nics:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      operationId: addNic
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '201':
+          description: Done
+          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+        default: {$ref: '#/components/responses/Fault'}
+  /api/vms/{id}/diskattachments:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      operationId: addDiskAttachment
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '201':
+          description: Done
+          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+        default: {$ref: '#/components/responses/Fault'}
+  /images/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    options:
+      operationId: imageOptions
+      responses:
+        '200':
+          description: Done
+        default: {$ref: '#/components/responses/Fault'}
+    put:
+      operationId: putImage
+      requestBody: {required: true, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+      responses:
+        '200':
+          description: Done
+        default: {$ref: '#/components/responses/Fault'}
   /api/templates/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
     get:
@@ -208,6 +329,12 @@ paths:
                 properties:
                   status: {type: string}
         default: {$ref: '#/components/responses/Fault'}
+    delete:
+      operationId: deleteVm
+      responses:
+        '200':
+          description: Done
+        default: {$ref: '#/components/responses/Fault'}
 components:
   parameters:
     Id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -244,6 +371,12 @@ components:
       properties:
         id: {type: string}
         user_name: {type: string}
+    Entity:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        status: {type: string}
     Link:
       type: object
       required: [id]

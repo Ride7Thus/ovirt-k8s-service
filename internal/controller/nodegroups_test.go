@@ -33,7 +33,12 @@ type farm struct {
 
 func startFarm(t *testing.T) *farm {
 	t.Helper()
-	f := &farm{world: start(t)}
+	return newFarm(t, start(t))
+}
+
+func newFarm(t *testing.T, w *world) *farm {
+	t.Helper()
+	f := &farm{world: w}
 	f.ovn.Change(f.network, map[string]any{"port_security_enabled": true})
 	f.id = f.cluster(t, "prod")
 	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
@@ -240,6 +245,34 @@ func TestNodeGroup(t *testing.T) {
 		t.Error(f.db.Events(t, f.id))
 	}
 	f.quiet(t, f.id)
+}
+
+// All nodes have the operating system of the cluster, whatever the default one is.
+func TestOperatingSystem(t *testing.T) {
+	t.Parallel()
+	w := start(t)
+	debian := uuid.MustParse(w.engine.AddTemplate("debian"))
+	if err := w.db.PutVersionImage(t.Context(), &store.KubernetesVersionImage{
+		Version: "1.37", OS: "debian-13", Patch: "1.37.3", TemplateID: debian,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.os = "debian-13"
+	f := newFarm(t, w)
+	f.active(t, f.add(t, "default", 1).ID)
+	templates, err := f.groups.LaunchTemplates(t.Context())
+	if err != nil || len(templates) != 2 {
+		t.Fatal(err, len(templates))
+	}
+	for _, template := range templates {
+		versions, err := f.groups.LaunchTemplateVersions(t.Context(), template.ID)
+		if err != nil || len(versions) != 1 || versions[0].TemplateID != debian {
+			t.Errorf("%s: %v %+v", template.Name, err, versions)
+		}
+	}
+	if v := f.row(t, f.id).PlatformVersion; *v != "1.37.3" {
+		t.Error(*v)
+	}
 }
 
 // The service may die at any call while a node group is made or deleted.

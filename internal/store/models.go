@@ -16,12 +16,33 @@ import (
 
 // KubernetesVersion is a version of the catalog.
 type KubernetesVersion struct {
+	Version string `gorm:"primaryKey"`
+	Status  openapi.KubernetesVersionStatus
+	// DefaultOS is one of Images
+	DefaultOS string
+	Images    []KubernetesVersionImage `gorm:"foreignKey:Version"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// KubernetesVersionImage is the image of the nodes with an operating system.
+type KubernetesVersionImage struct {
 	Version    string `gorm:"primaryKey"`
+	OS         string `gorm:"primaryKey"`
 	Patch      string
 	TemplateID uuid.UUID
-	Status     openapi.KubernetesVersionStatus
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+}
+
+// Image returns the image with an operating system, or nil.
+func (v *KubernetesVersion) Image(os string) *KubernetesVersionImage {
+	for i := range v.Images {
+		if v.Images[i].OS == os {
+			return &v.Images[i]
+		}
+	}
+	return nil
 }
 
 // Cluster is a cluster: what the user wants and what there is.
@@ -31,7 +52,9 @@ type Cluster struct {
 	ShortID string
 	Name    string
 
-	KubernetesVersion      string
+	KubernetesVersion string
+	// OS is the one of all nodes; it never changes
+	OS                     string
 	ControlPlaneReplicas   int32
 	ControlPlaneCPU        int32
 	ControlPlaneMemoryGB   int32 `gorm:"column:control_plane_memory_gb"`

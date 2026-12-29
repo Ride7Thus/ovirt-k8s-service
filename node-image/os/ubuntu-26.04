@@ -1,0 +1,6 @@
+# shellcheck shell=bash
+family=debian
+distribution=ubuntu
+codename=resolute
+base=https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img
+base_sum=sha256:3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0

@@ -66,12 +66,10 @@ func KubernetesVersionCreate(v *openapi.KubernetesVersionCreate) Errors {
 	return errs
 }
 
-// KubernetesVersionUpdate checks a change of a version of the catalog.
-func KubernetesVersionUpdate(version string, v *openapi.KubernetesVersionUpdate) Errors {
+// NodeImage checks an image of a version of the catalog.
+func NodeImage(version string, v *openapi.NodeImageUpdate) Errors {
 	var errs Errors
-	if v.Patch != nil {
-		errs.patch(version, *v.Patch)
-	}
+	errs.patch(version, v.Patch)
 	return errs
 }
 

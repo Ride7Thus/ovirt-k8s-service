@@ -37,6 +37,8 @@ type Engine struct {
 	profiles  map[string]object
 	networks  map[string]object
 	vms       map[string]object
+	disks     map[string]object
+	transfers map[string]object
 }
 
 type object = map[string]any
@@ -66,7 +68,7 @@ func NewEngine(t testing.TB) *Engine {
 		// never, as the engine tells it
 		expiry: "9223372036854775807",
 		tokens: map[string]string{}, accounts: map[string]*account{}, templates: map[string]object{}, profiles: map[string]object{},
-		networks: map[string]object{}, vms: map[string]object{},
+		networks: map[string]object{}, vms: map[string]object{}, disks: map[string]object{}, transfers: map[string]object{},
 	}
 	e.errorBody = func(operation string, status int, message string) any {
 		if operation == "signIn" {
@@ -78,7 +80,7 @@ func NewEngine(t testing.TB) *Engine {
 		return object{"reason": "Operation Failed", "detail": message}
 	}
 	e.AddAccount(Username, password, SuperUser)
-	e.start(t, "engine", api{contract: engineContract, signedIn: e.signedIn, handlers: map[string]handler{
+	handlers := map[string]handler{
 		"signIn": e.signIn,
 		"getApi": func(r *request) (int, any) {
 			return http.StatusOK, object{
@@ -93,11 +95,11 @@ func NewEngine(t testing.TB) *Engine {
 		"listUserPermissions": e.listUserPermissions,
 		"listRoles":           e.listRoles,
 		"addPermission":       e.addPermission,
-		"getTemplate":         one(e.templates),
 		"getVnicProfile":      one(e.profiles),
 		"getNetwork":          one(e.networks),
-		"getVm":               one(e.vms),
-	}})
+	}
+	e.imageHandlers(handlers)
+	e.start(t, "engine", api{contract: engineContract, signedIn: e.signedIn, handlers: handlers})
 	return e
 }
 
@@ -124,7 +126,7 @@ func (e *Engine) signIn(r *request) (int, any) {
 }
 
 func (e *Engine) signedIn(operation string, r *http.Request) (int, string) {
-	if operation == "signIn" || e.accepts(r) {
+	if operation == "signIn" || operation == "putImage" || operation == "imageOptions" || e.accepts(r) {
 		return 0, ""
 	}
 	return http.StatusUnauthorized, "The access token is not valid"

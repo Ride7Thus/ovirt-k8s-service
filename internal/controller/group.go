@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	// nic is the one of the image
-	nic = "nic1"
+	// ImageNic is the NIC of the template with the image of the nodes.
+	ImageNic = "nic1"
 
 	hookLaunching   = "ovks-launching"
 	hookTerminating = "ovks-terminating"
@@ -187,7 +187,7 @@ func (p *pass) nics(ctx context.Context, m machines) (*[]autoscaling.NetworkInte
 	if err != nil {
 		return nil, err
 	}
-	return &[]autoscaling.NetworkInterface{{Nic: nic, NetworkID: network, SecurityGroupIds: &groups}}, nil
+	return &[]autoscaling.NetworkInterface{{Nic: ImageNic, NetworkID: network, SecurityGroupIds: &groups}}, nil
 }
 
 func (p *pass) launchTemplate(ctx context.Context, m machines) (uuid.UUID, error) {
@@ -212,22 +212,26 @@ func (p *pass) launchTemplate(ctx context.Context, m machines) (uuid.UUID, error
 			if err != nil {
 				return "", err
 			}
+			image := version.Image(p.cluster.OS)
+			if image == nil {
+				return "", fmt.Errorf("the image of Kubernetes %s with %s: %w", version.Version, p.cluster.OS, store.ErrNotFound)
+			}
 			start, err := p.initialization()
 			if err != nil {
 				return "", err
 			}
 			if m.group == nil {
 				// before the template: the nodes are told the version, and must have its image
-				p.cluster.PlatformVersion = &version.Patch
+				p.cluster.PlatformVersion = &image.Patch
 				if err := p.Store.SetClusterFacts(ctx, p.cluster, "platform_version"); err != nil {
 					return "", err
 				}
 			}
 			t, err := p.Autoscaling.CreateLaunchTemplate(ctx, autoscaling.LaunchTemplateCreate{
 				Name: m.name, Description: &marker, Version: autoscaling.LaunchTemplateData{
-					TemplateID: version.TemplateID, ClusterID: m.ovirtCluster,
+					TemplateID: image.TemplateID, ClusterID: m.ovirtCluster,
 					CPU: new(int(m.cpu)), MemoryGb: new(int(m.memory)), DiskSizeGb: new(int(m.disk)),
-					VnicProfiles: &[]autoscaling.VnicProfileAssignment{{Nic: nic, VnicProfileID: m.profile}},
+					VnicProfiles: &[]autoscaling.VnicProfileAssignment{{Nic: ImageNic, VnicProfileID: m.profile}},
 					// ovks-node does what it would do
 					LifecycleHelper: new(false), Initialization: start, Tags: p.tags(m),
 				},

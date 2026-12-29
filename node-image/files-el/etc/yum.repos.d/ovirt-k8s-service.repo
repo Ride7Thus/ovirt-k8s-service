@@ -1,0 +1,14 @@
+# Disabled in the image: a node is replaced, not updated.
+[ovks-kubernetes]
+name=Kubernetes
+baseurl=https://pkgs.k8s.io/core:/stable:/v@MINOR@/rpm/
+enabled=0
+gpgcheck=1
+gpgkey=https://pkgs.k8s.io/core:/stable:/v@MINOR@/rpm/repodata/repomd.xml.key
+
+[ovks-containerd]
+name=containerd
+baseurl=https://download.docker.com/linux/rhel/9/$basearch/stable
+enabled=0
+gpgcheck=1
+gpgkey=https://download.docker.com/linux/rhel/gpg

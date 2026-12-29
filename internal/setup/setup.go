@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 
@@ -37,6 +38,7 @@ const usage = `Usage: ovirt-k8s-service-setup <command> [options]
   db --url URL      the tables in another PostgreSQL database
   engine-user       an account of the engine for the service
   provider-ovn      the account for ovirt-provider-ovn
+  node-image        the VM image of the nodes as a template, for a version of Kubernetes
 
 ovirt-k8s-service-setup <command> -h shows the options.
 `
@@ -55,6 +57,8 @@ type Setup struct {
 	run func(ctx context.Context, p program) (string, error)
 	// ask reads a password from the terminal, or from the input when there is none
 	ask func(prompt string) (secret.Text, error)
+	// pause is how long to wait before the engine is asked again
+	pause time.Duration
 }
 
 // New makes the setup of this host.
@@ -62,6 +66,7 @@ func New() *Setup {
 	s := &Setup{
 		Dir: config.DefaultDir, RunDir: config.DefaultRunDir, PKIDir: config.DefaultPKIDir,
 		Environ: os.Environ(), Out: os.Stdout, root: strings.TrimRight(os.Getenv(hostRootEnv), "/"),
+		pause: 3 * time.Second,
 	}
 	s.run = s.start
 	s.ask = asker(os.Stdin, os.Stderr)
@@ -84,6 +89,8 @@ func (s *Setup) Run(ctx context.Context, args []string) error {
 		work = s.engineUser(flags)
 	case "provider-ovn":
 		work = s.providerOVN(flags)
+	case "node-image":
+		work = s.nodeImage(flags)
 	case "help", "-h", "--help":
 		_, err := fmt.Fprint(s.Out, usage)
 		return err

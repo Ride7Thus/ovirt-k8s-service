@@ -51,6 +51,8 @@ type Clusters interface {
 	AddVersion(ctx context.Context, row *store.KubernetesVersion) error
 	UpdateVersion(ctx context.Context, row *store.KubernetesVersion) error
 	DeleteVersion(ctx context.Context, version string) error
+	PutVersionImage(ctx context.Context, row *store.KubernetesVersionImage) error
+	DeleteVersionImage(ctx context.Context, version, os string) error
 }
 
 // Neighbours tells how the services are that this one works with.

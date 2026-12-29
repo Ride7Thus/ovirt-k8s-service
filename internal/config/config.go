@@ -85,6 +85,15 @@ func (a API) Authorities() (string, error) {
 // Address is the listen address.
 func (a API) Address() string { return net.JoinHostPort(a.Host, strconv.Itoa(a.Port)) }
 
+// LocalURL is the address of the API for programs of this host.
+func (a API) LocalURL() string {
+	host := a.Host
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(a.Port))
+}
+
 // Auth tells who may use the API.
 type Auth struct {
 	// RoleID is the role of the engine a user must have

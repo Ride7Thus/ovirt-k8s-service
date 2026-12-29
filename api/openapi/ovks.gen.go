@@ -448,10 +448,15 @@ type Cluster struct {
 	// KubernetesVersion A minor version of Kubernetes
 	//
 	// Example: 1.37
-	KubernetesVersion MinorVersion        `json:"kubernetes_version"`
-	Name              string              `json:"name"`
-	Network           ClusterNetwork      `json:"network"`
-	OvirtClusterID    *openapi_types.UUID `json:"ovirt_cluster_id"`
+	KubernetesVersion MinorVersion   `json:"kubernetes_version"`
+	Name              string         `json:"name"`
+	Network           ClusterNetwork `json:"network"`
+
+	// Os The operating system of the nodes
+	//
+	// Example: debian-13
+	Os             NodeOs              `json:"os"`
+	OvirtClusterID *openapi_types.UUID `json:"ovirt_cluster_id"`
 
 	// PlatformVersion The release the control plane runs, e.g. 1.37.5
 	PlatformVersion *string `json:"platform_version"`
@@ -495,6 +500,11 @@ type ClusterCreate struct {
 
 	// Network The network is one that exists. It cannot be changed later. The subnets, the pods and the services must not overlap.
 	Network ClusterNetworkCreate `json:"network"`
+
+	// Os The operating system of all nodes, one of the images of the version; null for its default one. It cannot be changed later.
+	//
+	// Example: debian-13
+	Os *string `json:"os"`
 
 	// OvirtClusterID The oVirt cluster of the VMs; null for the one of the template
 	OvirtClusterID *openapi_types.UUID `json:"ovirt_cluster_id"`
@@ -707,6 +717,14 @@ type KubeconfigRequest struct {
 
 // KubernetesVersion defines model for KubernetesVersion.
 type KubernetesVersion struct {
+	// DefaultOs The operating system of the nodes
+	//
+	// Example: debian-13
+	DefaultOs NodeOs `json:"default_os"`
+
+	// Images One of each operating system
+	Images []NodeImage `json:"images"`
+
 	// Patch A release of Kubernetes
 	//
 	// Example: 1.37.5
@@ -715,7 +733,7 @@ type KubernetesVersion struct {
 	// Status `deprecated`: no new clusters, those there are keep working
 	Status KubernetesVersionStatus `json:"status"`
 
-	// TemplateID The oVirt template with the image of the nodes
+	// TemplateID The oVirt template of `default_os`, as in `images`
 	TemplateID openapi_types.UUID `json:"template_id"`
 
 	// Version A minor version of Kubernetes
@@ -724,8 +742,13 @@ type KubernetesVersion struct {
 	Version MinorVersion `json:"version"`
 }
 
-// KubernetesVersionCreate defines model for KubernetesVersionCreate.
+// KubernetesVersionCreate The version with its first image, which is the default one
 type KubernetesVersionCreate struct {
+	// Os The operating system of the nodes
+	//
+	// Example: debian-13
+	Os NodeOs `json:"os"`
+
 	// Patch A release of Kubernetes
 	//
 	// Example: 1.37.5
@@ -744,14 +767,13 @@ type KubernetesVersionStatus string
 
 // KubernetesVersionUpdate defines model for KubernetesVersionUpdate.
 type KubernetesVersionUpdate struct {
-	// Patch A release of Kubernetes
+	// DefaultOs The operating system of the nodes
 	//
-	// Example: 1.37.5
-	Patch *PatchVersion `json:"patch,omitempty"`
+	// Example: debian-13
+	DefaultOs *NodeOs `json:"default_os,omitempty"`
 
 	// Status `deprecated`: no new clusters, those there are keep working
-	Status     *KubernetesVersionStatus `json:"status,omitempty"`
-	TemplateID *openapi_types.UUID      `json:"template_id,omitempty"`
+	Status *KubernetesVersionStatus `json:"status,omitempty"`
 }
 
 // LabelValue defines model for LabelValue.
@@ -863,8 +885,38 @@ type NodeGroupUpdate struct {
 	Taints *Taints `json:"taints,omitempty"`
 }
 
+// NodeImage defines model for NodeImage.
+type NodeImage struct {
+	// Os The operating system of the nodes
+	//
+	// Example: debian-13
+	Os NodeOs `json:"os"`
+
+	// Patch A release of Kubernetes
+	//
+	// Example: 1.37.5
+	Patch PatchVersion `json:"patch"`
+
+	// TemplateID The oVirt template with the image
+	TemplateID openapi_types.UUID `json:"template_id"`
+}
+
+// NodeImageUpdate defines model for NodeImageUpdate.
+type NodeImageUpdate struct {
+	// Patch A release of Kubernetes
+	//
+	// Example: 1.37.5
+	Patch      PatchVersion       `json:"patch"`
+	TemplateID openapi_types.UUID `json:"template_id"`
+}
+
 // NodeLabels Labels of the Kubernetes nodes. Keys of kubernetes.io and k8s.io are reserved but for node.kubernetes.io, kubelet.kubernetes.io, topology.kubernetes.io/region and topology.kubernetes.io/zone.
 type NodeLabels map[string]LabelValue
+
+// NodeOs The operating system of the nodes
+//
+// Example: debian-13
+type NodeOs = string
 
 // NodeReport defines model for NodeReport.
 type NodeReport struct {
@@ -1009,6 +1061,9 @@ type CreateKubernetesVersionJSONRequestBody = KubernetesVersionCreate
 // UpdateKubernetesVersionJSONRequestBody defines body for UpdateKubernetesVersion for application/json ContentType.
 type UpdateKubernetesVersionJSONRequestBody = KubernetesVersionUpdate
 
+// PutKubernetesVersionImageJSONRequestBody defines body for PutKubernetesVersionImage for application/json ContentType.
+type PutKubernetesVersionImageJSONRequestBody = NodeImageUpdate
+
 // UpdateNodeGroupJSONRequestBody defines body for UpdateNodeGroup for application/json ContentType.
 type UpdateNodeGroupJSONRequestBody = NodeGroupUpdate
 
@@ -1074,6 +1129,12 @@ type ServerInterface interface {
 	// UpdateKubernetesVersion Change a version
 	// (PATCH /v1/kubernetes-versions/{version})
 	UpdateKubernetesVersion(w http.ResponseWriter, r *http.Request, version Version)
+	// DeleteKubernetesVersionImage Remove the image of an operating system
+	// (DELETE /v1/kubernetes-versions/{version}/images/{os})
+	DeleteKubernetesVersionImage(w http.ResponseWriter, r *http.Request, version Version, os NodeOs)
+	// PutKubernetesVersionImage Add or replace the image of an operating system
+	// (PUT /v1/kubernetes-versions/{version}/images/{os})
+	PutKubernetesVersionImage(w http.ResponseWriter, r *http.Request, version Version, os NodeOs)
 	// DeleteNodeGroup Delete a node group
 	// (DELETE /v1/node-groups/{node_group_id})
 	DeleteNodeGroup(w http.ResponseWriter, r *http.Request, nodeGroupID NodeGroupID, params DeleteNodeGroupParams)
@@ -1511,6 +1572,76 @@ func (siw *ServerInterfaceWrapper) UpdateKubernetesVersion(w http.ResponseWriter
 	handler.ServeHTTP(w, r)
 }
 
+// DeleteKubernetesVersionImage operation middleware
+func (siw *ServerInterfaceWrapper) DeleteKubernetesVersionImage(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "version" -------------
+	var version Version
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", r.PathValue("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "version", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "os" -------------
+	var os NodeOs
+
+	err = runtime.BindStyledParameterWithOptions("simple", "os", r.PathValue("os"), &os, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "os", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteKubernetesVersionImage(w, r, version, os)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutKubernetesVersionImage operation middleware
+func (siw *ServerInterfaceWrapper) PutKubernetesVersionImage(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "version" -------------
+	var version Version
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", r.PathValue("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "version", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "os" -------------
+	var os NodeOs
+
+	err = runtime.BindStyledParameterWithOptions("simple", "os", r.PathValue("os"), &os, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "os", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutKubernetesVersionImage(w, r, version, os)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteNodeGroup operation middleware
 func (siw *ServerInterfaceWrapper) DeleteNodeGroup(w http.ResponseWriter, r *http.Request) {
 
@@ -1746,6 +1877,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/kubernetes-versions/{version}", wrapper.DeleteKubernetesVersion)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/kubernetes-versions/{version}", wrapper.GetKubernetesVersion)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/v1/kubernetes-versions/{version}", wrapper.UpdateKubernetesVersion)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/kubernetes-versions/{version}/images/{os}", wrapper.DeleteKubernetesVersionImage)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/v1/kubernetes-versions/{version}/images/{os}", wrapper.PutKubernetesVersionImage)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters", wrapper.ListClusters)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters", wrapper.CreateCluster)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/clusters/{cluster_id}", wrapper.DeleteCluster)
@@ -3654,6 +3787,221 @@ func (response UpdateKubernetesVersiondefaultJSONResponse) VisitUpdateKubernetes
 	return err
 }
 
+type DeleteKubernetesVersionImageRequestObject struct {
+	Version Version `json:"version"`
+	Os      NodeOs  `json:"os"`
+}
+
+type DeleteKubernetesVersionImageResponseObject interface {
+	VisitDeleteKubernetesVersionImageResponse(w http.ResponseWriter) error
+}
+
+type DeleteKubernetesVersionImage204Response struct {
+}
+
+func (response DeleteKubernetesVersionImage204Response) VisitDeleteKubernetesVersionImageResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteKubernetesVersionImage401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DeleteKubernetesVersionImage401JSONResponse) VisitDeleteKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKubernetesVersionImage403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response DeleteKubernetesVersionImage403JSONResponse) VisitDeleteKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKubernetesVersionImage404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response DeleteKubernetesVersionImage404JSONResponse) VisitDeleteKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKubernetesVersionImage409JSONResponse struct{ ConflictJSONResponse }
+
+func (response DeleteKubernetesVersionImage409JSONResponse) VisitDeleteKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKubernetesVersionImage422JSONResponse struct{ InvalidJSONResponse }
+
+func (response DeleteKubernetesVersionImage422JSONResponse) VisitDeleteKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKubernetesVersionImagedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DeleteKubernetesVersionImagedefaultJSONResponse) VisitDeleteKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKubernetesVersionImageRequestObject struct {
+	Version Version `json:"version"`
+	Os      NodeOs  `json:"os"`
+	Body    *PutKubernetesVersionImageJSONRequestBody
+}
+
+type PutKubernetesVersionImageResponseObject interface {
+	VisitPutKubernetesVersionImageResponse(w http.ResponseWriter) error
+}
+
+type PutKubernetesVersionImage200JSONResponse KubernetesVersion
+
+func (response PutKubernetesVersionImage200JSONResponse) VisitPutKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKubernetesVersionImage401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response PutKubernetesVersionImage401JSONResponse) VisitPutKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKubernetesVersionImage403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response PutKubernetesVersionImage403JSONResponse) VisitPutKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKubernetesVersionImage404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response PutKubernetesVersionImage404JSONResponse) VisitPutKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKubernetesVersionImage422JSONResponse struct{ InvalidJSONResponse }
+
+func (response PutKubernetesVersionImage422JSONResponse) VisitPutKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKubernetesVersionImage502JSONResponse struct{ BadGatewayJSONResponse }
+
+func (response PutKubernetesVersionImage502JSONResponse) VisitPutKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadGatewayJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKubernetesVersionImagedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response PutKubernetesVersionImagedefaultJSONResponse) VisitPutKubernetesVersionImageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type DeleteNodeGroupRequestObject struct {
 	NodeGroupID NodeGroupID `json:"node_group_id"`
 	Params      DeleteNodeGroupParams
@@ -4123,6 +4471,12 @@ type StrictServerInterface interface {
 	// UpdateKubernetesVersion Change a version
 	// (PATCH /v1/kubernetes-versions/{version})
 	UpdateKubernetesVersion(ctx context.Context, request UpdateKubernetesVersionRequestObject) (UpdateKubernetesVersionResponseObject, error)
+	// DeleteKubernetesVersionImage Remove the image of an operating system
+	// (DELETE /v1/kubernetes-versions/{version}/images/{os})
+	DeleteKubernetesVersionImage(ctx context.Context, request DeleteKubernetesVersionImageRequestObject) (DeleteKubernetesVersionImageResponseObject, error)
+	// PutKubernetesVersionImage Add or replace the image of an operating system
+	// (PUT /v1/kubernetes-versions/{version}/images/{os})
+	PutKubernetesVersionImage(ctx context.Context, request PutKubernetesVersionImageRequestObject) (PutKubernetesVersionImageResponseObject, error)
 	// DeleteNodeGroup Delete a node group
 	// (DELETE /v1/node-groups/{node_group_id})
 	DeleteNodeGroup(ctx context.Context, request DeleteNodeGroupRequestObject) (DeleteNodeGroupResponseObject, error)
@@ -4714,6 +5068,67 @@ func (sh *strictHandler) UpdateKubernetesVersion(w http.ResponseWriter, r *http.
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateKubernetesVersionResponseObject); ok {
 		if err := validResponse.VisitUpdateKubernetesVersionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteKubernetesVersionImage operation middleware
+func (sh *strictHandler) DeleteKubernetesVersionImage(w http.ResponseWriter, r *http.Request, version Version, os NodeOs) {
+	var request DeleteKubernetesVersionImageRequestObject
+
+	request.Version = version
+	request.Os = os
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteKubernetesVersionImage(ctx, request.(DeleteKubernetesVersionImageRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteKubernetesVersionImage")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteKubernetesVersionImageResponseObject); ok {
+		if err := validResponse.VisitDeleteKubernetesVersionImageResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutKubernetesVersionImage operation middleware
+func (sh *strictHandler) PutKubernetesVersionImage(w http.ResponseWriter, r *http.Request, version Version, os NodeOs) {
+	var request PutKubernetesVersionImageRequestObject
+
+	request.Version = version
+	request.Os = os
+
+	var body PutKubernetesVersionImageJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutKubernetesVersionImage(ctx, request.(PutKubernetesVersionImageRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutKubernetesVersionImage")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutKubernetesVersionImageResponseObject); ok {
+		if err := validResponse.VisitPutKubernetesVersionImageResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

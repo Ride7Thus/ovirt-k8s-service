@@ -90,8 +90,8 @@ func contains(t *testing.T, text string, parts ...string) {
 }
 
 const (
-	get, post, patch, remove = http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete
-	versions, clustersPath   = "/v1/kubernetes-versions", "/v1/clusters"
+	get, post, put, patch, remove = http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete
+	versions, clustersPath        = "/v1/kubernetes-versions", "/v1/clusters"
 )
 
 func TestVersions(t *testing.T) {
@@ -102,7 +102,7 @@ func TestVersions(t *testing.T) {
 		t.Error(got)
 	}
 	body := func(version, template string) string {
-		return `{"version":"` + version + `","patch":"` + version + `.4","template_id":"` + template + `"}`
+		return `{"version":"` + version + `","os":"rocky-9","patch":"` + version + `.4","template_id":"` + template + `"}`
 	}
 	contains(t, s.send(t, 422, post, versions, body("1.37", uuid.NewString())), `"field":"template_id"`, "does not exist")
 	contains(t, s.send(t, 201, post, versions, body("1.37", template)), `"status":"available"`)
@@ -111,10 +111,21 @@ func TestVersions(t *testing.T) {
 	if got := s.send(t, 200, get, versions, ""); strings.Index(got, `"1.9"`) > strings.Index(got, `"1.37"`) {
 		t.Errorf("1.9 after 1.37: %s", got)
 	}
-	contains(t, s.send(t, 200, patch, versions+"/1.37", `{"patch":"1.37.5","template_id":"`+other+`"}`), "1.37.5", other, "available")
-	contains(t, s.send(t, 200, patch, versions+"/1.37", `{"status":"deprecated"}`), "1.37.5", other, "deprecated")
-	s.send(t, 422, patch, versions+"/1.37", `{"template_id":"`+uuid.NewString()+`"}`)
-	contains(t, s.send(t, 200, get, versions+"/1.37", ""), "1.37.5")
+	image := func(template string) string { return `{"patch":"1.37.5","template_id":"` + template + `"}` }
+	contains(t, s.send(t, 200, patch, versions+"/1.37", `{"status":"deprecated"}`), "1.37.4", template, "deprecated")
+	contains(t, s.send(t, 200, put, versions+"/1.37/images/rocky-9", image(other)), `"patch":"1.37.5","status":"deprecated","template_id":"`+other)
+	contains(t, s.send(t, 422, put, versions+"/1.37/images/rocky-9", image(uuid.NewString())), `"field":"template_id"`)
+	contains(t, s.send(t, 422, put, versions+"/1.37/images/Rocky", image(other)), `"field":"os"`)
+	contains(t, s.send(t, 404, put, versions+"/1.36/images/rocky-9", `{"patch":"1.36.1","template_id":"`+other+`"}`), "not found")
+
+	contains(t, s.send(t, 422, patch, versions+"/1.37", `{"default_os":"debian-13"}`), `"field":"default_os"`, "only of: rocky-9")
+	contains(t, s.send(t, 200, put, versions+"/1.37/images/debian-13", image(template)), `"default_os":"rocky-9"`, `"os":"debian-13"`)
+	contains(t, s.send(t, 200, patch, versions+"/1.37", `{"default_os":"debian-13"}`), `"default_os":"debian-13"`)
+	contains(t, s.send(t, 409, remove, versions+"/1.37/images/debian-13", ""), "the default one")
+	s.send(t, 200, patch, versions+"/1.37", `{"default_os":"rocky-9"}`)
+	s.send(t, 204, remove, versions+"/1.37/images/debian-13", "")
+	contains(t, s.send(t, 404, remove, versions+"/1.37/images/debian-13", ""), "no such image")
+	contains(t, s.send(t, 200, get, versions+"/1.37", ""), `"images":[{"os":"rocky-9"`)
 	s.engine.Fail("getTemplate", fake.Status(http.StatusServiceUnavailable))
 	contains(t, s.send(t, 502, post, versions, body("1.38", template)), "answered 503")
 
@@ -140,7 +151,7 @@ func TestClusters(t *testing.T) {
 		t.Error(got)
 	}
 	contains(t, s.send(t, 422, post, clustersPath, body), `"field":"kubernetes_version"`, "is not in the catalog")
-	version := `{"version":"1.37","patch":"1.37.4","template_id":"` + s.engine.AddTemplate("ovks-1.37") + `","status":"deprecated"}`
+	version := `{"version":"1.37","os":"rocky-9","patch":"1.37.4","template_id":"` + s.engine.AddTemplate("ovks-1.37") + `","status":"deprecated"}`
 	s.send(t, 201, post, versions, version)
 	contains(t, s.send(t, 422, post, clustersPath, body), "is deprecated")
 	s.send(t, 200, patch, versions+"/1.37", `{"status":"available"}`)
@@ -155,6 +166,20 @@ func TestClusters(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 	contains(t, s.send(t, 409, post, clustersPath, body), "with this name")
+	onDebian := strings.Replace(body, `"name":"prod",`, `"name":"debian","os":"debian-13",`, 1)
+	contains(t, s.send(t, 422, post, clustersPath, onDebian), `"field":"os"`, "only of: rocky-9")
+	s.send(t, 200, put, versions+"/1.37/images/debian-13", `{"patch":"1.37.4","template_id":"`+s.engine.AddTemplate("debian")+`"}`)
+	var debian openapi.Cluster
+	if err := json.Unmarshal([]byte(s.send(t, 201, post, clustersPath, onDebian)), &debian); err != nil {
+		t.Fatal(err)
+	}
+	if c.Os != "rocky-9" || debian.Os != "debian-13" {
+		t.Errorf("%s, %s", c.Os, debian.Os)
+	}
+	contains(t, s.send(t, 409, remove, versions+"/1.37/images/debian-13", ""), "A cluster has this image")
+	if err := s.db.Rows.WithContext(t.Context()).Delete(&store.Cluster{ID: debian.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
 	path := clustersPath + "/" + c.ID.String()
 
 	// what the controller and the nodes add

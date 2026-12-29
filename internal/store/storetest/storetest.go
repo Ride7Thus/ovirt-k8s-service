@@ -93,14 +93,15 @@ func (d *DB) Save(t *testing.T, row any) {
 func (d *DB) AddCluster(t *testing.T, name string) *store.Cluster {
 	t.Helper()
 	if err := d.Rows.WithContext(t.Context()).Where("version = ?", "1.37").FirstOrCreate(&store.KubernetesVersion{
-		Version: "1.37", Patch: "1.37.4", TemplateID: uuid.New(), Status: openapi.KubernetesVersionStatusAvailable,
+		Version: "1.37", Status: openapi.KubernetesVersionStatusAvailable, DefaultOS: "rocky-9",
+		Images: []store.KubernetesVersionImage{{OS: "rocky-9", Patch: "1.37.4", TemplateID: uuid.New()}},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	endpoint, vip, version := "https://203.0.113.10:6443", "10.0.0.2", "1.37.4"
 	id := uuid.New()
 	cluster := &store.Cluster{
-		ID: id, ShortID: id.String()[:8], Name: name, KubernetesVersion: "1.37", ControlPlaneReplicas: 1, ControlPlaneCPU: 2,
+		ID: id, ShortID: id.String()[:8], Name: name, KubernetesVersion: "1.37", OS: "rocky-9", ControlPlaneReplicas: 1, ControlPlaneCPU: 2,
 		ControlPlaneMemoryGB: 4, ControlPlaneDiskSizeGB: 40, VnicProfileID: uuid.New(), SubnetID: uuid.New(),
 		ExternalNetworkID: uuid.New(), PodCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12",
 		Status: openapi.ClusterStatusCREATING, Endpoint: &endpoint, VIPAddress: &vip, PlatformVersion: &version,

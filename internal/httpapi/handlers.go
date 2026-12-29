@@ -46,8 +46,8 @@ func checkRules(next openapi.StrictHandlerFunc, _ string) openapi.StrictHandlerF
 			errs = validation.ClusterUpdate(q.Body)
 		case openapi.CreateKubernetesVersionRequestObject:
 			errs = validation.KubernetesVersionCreate(q.Body)
-		case openapi.UpdateKubernetesVersionRequestObject:
-			errs = validation.KubernetesVersionUpdate(q.Version, q.Body)
+		case openapi.PutKubernetesVersionImageRequestObject:
+			errs = validation.NodeImage(q.Version, q.Body)
 		case openapi.CreateNodeGroupRequestObject:
 			errs = validation.NodeGroupCreate(q.Body)
 		case openapi.UpdateNodeGroupRequestObject:

@@ -4,13 +4,30 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 )
 
 func versionOf(row *store.KubernetesVersion) openapi.KubernetesVersion {
-	return openapi.KubernetesVersion{Version: row.Version, Patch: row.Patch, TemplateID: row.TemplateID, Status: row.Status}
+	v := openapi.KubernetesVersion{Version: row.Version, Status: row.Status, DefaultOs: row.DefaultOS, Images: []openapi.NodeImage{}}
+	for _, image := range row.Images {
+		v.Images = append(v.Images, openapi.NodeImage{Os: image.OS, Patch: image.Patch, TemplateID: image.TemplateID})
+	}
+	if image := row.Image(row.DefaultOS); image != nil {
+		v.Patch, v.TemplateID = image.Patch, image.TemplateID
+	}
+	return v
+}
+
+// systems are the operating systems of a version, for a message.
+func systems(row *store.KubernetesVersion) string {
+	names := make([]string, len(row.Images))
+	for i := range row.Images {
+		names[i] = row.Images[i].OS
+	}
+	return strings.Join(names, ", ")
 }
 
 func versionError(err error) error {
@@ -53,7 +70,8 @@ func (h handlers) CreateKubernetesVersion(ctx context.Context, request openapi.C
 		return nil, err
 	}
 	row := &store.KubernetesVersion{
-		Version: request.Body.Version, Patch: request.Body.Patch, TemplateID: request.Body.TemplateID, Status: request.Body.Status,
+		Version: request.Body.Version, Status: request.Body.Status, DefaultOS: request.Body.Os,
+		Images: []store.KubernetesVersionImage{{OS: request.Body.Os, Patch: request.Body.Patch, TemplateID: request.Body.TemplateID}},
 	}
 	if err := h.Clusters.AddVersion(ctx, row); err != nil {
 		return nil, versionError(err)
@@ -61,25 +79,23 @@ func (h handlers) CreateKubernetesVersion(ctx context.Context, request openapi.C
 	return openapi.CreateKubernetesVersion201JSONResponse(versionOf(row)), nil
 }
 
-// UpdateKubernetesVersion changes a version. The VMs there are stay as they are.
+// UpdateKubernetesVersion changes a version. The clusters there are stay as they are.
 func (h handlers) UpdateKubernetesVersion(ctx context.Context, request openapi.UpdateKubernetesVersionRequestObject) (openapi.UpdateKubernetesVersionResponseObject, error) {
 	row, err := h.Clusters.Version(ctx, request.Version)
 	if err != nil {
 		return nil, versionError(err)
 	}
-	if id := request.Body.TemplateID; id != nil && *id != row.TemplateID {
-		if err := h.checkTemplate(ctx, *id); err != nil {
-			return nil, err
-		}
-		row.TemplateID = *id
-	}
-	if request.Body.Patch != nil {
-		row.Patch = *request.Body.Patch
+	if os := request.Body.DefaultOs; os != nil {
+		row.DefaultOS = *os
 	}
 	if request.Body.Status != nil {
 		row.Status = *request.Body.Status
 	}
-	if err := h.Clusters.UpdateVersion(ctx, row); err != nil {
+	err = h.Clusters.UpdateVersion(ctx, row)
+	if errors.Is(err, store.ErrNoImage) {
+		return nil, invalid("default_os", "the version has no image of it, only of: "+systems(row))
+	}
+	if err != nil {
 		return nil, versionError(err)
 	}
 	return openapi.UpdateKubernetesVersion200JSONResponse(versionOf(row)), nil
@@ -91,4 +107,40 @@ func (h handlers) DeleteKubernetesVersion(ctx context.Context, request openapi.D
 		return nil, versionError(err)
 	}
 	return openapi.DeleteKubernetesVersion204Response{}, nil
+}
+
+// PutKubernetesVersionImage adds or replaces an image of a version. The VMs there are stay as they
+// are.
+func (h handlers) PutKubernetesVersionImage(ctx context.Context, request openapi.PutKubernetesVersionImageRequestObject) (openapi.PutKubernetesVersionImageResponseObject, error) {
+	row, err := h.Clusters.Version(ctx, request.Version)
+	if err != nil {
+		return nil, versionError(err)
+	}
+	if old := row.Image(request.Os); old == nil || old.TemplateID != request.Body.TemplateID {
+		if err := h.checkTemplate(ctx, request.Body.TemplateID); err != nil {
+			return nil, err
+		}
+	}
+	if err := h.Clusters.PutVersionImage(ctx, &store.KubernetesVersionImage{
+		Version: request.Version, OS: request.Os, Patch: request.Body.Patch, TemplateID: request.Body.TemplateID,
+	}); err != nil {
+		return nil, versionError(err)
+	}
+	if row, err = h.Clusters.Version(ctx, request.Version); err != nil {
+		return nil, versionError(err)
+	}
+	return openapi.PutKubernetesVersionImage200JSONResponse(versionOf(row)), nil
+}
+
+// DeleteKubernetesVersionImage takes an image out of a version.
+func (h handlers) DeleteKubernetesVersionImage(ctx context.Context, request openapi.DeleteKubernetesVersionImageRequestObject) (openapi.DeleteKubernetesVersionImageResponseObject, error) {
+	switch err := h.Clusters.DeleteVersionImage(ctx, request.Version, request.Os); {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, &Error{Status: http.StatusNotFound, Detail: "The version has no such image"}
+	case errors.Is(err, store.ErrInUse):
+		return nil, &Error{Status: http.StatusConflict, Detail: "A cluster has this image, or it is the default one of the version"}
+	case err != nil:
+		return nil, err
+	}
+	return openapi.DeleteKubernetesVersionImage204Response{}, nil
 }

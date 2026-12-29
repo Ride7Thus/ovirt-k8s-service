@@ -93,7 +93,7 @@ func (h handlers) answer(ctx context.Context, rows ...store.Cluster) ([]openapi.
 
 func clusterOf(row *store.Cluster) openapi.Cluster {
 	c := openapi.Cluster{
-		ID: row.ID, Name: row.Name, KubernetesVersion: row.KubernetesVersion, PlatformVersion: row.PlatformVersion,
+		ID: row.ID, Name: row.Name, KubernetesVersion: row.KubernetesVersion, Os: row.OS, PlatformVersion: row.PlatformVersion,
 		ControlPlane: openapi.ControlPlane{
 			Replicas: row.ControlPlaneReplicas, CPU: row.ControlPlaneCPU,
 			MemoryGb: row.ControlPlaneMemoryGB, DiskSizeGb: row.ControlPlaneDiskSizeGB,
@@ -189,8 +189,15 @@ func (h handlers) CreateCluster(ctx context.Context, request openapi.CreateClust
 	if version.Status != openapi.KubernetesVersionStatusAvailable {
 		return nil, invalid("kubernetes_version", "is "+string(version.Status)+": new clusters cannot have it")
 	}
+	os := version.DefaultOS
+	if body.Os != nil {
+		os = *body.Os
+	}
+	if version.Image(os) == nil {
+		return nil, invalid("os", "Kubernetes "+version.Version+" has no image of it, only of: "+systems(version))
+	}
 	row := &store.Cluster{
-		Name: body.Name, KubernetesVersion: version.Version, ControlPlaneReplicas: body.ControlPlane.Replicas,
+		Name: body.Name, KubernetesVersion: version.Version, OS: os, ControlPlaneReplicas: body.ControlPlane.Replicas,
 		ControlPlaneCPU: body.ControlPlane.CPU, ControlPlaneMemoryGB: body.ControlPlane.MemoryGb,
 		ControlPlaneDiskSizeGB: body.ControlPlane.DiskSizeGb, VnicProfileID: body.Network.VnicProfileID,
 		SubnetID: body.Network.SubnetID, VipSubnetID: body.Network.VipSubnetID, ExternalNetworkID: body.Network.ExternalNetworkID,
@@ -205,7 +212,7 @@ func (h handlers) CreateCluster(ctx context.Context, request openapi.CreateClust
 	case errors.Is(err, store.ErrExists):
 		return nil, &Error{Status: http.StatusConflict, Detail: "There is a cluster with this name"}
 	case errors.Is(err, store.ErrNotFound):
-		return nil, invalid("kubernetes_version", "is not in the catalog")
+		return nil, invalid("kubernetes_version", "it or its image was just taken out of the catalog")
 	case err != nil:
 		return nil, err
 	}

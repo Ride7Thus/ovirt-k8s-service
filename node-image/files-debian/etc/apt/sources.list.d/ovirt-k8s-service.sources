@@ -1,0 +1,13 @@
+# Disabled in the image: a node is replaced, not updated.
+Enabled: yes
+Types: deb
+URIs: https://pkgs.k8s.io/core:/stable:/v@MINOR@/deb/
+Suites: /
+Signed-By: /etc/apt/keyrings/kubernetes.asc
+
+Enabled: yes
+Types: deb
+URIs: https://download.docker.com/linux/@DISTRIBUTION@
+Suites: @CODENAME@
+Components: stable
+Signed-By: /etc/apt/keyrings/docker.asc

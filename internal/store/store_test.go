@@ -99,7 +99,7 @@ func TestMigrationsForwardAndBack(t *testing.T) {
 	t.Parallel()
 	s := migrated(t)
 	all := s.tables(t)
-	if len(all) != 11 { // 10 and the one of goose
+	if len(all) != 12 { // 11 and the one of goose
 		t.Errorf("tables: %v", all)
 	}
 	if err := s.migrate(t.Context(), func(p *goose.Provider) error {
@@ -116,6 +116,43 @@ func TestMigrationsForwardAndBack(t *testing.T) {
 	}
 	if again := s.tables(t); fmt.Sprint(again) != fmt.Sprint(all) {
 		t.Errorf("tables: %v", again)
+	}
+}
+
+// The catalog and the clusters of before the images of several operating systems.
+func TestMigrationOfTheImages(t *testing.T) {
+	t.Parallel()
+	s := migrated(t)
+	id := s.addCluster(t, "old")
+	to := func(version int64) {
+		t.Helper()
+		if err := s.migrate(t.Context(), func(p *goose.Provider) error {
+			if version == 1 {
+				_, err := p.DownTo(t.Context(), version)
+				return err
+			}
+			_, err := p.UpTo(t.Context(), version)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	to(1)
+	var patch string
+	if err := s.db.WithContext(t.Context()).Raw("SELECT patch FROM kubernetes_version WHERE template_id = ?", id).Scan(&patch).Error; err != nil || patch != "1.37.5" {
+		t.Errorf("the way back: %q, %v", patch, err)
+	}
+	to(2)
+	version, err := s.Version(t.Context(), "1.37")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := s.Cluster(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image := version.Image(cluster.OS); image == nil || image.OS != version.DefaultOS || image.TemplateID != id || image.Patch != "1.37.5" {
+		t.Errorf("%+v, %+v", version, cluster)
 	}
 }
 
@@ -158,7 +195,7 @@ func TestModelsMatchTheTables(t *testing.T) {
 	s := migrated(t)
 	models := map[string][]string{}
 	for _, model := range []any{
-		&KubernetesVersion{}, &Cluster{}, &ClusterStep{}, &clusterSecret{}, &NodeGroup{}, &Node{}, &Resource{}, &Event{},
+		&KubernetesVersion{}, &KubernetesVersionImage{}, &Cluster{}, &ClusterStep{}, &clusterSecret{}, &NodeGroup{}, &Node{}, &Resource{}, &Event{},
 		&serviceSecret{}, &controllerLease{},
 	} {
 		parsed, err := schema.Parse(model, &sync.Map{}, namingStrategy)
@@ -274,12 +311,15 @@ func TestUpdateToZero(t *testing.T) {
 func (s *Store) addCluster(t *testing.T, name string) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
-	version := KubernetesVersion{Version: "1.37", Patch: "1.37.5", TemplateID: id, Status: openapi.KubernetesVersionStatusAvailable}
+	version := KubernetesVersion{
+		Version: "1.37", Status: openapi.KubernetesVersionStatusAvailable, DefaultOS: "rocky-9",
+		Images: []KubernetesVersionImage{{OS: "rocky-9", Patch: "1.37.5", TemplateID: id}},
+	}
 	if err := s.db.WithContext(t.Context()).Clauses(clause.OnConflict{DoNothing: true}).Create(&version).Error; err != nil {
 		t.Fatal(err)
 	}
 	s.insert(t, &Cluster{
-		ID: id, ShortID: id.String()[:8], Name: name, KubernetesVersion: "1.37",
+		ID: id, ShortID: id.String()[:8], Name: name, KubernetesVersion: "1.37", OS: "rocky-9",
 		ControlPlaneReplicas: 1, ControlPlaneCPU: 2, ControlPlaneMemoryGB: 4, ControlPlaneDiskSizeGB: 40,
 		VnicProfileID: id, SubnetID: id, ExternalNetworkID: id,
 		PodCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12", Status: openapi.ClusterStatusCREATING,

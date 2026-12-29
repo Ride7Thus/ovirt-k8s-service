@@ -61,6 +61,10 @@ func (s *server) CreateKubernetesVersion(context.Context, openapi.CreateKubernet
 	return nil, errUnused
 }
 
+func (s *server) PutKubernetesVersionImage(context.Context, openapi.PutKubernetesVersionImageRequestObject) (openapi.PutKubernetesVersionImageResponseObject, error) {
+	return nil, errUnused
+}
+
 func (s *server) UpdateKubernetesVersion(context.Context, openapi.UpdateKubernetesVersionRequestObject) (openapi.UpdateKubernetesVersionResponseObject, error) {
 	return nil, errUnused
 }
@@ -330,6 +334,7 @@ func TestInvalid(t *testing.T) {
 		cluster    = "PATCH /v1/clusters/" + id
 		versions   = "POST /v1/kubernetes-versions"
 		version    = "PATCH /v1/kubernetes-versions/1.37"
+		image      = "PUT /v1/kubernetes-versions/1.37/images/debian-13"
 		groups     = "POST /v1/clusters/" + id + "/node-groups"
 		group      = "PATCH /v1/node-groups/" + id
 		kubeconfig = "POST /v1/clusters/" + id + "/kubeconfig"
@@ -340,13 +345,14 @@ func TestInvalid(t *testing.T) {
 	)
 	key := strings.Repeat("k", 43)
 	valid := map[string]string{
-		clusters: `{"name":"prod","kubernetes_version":"1.37","control_plane":{"replicas":1,"cpu":2,"memory_gb":2,"disk_size_gb":40},
+		clusters: `{"name":"prod","kubernetes_version":"1.37","os":"debian-13","control_plane":{"replicas":1,"cpu":2,"memory_gb":2,"disk_size_gb":40},
 			"network":{"vnic_profile_id":"` + id + `","subnet_id":"` + id + `","vip_subnet_id":null,"external_network_id":"` + id + `",
 			"pod_cidr":"10.244.0.0/16","service_cidr":"10.96.0.0/12"},"ovirt_cluster_id":null,"ssh_authorized_keys":["` + publicKey + `"],
 			"deletion_protection":true,"tags":{"team":"web"}}`,
 		cluster:  `{"ssh_authorized_keys":[],"deletion_protection":false,"tags":{}}`,
-		versions: `{"version":"1.37","patch":"1.37.5","template_id":"` + id + `","status":"available"}`,
-		version:  `{"patch":"1.37.6","template_id":"` + id + `","status":"deprecated"}`,
+		versions: `{"version":"1.37","os":"ubuntu-24.04","patch":"1.37.5","template_id":"` + id + `","status":"available"}`,
+		version:  `{"default_os":"debian-13","status":"deprecated"}`,
+		image:    `{"patch":"1.37.6","template_id":"` + id + `"}`,
 		groups: `{"name":"default","scaling":{"min_size":1,"desired_size":2,"max_size":5},"cpu":4,"memory_gb":8,"disk_size_gb":60,
 			"labels":{"pool":"default","node.kubernetes.io/pool":"a","topology.kubernetes.io/zone":"z","example.com/empty":""},
 			"taints":[{"key":"dedicated","value":"db","effect":"NoSchedule"},{"key":"dedicated","effect":"NoExecute"}],
@@ -431,7 +437,12 @@ func TestInvalid(t *testing.T) {
 		{versions, "patch", "1.36.5", "", "must be a release of 1.37"},
 		{versions, "template_id", nil, "", "is required"},
 		{versions, "status", "new", "", "must be one of"},
-		{version, "patch", "1.38.0", "", "must be a release of 1.37"},
+		{versions, "os", nil, "", "is required"},
+		{versions, "os", "Debian 13", "", "must be an operating system"},
+		{version, "default_os", "debian-", "", "must be an operating system"},
+		{image, "patch", "1.38.0", "", "must be a release of 1.37"},
+		{image, "template_id", nil, "", "is required"},
+		{cluster, "os", "debian-13", "", "cannot be set"},
 		{version, "version", "1.38", "", "cannot be set"},
 		{version, "status", "new", "", "must be one of"},
 

@@ -26,7 +26,13 @@ make build                  # static binaries in dist/
 make image-tar              # the service image, also as a file for the RPM -image
 make rpm GOARCH=amd64       # RPMs for EL9 in dist/rpmbuild/RPMS/
 make test-rpm               # installs, swaps and removes them on a made-up engine host
+make node-image             # the VM image of the nodes, dist/ovks-node-*.qcow2 (OS=debian-13, ubuntu-24.04, ubuntu-26.04)
+make test-node-image        # a cluster of two VMs from it, without the internet
 ```
+
+The image of the nodes boots in QEMU while it is made. On a host with `/dev/kvm` that takes minutes;
+without it the processor is emulated, and both commands take much longer. How to build and change
+the images yourself: [docs/images.md](docs/images.md).
 
 The API is described in [api/openapi/ovks-v1.yaml](api/openapi/ovks-v1.yaml). The Go types and the
 server interface are generated from it, and the service checks every request against it.
@@ -50,6 +56,19 @@ curl --cacert /etc/pki/ovirt-engine/apache-ca.pem https://$(hostname -f)/ovirt-k
 Then make a cluster configuration profile in ovirt-autoscaling for the groups of this service
 (`POST /v2/cluster-profiles`, its limit counts for each group) and set
 `[AUTOSCALING] cluster-configuration-profile-id`.
+
+The nodes need a template with their image (`make node-image`: Rocky Linux 9, Debian 13 or Ubuntu with containerd, the
+kubelet, kubeadm and all container images a cluster starts with; its `.json` lists the packages and
+the digests). With the service running, put both files on the host of the engine and
+
+```bash
+ovirt-k8s-service-setup node-image --file /root/ovks-node-1.37.4-rocky-9.x86_64.qcow2 --storage-domain <name>
+```
+
+uploads it, makes the template `ovks-node-<version>-<os>-<checksum>` in the oVirt cluster `Default`
+(`--cluster` for another) and enters it in the catalog of the Kubernetes versions. Node groups that
+exist keep their template. The catalog can have an image of each operating system for a version; a
+cluster gets one of them when it is created.
 
 Every command of the setup can be run again. It keeps passwords and keys that are there;
 `engine-user --rotate` makes a new password.

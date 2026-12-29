@@ -1,0 +1,6 @@
+# the interfaces of Cilium
+[Match]
+Name=cilium* lxc*
+
+[Link]
+Unmanaged=yes
