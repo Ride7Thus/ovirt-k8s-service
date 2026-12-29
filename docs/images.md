@@ -23,8 +23,8 @@ the internet; the build does need it.
 | `ubuntu-24.04` | Ubuntu 24.04 LTS |
 | `ubuntu-26.04` | Ubuntu 26.04 LTS |
 
-The catalog can have all of them for one version of Kubernetes. All nodes of a cluster have the same
-operating system; it is chosen when the cluster is created.
+The catalog can have all of them for one version of Kubernetes. The control plane of a cluster has
+one, and each node group can have another; it is chosen when they are created.
 
 ### What you need
 
@@ -97,7 +97,7 @@ catalog of the Kubernetes versions. The first operating system of a version is i
 
 If the catalog already has this minor version with this operating system, the template is replaced:
 new clusters and node groups start from the new one. Node groups that exist keep theirs, also for
-the VMs they start later.
+the VMs they start later, until you upgrade them.
 
 ### When the build fails
 

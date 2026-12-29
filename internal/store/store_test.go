@@ -156,6 +156,32 @@ func TestMigrationOfTheImages(t *testing.T) {
 	}
 }
 
+// The node groups of before had the operating system of their cluster.
+func TestMigrationOfTheNodeGroups(t *testing.T) {
+	t.Parallel()
+	s := migrated(t)
+	id := s.addCluster(t, "old")
+	g := &NodeGroup{ClusterID: id, Name: "g", MaxSize: 1}
+	if err := s.AddNodeGroup(t.Context(), g, "x"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []func(*goose.Provider) error{
+		func(p *goose.Provider) error { _, err := p.DownTo(t.Context(), 4); return err },
+		func(p *goose.Provider) error { _, err := p.UpTo(t.Context(), 5); return err },
+	} {
+		if err := s.migrate(t.Context(), step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.NodeGroup(t.Context(), g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.KubernetesVersion != "1.37" || got.OS != "rocky-9" || got.Patch != "1.37.5" || got.TemplateID != id {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestInstancesMigrateTogether(t *testing.T) {
 	t.Parallel()
 	schema := newSchema()
@@ -243,7 +269,7 @@ func TestRowsComeBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := NodeGroup{
-		ID: uuid.New(), ClusterID: id, Name: "g", DesiredSize: 1, MaxSize: 2, Labels: map[string]string{"a": ""},
+		ID: uuid.New(), ClusterID: id, Name: "g", KubernetesVersion: "1.37", OS: "rocky-9", DesiredSize: 1, MaxSize: 2, Labels: map[string]string{"a": ""},
 		Taints: []openapi.Taint{{Key: "k", Effect: openapi.TaintEffectNoSchedule}}, Status: openapi.NodeGroupStatusACTIVE,
 	}
 	s.insert(t, &group)

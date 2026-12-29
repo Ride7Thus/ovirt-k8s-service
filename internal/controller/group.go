@@ -39,6 +39,8 @@ type machines struct {
 	// name of the objects, naming of the VMs
 	name, naming string
 	step         openapi.ClusterStepName
+	// template is the image; uuid.Nil for the control plane, which keeps the one it was made with
+	template uuid.UUID
 
 	cpu, memory, disk int32
 	profile           uuid.UUID
@@ -208,28 +210,19 @@ func (p *pass) launchTemplate(ctx context.Context, m machines) (uuid.UUID, error
 			return "", err
 		},
 		create: func(ctx context.Context) (string, error) {
-			version, err := p.Store.Version(ctx, p.cluster.KubernetesVersion)
-			if err != nil {
-				return "", err
-			}
-			image := version.Image(p.cluster.OS)
-			if image == nil {
-				return "", fmt.Errorf("the image of Kubernetes %s with %s: %w", version.Version, p.cluster.OS, store.ErrNotFound)
-			}
 			start, err := p.initialization()
 			if err != nil {
 				return "", err
 			}
+			image := m.template
 			if m.group == nil {
-				// before the template: the nodes are told the version, and must have its image
-				p.cluster.PlatformVersion = &image.Patch
-				if err := p.Store.SetClusterFacts(ctx, p.cluster, "platform_version"); err != nil {
+				if image, err = p.controlPlaneImage(ctx); err != nil {
 					return "", err
 				}
 			}
 			t, err := p.Autoscaling.CreateLaunchTemplate(ctx, autoscaling.LaunchTemplateCreate{
 				Name: m.name, Description: &marker, Version: autoscaling.LaunchTemplateData{
-					TemplateID: image.TemplateID, ClusterID: m.ovirtCluster,
+					TemplateID: image, ClusterID: m.ovirtCluster,
 					CPU: new(int(m.cpu)), MemoryGb: new(int(m.memory)), DiskSizeGb: new(int(m.disk)),
 					VnicProfiles: &[]autoscaling.VnicProfileAssignment{{Nic: ImageNic, VnicProfileID: m.profile}},
 					// ovks-node does what it would do
@@ -245,10 +238,25 @@ func (p *pass) launchTemplate(ctx context.Context, m machines) (uuid.UUID, error
 	return uuid.Parse(id)
 }
 
+// controlPlaneImage returns the template the catalog has now, and stores its version of Kubernetes.
+func (p *pass) controlPlaneImage(ctx context.Context) (uuid.UUID, error) {
+	version, err := p.Store.Version(ctx, p.cluster.KubernetesVersion)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	image := version.Image(p.cluster.OS)
+	if image == nil {
+		return uuid.Nil, fmt.Errorf("the image of Kubernetes %s with %s: %w", version.Version, p.cluster.OS, store.ErrNotFound)
+	}
+	// before the template: the nodes are told the version, and must have its image
+	p.cluster.PlatformVersion = &image.Patch
+	return image.TemplateID, p.Store.SetClusterFacts(ctx, p.cluster, "platform_version")
+}
+
 // refresh gives new VMs the settings that have changed; the running ones stay as they are. It
-// returns the versions of the launch template with the size asked for, and the last one.
+// returns the versions of the launch template with the size and the image asked for, and the last one.
 func (p *pass) refresh(ctx context.Context, m machines) (map[int]bool, autoscaling.LaunchTemplateVersion, error) {
-	sized, latest := map[int]bool{}, autoscaling.LaunchTemplateVersion{}
+	current, latest := map[int]bool{}, autoscaling.LaunchTemplateVersion{}
 	template, err := p.launchTemplate(ctx, m)
 	if err != nil {
 		return nil, latest, err
@@ -265,27 +273,32 @@ func (p *pass) refresh(ctx context.Context, m machines) (map[int]bool, autoscali
 		if v.VersionNumber > latest.VersionNumber {
 			latest = v
 		}
-		if is(v.CPU, m.cpu) && is(v.MemoryGb, m.memory) && is(v.DiskSizeGb, m.disk) {
-			sized[v.VersionNumber] = true
+		if is(v.CPU, m.cpu) && is(v.MemoryGb, m.memory) && is(v.DiskSizeGb, m.disk) &&
+			(m.template == uuid.Nil || v.TemplateID == m.template) {
+			current[v.VersionNumber] = true
 		}
 	}
 	if latest.VersionNumber == 0 {
 		return nil, latest, fmt.Errorf("the launch template %s has no version", m.name)
 	}
-	if has := latest.Initialization; sized[latest.VersionNumber] && has != nil &&
+	if has := latest.Initialization; current[latest.VersionNumber] && has != nil &&
 		text(has.CustomScript) == text(want.CustomScript) && text(has.AuthorizedSSHKeys) == text(want.AuthorizedSSHKeys) {
-		return sized, latest, nil
+		return current, latest, nil
 	}
-	created, err := p.Autoscaling.CreateLaunchTemplateVersion(ctx, template, autoscaling.LaunchTemplateVersionCreate{
+	next := autoscaling.LaunchTemplateVersionCreate{
 		SourceVersion: &latest.VersionNumber, Initialization: want,
 		CPU: new(int(m.cpu)), MemoryGb: new(int(m.memory)), DiskSizeGb: new(int(m.disk)),
-	})
+	}
+	if m.template != uuid.Nil {
+		next.TemplateID = &m.template
+	}
+	created, err := p.Autoscaling.CreateLaunchTemplateVersion(ctx, template, next)
 	if err != nil {
 		return nil, latest, err
 	}
 	p.log.WithField("launch template", m.name).Info("new VMs get the changed settings")
-	sized[created.VersionNumber] = true
-	return sized, created, nil
+	current[created.VersionNumber] = true
+	return current, created, nil
 }
 
 func is(has *int, want int32) bool { return has != nil && *has == int(want) }

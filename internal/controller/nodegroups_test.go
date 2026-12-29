@@ -29,6 +29,8 @@ type farm struct {
 	api   *api
 	c     *Controller
 	ahead time.Duration
+	// system is the operating system of new node groups, "" for the one of the cluster
+	system string
 }
 
 func startFarm(t *testing.T) *farm {
@@ -63,7 +65,7 @@ func (f *farm) advance(d time.Duration) {
 func (f *farm) add(t *testing.T, name string, size int32) *store.NodeGroup {
 	t.Helper()
 	row := &store.NodeGroup{
-		ClusterID: f.id, Name: name, MinSize: 1, DesiredSize: size, MaxSize: 5, CPU: 2, MemoryGB: 4, DiskSizeGB: 40,
+		ClusterID: f.id, Name: name, OS: f.system, MinSize: 1, DesiredSize: size, MaxSize: 5, CPU: 2, MemoryGB: 4, DiskSizeGB: 40,
 		Labels: map[string]string{"pool": name}, Taints: []openapi.Taint{{Key: "dedicated", Value: "db", Effect: "NoSchedule"}},
 	}
 	if err := f.db.AddNodeGroup(t.Context(), row, admin); err != nil {
@@ -243,6 +245,91 @@ func TestNodeGroup(t *testing.T) {
 	}
 	if f.event(t, "NodeGroupDeleted") == "" || f.event(t, "NodeGroupActive") == "" || f.event(t, "NodeDrainTimeout") != "" {
 		t.Error(f.db.Events(t, f.id))
+	}
+	f.quiet(t, f.id)
+}
+
+// A node group can have another operating system than the control plane.
+func TestOperatingSystemOfAGroup(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	debian := uuid.MustParse(f.engine.AddTemplate("debian"))
+	if err := f.db.PutVersionImage(t.Context(), &store.KubernetesVersionImage{
+		Version: "1.37", OS: "debian-13", Patch: "1.37.3", TemplateID: debian,
+	}, admin); err != nil {
+		t.Fatal(err)
+	}
+	f.active(t, f.add(t, "same", 1).ID)
+	f.system = "debian-13"
+	f.active(t, f.add(t, "other", 1).ID)
+	templates, err := f.groups.LaunchTemplates(t.Context())
+	if err != nil || len(templates) != 3 {
+		t.Fatal(err, len(templates))
+	}
+	for _, template := range templates {
+		want := f.template
+		if strings.HasSuffix(template.Name, "-ng-other") {
+			want = debian
+		}
+		versions, err := f.groups.LaunchTemplateVersions(t.Context(), template.ID)
+		if err != nil || len(versions) != 1 || versions[0].TemplateID != want {
+			t.Errorf("%s: %v %+v", template.Name, err, versions)
+		}
+	}
+	// it is the one of the control plane
+	if v := f.row(t, f.id).PlatformVersion; *v != "1.37.4" {
+		t.Error(*v)
+	}
+}
+
+// The nodes keep their image until a user wants the new one; then all are replaced, none of the
+// control plane is.
+func TestUpgradeOfAGroup(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	before, masters := f.serve("default"), f.autoscaling.In("ovks-"+f.short+"-control-plane", "InService")
+	newer := uuid.MustParse(f.engine.AddTemplate("newer"))
+	if err := f.db.PutVersionImage(t.Context(), &store.KubernetesVersionImage{
+		Version: "1.37", OS: "rocky-9", Patch: "1.37.5", TemplateID: newer,
+	}, admin); err != nil {
+		t.Fatal(err)
+	}
+	f.quiet(t, f.id)
+	if !maps.Equal(before, f.serve("default")) {
+		t.Error("the nodes were replaced without being asked to")
+	}
+
+	if _, err := f.db.UpgradeNodeGroup(t.Context(), g.ID, admin); err != nil {
+		t.Fatal(err)
+	}
+	f.until(t, "updating", func() bool { return f.now(t, g.ID).Status == openapi.NodeGroupStatusUPDATING })
+	f.active(t, g.ID)
+	for vm := range f.serve("default") {
+		if _, old := before[vm]; old {
+			t.Errorf("%s was not replaced", vm)
+		}
+	}
+	if n := len(f.api.drained); n != 2 {
+		t.Errorf("%d nodes drained", n)
+	}
+	if !maps.Equal(masters, f.autoscaling.In("ovks-"+f.short+"-control-plane", "InService")) {
+		t.Error("the control plane was replaced")
+	}
+	templates, err := f.groups.LaunchTemplates(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, template := range templates {
+		versions, err := f.groups.LaunchTemplateVersions(t.Context(), template.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		has := slices.ContainsFunc(versions, func(v autoscaling.LaunchTemplateVersion) bool { return v.TemplateID == newer })
+		if has != strings.HasSuffix(template.Name, "-ng-default") {
+			t.Errorf("%s: %+v", template.Name, versions)
+		}
 	}
 	f.quiet(t, f.id)
 }

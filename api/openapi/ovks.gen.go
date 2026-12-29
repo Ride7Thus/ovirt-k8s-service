@@ -543,7 +543,7 @@ type ClusterCreate struct {
 	// Network The network is one that exists. It cannot be changed later. The subnets, the pods and the services must not overlap.
 	Network ClusterNetworkCreate `json:"network"`
 
-	// Os The operating system of all nodes, one of the images of the version; null for its default one. It cannot be changed later.
+	// Os The operating system of the control plane, and of the node groups that name no other; one of the images of the version, null for its default one. It cannot be changed later.
 	//
 	// Example: debian-13
 	Os *string `json:"os"`
@@ -862,12 +862,27 @@ type NodeGroup struct {
 	DiskSizeGb         int32              `json:"disk_size_gb"`
 	ID                 openapi_types.UUID `json:"id"`
 
+	// KubernetesVersion A minor version of Kubernetes
+	//
+	// Example: 1.37
+	KubernetesVersion MinorVersion `json:"kubernetes_version"`
+
 	// Labels Labels of the Kubernetes nodes. Keys of kubernetes.io and k8s.io are reserved but for node.kubernetes.io, kubelet.kubernetes.io, topology.kubernetes.io/region and topology.kubernetes.io/zone.
-	Labels         NodeLabels          `json:"labels"`
-	MemoryGb       int32               `json:"memory_gb"`
-	Name           string              `json:"name"`
-	NodesReady     int32               `json:"nodes_ready"`
+	Labels     NodeLabels `json:"labels"`
+	MemoryGb   int32      `json:"memory_gb"`
+	Name       string     `json:"name"`
+	NodesReady int32      `json:"nodes_ready"`
+
+	// Os The operating system of the nodes
+	//
+	// Example: debian-13
+	Os             NodeOs              `json:"os"`
 	OvirtClusterID *openapi_types.UUID `json:"ovirt_cluster_id"`
+
+	// PlatformVersion The exact version of the image
+	//
+	// Example: 1.37.4
+	PlatformVersion string `json:"platform_version"`
 
 	// Scaling min_size ≤ desired_size ≤ max_size
 	Scaling Scaling `json:"scaling"`
@@ -877,9 +892,12 @@ type NodeGroup struct {
 	StatusReason *string         `json:"status_reason"`
 
 	// Taints A key and an effect together only once
-	Taints        Taints              `json:"taints"`
-	UpdatedAt     time.Time           `json:"updated_at"`
-	VnicProfileID *openapi_types.UUID `json:"vnic_profile_id"`
+	Taints    Taints    `json:"taints"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// UpgradeAvailable The catalog has another image for its nodes than the one they have
+	UpgradeAvailable bool                `json:"upgrade_available"`
+	VnicProfileID    *openapi_types.UUID `json:"vnic_profile_id"`
 }
 
 // NodeGroupCreate defines model for NodeGroupCreate.
@@ -894,6 +912,11 @@ type NodeGroupCreate struct {
 	Labels   *NodeLabels `json:"labels,omitempty"`
 	MemoryGb int32       `json:"memory_gb"`
 	Name     ObjectName  `json:"name"`
+
+	// Os The operating system of its nodes, one of the images of the version of the cluster; null for the one of the cluster. It cannot be changed later.
+	//
+	// Example: debian-13
+	Os *string `json:"os"`
 
 	// OvirtClusterID null for the one of the cluster
 	OvirtClusterID *openapi_types.UUID `json:"ovirt_cluster_id"`
@@ -1278,6 +1301,9 @@ type ServerInterface interface {
 	// UpdateNodeGroup Change a node group
 	// (PATCH /v1/node-groups/{node_group_id})
 	UpdateNodeGroup(w http.ResponseWriter, r *http.Request, nodeGroupID NodeGroupID)
+	// UpgradeNodeGroup Upgrade a node group
+	// (POST /v1/node-groups/{node_group_id}/upgrade)
+	UpgradeNodeGroup(w http.ResponseWriter, r *http.Request, nodeGroupID NodeGroupID)
 	// CreateToken An SSO token of the engine for a user name and a password
 	// (POST /v1/tokens)
 	CreateToken(w http.ResponseWriter, r *http.Request)
@@ -2131,6 +2157,32 @@ func (siw *ServerInterfaceWrapper) UpdateNodeGroup(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// UpgradeNodeGroup operation middleware
+func (siw *ServerInterfaceWrapper) UpgradeNodeGroup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "node_group_id" -------------
+	var nodeGroupID NodeGroupID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "node_group_id", r.PathValue("node_group_id"), &nodeGroupID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "node_group_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpgradeNodeGroup(w, r, nodeGroupID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CreateToken operation middleware
 func (siw *ServerInterfaceWrapper) CreateToken(w http.ResponseWriter, r *http.Request) {
 
@@ -2287,6 +2339,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/node-groups/{node_group_id}", wrapper.DeleteNodeGroup)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/node-groups/{node_group_id}", wrapper.GetNodeGroup)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/v1/node-groups/{node_group_id}", wrapper.UpdateNodeGroup)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/node-groups/{node_group_id}/upgrade", wrapper.UpgradeNodeGroup)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/node/v1/bootstrap", wrapper.BootstrapNode)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/node/v1/report", wrapper.ReportNode)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/hooks/v1/autoscaling", wrapper.ReceiveAutoscalingMessage)
@@ -5442,6 +5495,115 @@ func (response UpdateNodeGroupdefaultJSONResponse) VisitUpdateNodeGroupResponse(
 	return err
 }
 
+type UpgradeNodeGroupRequestObject struct {
+	NodeGroupID NodeGroupID `json:"node_group_id"`
+}
+
+type UpgradeNodeGroupResponseObject interface {
+	VisitUpgradeNodeGroupResponse(w http.ResponseWriter) error
+}
+
+type UpgradeNodeGroup200JSONResponse NodeGroup
+
+func (response UpgradeNodeGroup200JSONResponse) VisitUpgradeNodeGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeNodeGroup401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response UpgradeNodeGroup401JSONResponse) VisitUpgradeNodeGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeNodeGroup403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response UpgradeNodeGroup403JSONResponse) VisitUpgradeNodeGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeNodeGroup404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpgradeNodeGroup404JSONResponse) VisitUpgradeNodeGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeNodeGroup409JSONResponse struct{ ConflictJSONResponse }
+
+func (response UpgradeNodeGroup409JSONResponse) VisitUpgradeNodeGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeNodeGroup422JSONResponse struct{ InvalidJSONResponse }
+
+func (response UpgradeNodeGroup422JSONResponse) VisitUpgradeNodeGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeNodeGroupdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response UpgradeNodeGroupdefaultJSONResponse) VisitUpgradeNodeGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateTokenRequestObject struct {
 	Body *CreateTokenJSONRequestBody
 }
@@ -5632,6 +5794,9 @@ type StrictServerInterface interface {
 	// UpdateNodeGroup Change a node group
 	// (PATCH /v1/node-groups/{node_group_id})
 	UpdateNodeGroup(ctx context.Context, request UpdateNodeGroupRequestObject) (UpdateNodeGroupResponseObject, error)
+	// UpgradeNodeGroup Upgrade a node group
+	// (POST /v1/node-groups/{node_group_id}/upgrade)
+	UpgradeNodeGroup(ctx context.Context, request UpgradeNodeGroupRequestObject) (UpgradeNodeGroupResponseObject, error)
 	// CreateToken An SSO token of the engine for a user name and a password
 	// (POST /v1/tokens)
 	CreateToken(ctx context.Context, request CreateTokenRequestObject) (CreateTokenResponseObject, error)
@@ -6565,6 +6730,32 @@ func (sh *strictHandler) UpdateNodeGroup(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateNodeGroupResponseObject); ok {
 		if err := validResponse.VisitUpdateNodeGroupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpgradeNodeGroup operation middleware
+func (sh *strictHandler) UpgradeNodeGroup(w http.ResponseWriter, r *http.Request, nodeGroupID NodeGroupID) {
+	var request UpgradeNodeGroupRequestObject
+
+	request.NodeGroupID = nodeGroupID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpgradeNodeGroup(ctx, request.(UpgradeNodeGroupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpgradeNodeGroup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpgradeNodeGroupResponseObject); ok {
+		if err := validResponse.VisitUpgradeNodeGroupResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

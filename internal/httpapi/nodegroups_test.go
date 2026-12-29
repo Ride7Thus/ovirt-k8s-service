@@ -49,6 +49,27 @@ func TestNodeGroups(t *testing.T) {
 		t.Errorf("%+v", g)
 	}
 	contains(t, s.send(t, 409, post, groups, with("")), "with this name")
+	contains(t, s.send(t, 422, post, groups, with(`,"os":"debian-13"`)), `"field":"os"`, "only of: rocky-9")
+	contains(t, s.send(t, 422, patch, "/v1/node-groups/"+g.ID.String(), `{"os":"rocky-9"}`), "cannot be set")
+	const debian = "/v1/kubernetes-versions/1.37/images/debian-13"
+	s.send(t, 200, put, debian, `{"patch":"1.37.3","template_id":"`+s.engine.AddTemplate("debian")+`"}`)
+	var other openapi.NodeGroup
+	if err := json.Unmarshal([]byte(s.send(t, 201, post, groups, strings.Replace(with(`,"os":"debian-13"`), "default", "debian", 1))), &other); err != nil {
+		t.Fatal(err)
+	}
+	if g.Os != "rocky-9" || other.Os != "debian-13" {
+		t.Errorf("%s, %s", g.Os, other.Os)
+	}
+	contains(t, s.send(t, 409, remove, debian, ""), "node group has this image")
+	upgrade := "/v1/node-groups/" + other.ID.String() + "/upgrade"
+	contains(t, s.send(t, 200, post, upgrade, ""), `"platform_version":"1.37.3"`, `"upgrade_available":false`)
+	s.send(t, 200, put, debian, `{"patch":"1.37.4","template_id":"`+s.engine.AddTemplate("debian again")+`"}`)
+	contains(t, s.send(t, 200, get, "/v1/node-groups/"+other.ID.String(), ""), `"platform_version":"1.37.3"`, `"upgrade_available":true`)
+	contains(t, s.send(t, 200, post, upgrade, ""), `"platform_version":"1.37.4"`, `"upgrade_available":false`, `"kubernetes_version":"1.37"`)
+	contains(t, s.send(t, 404, post, "/v1/node-groups/"+uuid.NewString()+"/upgrade", ""), "not found")
+	// nothing was made for it yet, so it is gone at once
+	s.send(t, 202, remove, "/v1/node-groups/"+other.ID.String(), "")
+	s.send(t, 204, remove, debian, "")
 
 	external, path := uuid.NewString(), "/v1/node-groups/"+g.ID.String()
 	s.db.Insert(t,

@@ -36,11 +36,20 @@ func (h handlers) answerGroups(ctx context.Context, cluster uuid.UUID, rows ...s
 	if err != nil {
 		return nil, err
 	}
+	owner, err := h.cluster(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	version, err := h.Clusters.Version(ctx, owner.KubernetesVersion)
+	if err != nil {
+		return nil, err
+	}
 	groups := make([]openapi.NodeGroup, len(rows))
 	for i := range rows {
 		row := &rows[i]
 		g := openapi.NodeGroup{
-			ID: row.ID, ClusterID: row.ClusterID, Name: row.Name, Status: row.Status, StatusReason: row.StatusReason,
+			ID: row.ID, ClusterID: row.ClusterID, Name: row.Name, Os: row.OS,
+			KubernetesVersion: row.KubernetesVersion, PlatformVersion: row.Patch, Status: row.Status, StatusReason: row.StatusReason,
 			Scaling: openapi.Scaling{MinSize: row.MinSize, DesiredSize: row.DesiredSize, MaxSize: row.MaxSize},
 			CPU:     row.CPU, MemoryGb: row.MemoryGB, DiskSizeGb: row.DiskSizeGB,
 			// null is not in the contract
@@ -51,6 +60,8 @@ func (h handlers) answerGroups(ctx context.Context, cluster uuid.UUID, rows ...s
 		for key, value := range row.Labels {
 			g.Labels[key] = value
 		}
+		image := version.Image(row.OS)
+		g.UpgradeAvailable = image != nil && image.TemplateID != row.TemplateID
 		for _, r := range resources {
 			if r.Kind == store.ResourceAutoscalingGroup && r.NodeGroupID != nil && *r.NodeGroupID == g.ID {
 				g.AutoscalingGroupID = r.ExternalID
@@ -116,6 +127,16 @@ func (h handlers) CreateNodeGroup(ctx context.Context, request openapi.CreateNod
 		MaxSize: body.Scaling.MaxSize, CPU: body.CPU, MemoryGB: body.MemoryGb, DiskSizeGB: body.DiskSizeGb,
 		OvirtClusterID: body.OvirtClusterID, VnicProfileID: body.VnicProfileID,
 	}
+	if body.Os != nil {
+		row.OS = *body.Os
+		version, err := h.Clusters.Version(ctx, cluster.KubernetesVersion)
+		if err != nil {
+			return nil, err
+		}
+		if version.Image(row.OS) == nil {
+			return nil, noImage(version)
+		}
+	}
 	nodeSettings(row, body.Labels, body.Taints)
 	if err := h.Neighbours.CheckNodeGroup(ctx, cluster, row); err != nil {
 		return nil, err
@@ -123,6 +144,8 @@ func (h handlers) CreateNodeGroup(ctx context.Context, request openapi.CreateNod
 	switch err := h.Clusters.AddNodeGroup(ctx, row, user); {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, errNoCluster
+	case errors.Is(err, store.ErrNoImage):
+		return nil, invalid("os", "its image was just taken out of the catalog")
 	case err != nil:
 		return nil, nodeGroupError(err)
 	}
@@ -171,6 +194,23 @@ func (h handlers) UpdateNodeGroup(ctx context.Context, request openapi.UpdateNod
 	}
 	g, err := h.oneGroup(ctx, row)
 	return openapi.UpdateNodeGroup200JSONResponse(g), err
+}
+
+// UpgradeNodeGroup gives a node group the current image of the catalog; the controller replaces the nodes.
+func (h handlers) UpgradeNodeGroup(ctx context.Context, request openapi.UpgradeNodeGroupRequestObject) (openapi.UpgradeNodeGroupResponseObject, error) {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	row, err := h.Clusters.UpgradeNodeGroup(ctx, request.NodeGroupID, user)
+	if errors.Is(err, store.ErrNoImage) {
+		return nil, &Error{Status: http.StatusConflict, Detail: "The Kubernetes version of the cluster has no image of the operating system of the node group"}
+	}
+	if err != nil {
+		return nil, nodeGroupError(err)
+	}
+	g, err := h.oneGroup(ctx, row)
+	return openapi.UpgradeNodeGroup200JSONResponse(g), err
 }
 
 func assign(field, value *int32) {

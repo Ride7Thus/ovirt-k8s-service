@@ -37,7 +37,8 @@ func (p *pass) workers(g *store.NodeGroup) machines {
 	}
 	m := machines{
 		group: g, name: p.name("ng-" + g.Name), naming: naming, step: "NodeGroup",
-		cpu: g.CPU, memory: g.MemoryGB, disk: g.DiskSizeGB,
+		template: g.TemplateID,
+		cpu:      g.CPU, memory: g.MemoryGB, disk: g.DiskSizeGB,
 		profile: p.cluster.VnicProfileID, ovirtCluster: p.cluster.OvirtClusterID,
 		minimum: g.MinSize, desired: g.DesiredSize, maximum: g.MaxSize,
 		policy:         autoscaling.InstanceMaintenancePolicy{MinHealthyPercentage: 90, MaxHealthyPercentage: 110},
@@ -185,16 +186,16 @@ func (p *pass) settings(ctx context.Context, api Kubernetes, seen []kube.Node, g
 	return errors.Join(errs...)
 }
 
-// replaceOutdated replaces the VMs of another size, by an instance refresh. It returns whether one
+// replaceOutdated replaces the VMs of another size or image, by an instance refresh. It returns whether one
 // is running, and why one has failed.
 func (p *pass) replaceOutdated(ctx context.Context, m machines, group uuid.UUID, instances map[uuid.UUID]autoscaling.Instance) (bool, string, error) {
-	sized, latest, err := p.refresh(ctx, m)
+	current, latest, err := p.refresh(ctx, m)
 	if err != nil {
 		return false, "", err
 	}
 	outdated := false
 	for _, vm := range instances {
-		outdated = outdated || !leaving(vm) && vm.LaunchTemplateVersion != nil && !sized[*vm.LaunchTemplateVersion]
+		outdated = outdated || !leaving(vm) && vm.LaunchTemplateVersion != nil && !current[*vm.LaunchTemplateVersion]
 	}
 	if !outdated {
 		return false, "", nil
@@ -213,7 +214,7 @@ func (p *pass) replaceOutdated(ctx context.Context, m machines, group uuid.UUID,
 			// another change came meanwhile
 		default:
 			if p.now().Sub(last.UpdatedAt) < refreshPause && !latest.CreatedAt.After(last.CreatedAt) {
-				reason := "The nodes of the former size are not replaced: the instance refresh is " + string(last.Status)
+				reason := "The nodes with the former size or image are not replaced: the instance refresh is " + string(last.Status)
 				if last.StatusReason != nil {
 					reason += ": " + *last.StatusReason
 				}
@@ -224,7 +225,7 @@ func (p *pass) replaceOutdated(ctx context.Context, m machines, group uuid.UUID,
 	if _, err := p.Autoscaling.StartInstanceRefresh(ctx, group); err != nil && !clients.IsConflict(err) {
 		return false, "", err
 	}
-	p.log.WithField("node group", m.group.Name).Info("the nodes are being replaced by ones of the new size")
+	p.log.WithField("node group", m.group.Name).Info("the nodes are being replaced by ones with the new size or image")
 	return true, "", nil
 }
 

@@ -243,7 +243,7 @@ func TestWorker(t *testing.T) {
 	t.Parallel()
 	w := start(t)
 	nodes := &store.NodeGroup{
-		ID: uuid.New(), ClusterID: w.cluster.ID, Name: "default", MaxSize: 3, Labels: map[string]string{"pool": "default"},
+		ID: uuid.New(), ClusterID: w.cluster.ID, Name: "default", KubernetesVersion: "1.37", OS: "rocky-9", MaxSize: 3, Labels: map[string]string{"pool": "default"},
 		Status: openapi.NodeGroupStatusACTIVE,
 	}
 	w.db.Insert(t, nodes)

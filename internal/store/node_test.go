@@ -124,7 +124,7 @@ func TestJoining(t *testing.T) {
 	t.Parallel()
 	s := migrated(t)
 	id := s.addCluster(t, "prod")
-	group := NodeGroup{ID: uuid.New(), ClusterID: id, Name: "g", MaxSize: 1, Status: openapi.NodeGroupStatusACTIVE}
+	group := NodeGroup{ID: uuid.New(), ClusterID: id, KubernetesVersion: "1.37", OS: "rocky-9", Name: "g", MaxSize: 1, Status: openapi.NodeGroupStatusACTIVE}
 	s.insert(t, &group)
 	first, second, third, worker := claimOf(id, nil), claimOf(id, nil), claimOf(id, nil), claimOf(id, &group.ID)
 	s.claim(t, first)
@@ -233,7 +233,7 @@ func TestGroupOwner(t *testing.T) {
 	t.Parallel()
 	s := migrated(t)
 	id := s.addCluster(t, "prod")
-	group := NodeGroup{ID: uuid.New(), ClusterID: id, Name: "g", MaxSize: 1, Labels: map[string]string{"a": "b"}, Status: openapi.NodeGroupStatusACTIVE}
+	group := NodeGroup{ID: uuid.New(), ClusterID: id, KubernetesVersion: "1.37", OS: "rocky-9", Name: "g", MaxSize: 1, Labels: map[string]string{"a": "b"}, Status: openapi.NodeGroupStatusACTIVE}
 	s.insert(t, &group)
 	masters, workers := uuid.NewString(), uuid.NewString()
 	s.insert(t, &Resource{ClusterID: id, Kind: ResourceAutoscalingGroup, Name: "m", ExternalID: &masters, Step: "s"})

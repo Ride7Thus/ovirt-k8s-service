@@ -177,7 +177,7 @@ func TestClusters(t *testing.T) {
 	if c.Os != "rocky-9" || debian.Os != "debian-13" {
 		t.Errorf("%s, %s", c.Os, debian.Os)
 	}
-	contains(t, s.send(t, 409, remove, versions+"/1.37/images/debian-13", ""), "A cluster has this image")
+	contains(t, s.send(t, 409, remove, versions+"/1.37/images/debian-13", ""), "node group has this image")
 	if err := s.db.Rows.WithContext(t.Context()).Delete(&store.Cluster{ID: debian.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestClusters(t *testing.T) {
 	s.db.Insert(t,
 		&store.Resource{ClusterID: c.ID, Kind: store.ResourceLoadBalancer, Name: "x", ExternalID: &lb, Step: "x"},
 		&store.Resource{ClusterID: c.ID, Kind: store.ResourceAutoscalingGroup, Name: "x", ExternalID: &group, Step: "x"},
-		&store.NodeGroup{ID: uuid.New(), ClusterID: c.ID, Name: "default", DesiredSize: 2, MaxSize: 3, CPU: 1, MemoryGB: 1, DiskSizeGB: 1, Status: "ACTIVE"},
+		&store.NodeGroup{ID: uuid.New(), ClusterID: c.ID, Name: "default", KubernetesVersion: "1.37", OS: "rocky-9", DesiredSize: 2, MaxSize: 3, CPU: 1, MemoryGB: 1, DiskSizeGB: 1, Status: "ACTIVE"},
 		&store.Node{VMID: uuid.New(), ClusterID: c.ID, Name: "n", Role: "control-plane", BootstrapState: "Ready", BootstrapKeyHash: []byte("x"), KubernetesReady: true},
 	)
 	for _, where := range []string{path, clustersPath} {

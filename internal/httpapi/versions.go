@@ -158,7 +158,7 @@ func (h handlers) DeleteKubernetesVersionImage(ctx context.Context, request open
 	case errors.Is(err, store.ErrNotFound):
 		return nil, &Error{Status: http.StatusNotFound, Detail: "The version has no such image"}
 	case errors.Is(err, store.ErrInUse):
-		return nil, &Error{Status: http.StatusConflict, Detail: "A cluster has this image, or it is the default one of the version"}
+		return nil, &Error{Status: http.StatusConflict, Detail: "A cluster or a node group has this image, or it is the default one of the version"}
 	case err != nil:
 		return nil, err
 	}

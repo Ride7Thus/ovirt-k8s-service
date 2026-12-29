@@ -39,6 +39,7 @@ type Clusters interface {
 	NodeGroup(ctx context.Context, id uuid.UUID) (*store.NodeGroup, error)
 	AddNodeGroup(ctx context.Context, row *store.NodeGroup, user string) error
 	ChangeNodeGroup(ctx context.Context, id uuid.UUID, user string, change func(*store.NodeGroup) error) (*store.NodeGroup, error)
+	UpgradeNodeGroup(ctx context.Context, id uuid.UUID, user string) (*store.NodeGroup, error)
 	DeleteNodeGroup(ctx context.Context, id uuid.UUID, user string, now bool) (*store.NodeGroup, error)
 	// TouchGroup has the controller look at the cluster of a group of ovirt-autoscaling now
 	TouchGroup(ctx context.Context, group uuid.UUID) (bool, error)

@@ -195,7 +195,7 @@ func (h handlers) CreateCluster(ctx context.Context, request openapi.CreateClust
 		os = *body.Os
 	}
 	if version.Image(os) == nil {
-		return nil, invalid("os", "Kubernetes "+version.Version+" has no image of it, only of: "+systems(version))
+		return nil, noImage(version)
 	}
 	row := &store.Cluster{
 		Name: body.Name, KubernetesVersion: version.Version, OS: os, ControlPlaneReplicas: body.ControlPlane.Replicas,
@@ -219,6 +219,10 @@ func (h handlers) CreateCluster(ctx context.Context, request openapi.CreateClust
 	}
 	c, err := h.one(ctx, row)
 	return openapi.CreateCluster201JSONResponse(c), err
+}
+
+func noImage(version *store.KubernetesVersion) error {
+	return invalid("os", "Kubernetes "+version.Version+" has no image of it, only of: "+systems(version))
 }
 
 func invalid(field, message string) error {

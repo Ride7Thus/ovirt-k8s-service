@@ -31,6 +31,8 @@ func (s *Store) NodeGroup(ctx context.Context, id uuid.UUID) (*NodeGroup, error)
 
 // AddNodeGroup stores a new node group; its id is made here. ErrNotFound: there is no such cluster.
 // ErrClusterClosed: it failed or is being deleted. ErrExists: the name is taken in the cluster.
+// ErrNoImage: the version of the cluster has no image of the operating system. "" is the one of the
+// cluster.
 func (s *Store) AddNodeGroup(ctx context.Context, row *NodeGroup, user string) error {
 	row.ID, row.Status = uuid.New(), openapi.NodeGroupStatusCREATING
 	return exists(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -41,11 +43,33 @@ func (s *Store) AddNodeGroup(ctx context.Context, row *NodeGroup, user string) e
 		if cluster.Status == openapi.ClusterStatusDELETING || cluster.Status == openapi.ClusterStatusFAILED {
 			return ErrClusterClosed
 		}
+		if row.OS == "" {
+			row.OS = cluster.OS
+		}
+		if err := currentImage(tx, cluster, row); err != nil {
+			return err
+		}
 		if err := tx.Create(row).Error; err != nil {
 			return err
 		}
 		return groupEvent(tx, row, user, "NodeGroupCreated", "The creation of the node group "+row.Name+" was asked for")
 	}))
+}
+
+// currentImage gives a node group the image the catalog has now for its operating system and the
+// version of the cluster. Nobody can take it out of the catalog before the end of the transaction.
+func currentImage(tx *gorm.DB, cluster *Cluster, row *NodeGroup) error {
+	var image KubernetesVersionImage
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("version = ? AND os = ?", cluster.KubernetesVersion, row.OS).Take(&image).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrNoImage
+	}
+	if err != nil {
+		return err
+	}
+	row.KubernetesVersion, row.Patch, row.TemplateID = image.Version, image.Patch, image.TemplateID
+	return nil
 }
 
 // groupEvent stores what a user has asked for, and has the controller look at it.
@@ -84,6 +108,30 @@ var ErrGroupClosed = errors.New("the node group is being deleted")
 // ChangeNodeGroup changes what a user may change of a node group. An error of change is returned as
 // it is, and nothing is stored. ErrGroupClosed, ErrClusterClosed: it is being deleted.
 func (s *Store) ChangeNodeGroup(ctx context.Context, id uuid.UUID, user string, change func(*NodeGroup) error) (*NodeGroup, error) {
+	return s.changeNodeGroup(ctx, id, func(tx *gorm.DB, _ *Cluster, row *NodeGroup) error {
+		labels, taints := row.Labels, row.Taints
+		if err := change(row); err != nil {
+			return err
+		}
+		retire(row, labels, taints)
+		return groupEvent(tx, row, user, "NodeGroupChanged", "A change of the node group "+row.Name+" was asked for")
+	})
+}
+
+// UpgradeNodeGroup gives a node group the image the catalog has now for the version of the cluster;
+// the controller replaces the nodes. With that image already nothing changes. ErrNoImage: the
+// version has none of its operating system. Else the errors are the ones of ChangeNodeGroup.
+func (s *Store) UpgradeNodeGroup(ctx context.Context, id uuid.UUID, user string) (*NodeGroup, error) {
+	return s.changeNodeGroup(ctx, id, func(tx *gorm.DB, cluster *Cluster, row *NodeGroup) error {
+		before := row.TemplateID
+		if err := currentImage(tx, cluster, row); err != nil || row.TemplateID == before {
+			return err
+		}
+		return groupEvent(tx, row, user, "NodeGroupUpgrade", "The upgrade of the node group "+row.Name+" to the image of "+row.Patch+" was asked for")
+	})
+}
+
+func (s *Store) changeNodeGroup(ctx context.Context, id uuid.UUID, change func(*gorm.DB, *Cluster, *NodeGroup) error) (*NodeGroup, error) {
 	var row NodeGroup
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockNodeGroup(tx, id, &row); err != nil {
@@ -99,24 +147,30 @@ func (s *Store) ChangeNodeGroup(ctx context.Context, id uuid.UUID, user string, 
 		if cluster.Status == openapi.ClusterStatusDELETING {
 			return ErrClusterClosed
 		}
-		labels, taints := row.Labels, row.Taints
-		if err := change(&row); err != nil {
+		before := row
+		if err := change(tx, cluster, &row); err != nil {
 			return err
 		}
-		retire(&row, labels, taints)
-		if row.Status == openapi.NodeGroupStatusFAILED {
+		switch {
+		case row.Status == openapi.NodeGroupStatusFAILED:
 			// maybe it was what is changed now
 			row.Status, row.StatusReason = openapi.NodeGroupStatusCREATING, nil
+		case row.Status != openapi.NodeGroupStatusCREATING && !sameMachines(&before, &row):
+			// at once: who waits for the new nodes must not take the status of before for the end
+			row.Status, row.StatusReason = openapi.NodeGroupStatusUPDATING, nil
 		}
 		// it has its time for the new size
 		row.ShortSince = nil
-		if err := tx.Model(&row).Select("min_size", "desired_size", "max_size", "cpu", "memory_gb", "disk_size_gb", "labels", "taints",
-			"retired_labels", "retired_taints", "status", "status_reason", "short_since", "updated_at").Updates(row).Error; err != nil {
-			return err
-		}
-		return groupEvent(tx, &row, user, "NodeGroupChanged", "A change of the node group "+row.Name+" was asked for")
+		return tx.Model(&row).Select("min_size", "desired_size", "max_size", "cpu", "memory_gb", "disk_size_gb", "labels", "taints",
+			"retired_labels", "retired_taints", "kubernetes_version", "patch", "template_id",
+			"status", "status_reason", "short_since", "updated_at").Updates(row).Error
 	})
 	return &row, err
+}
+
+// sameMachines tells whether the nodes of a can stay when it becomes b.
+func sameMachines(a, b *NodeGroup) bool {
+	return a.CPU == b.CPU && a.MemoryGB == b.MemoryGB && a.DiskSizeGB == b.DiskSizeGB && a.TemplateID == b.TemplateID
 }
 
 // lockNodeGroup comes before a lock of the cluster. The lock is the weaker one: a node that is added
@@ -185,11 +239,13 @@ func (s *Store) DeleteNodeGroup(ctx context.Context, id uuid.UUID, user string, 
 	return &row, err
 }
 
-// SetNodeGroupStatus stores what the controller has found out, unless a user has deleted the group.
+// SetNodeGroupStatus stores what the controller has found out, unless a user has deleted the group
+// or wants other nodes since row was read.
 // The event is for a status that is new.
 func (s *Store) SetNodeGroupStatus(ctx context.Context, row *NodeGroup, status openapi.NodeGroupStatus, reason *string, short *time.Time, event *Event) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&NodeGroup{ID: row.ID}).Where("status = ?", row.Status).
+		result := tx.Model(&NodeGroup{ID: row.ID}).Where("status = ? AND cpu = ? AND memory_gb = ? AND disk_size_gb = ? AND template_id = ?",
+			row.Status, row.CPU, row.MemoryGB, row.DiskSizeGB, row.TemplateID).
 			Select("status", "status_reason", "short_since", "updated_at").
 			Updates(NodeGroup{Status: status, StatusReason: reason, ShortSince: short})
 		if result.Error != nil || result.RowsAffected == 0 {

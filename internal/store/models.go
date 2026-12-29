@@ -53,7 +53,7 @@ type Cluster struct {
 	Name    string
 
 	KubernetesVersion string
-	// OS is the one of all nodes; it never changes
+	// OS is the one of the control plane; it never changes
 	OS                     string
 	ControlPlaneReplicas   int32
 	ControlPlaneCPU        int32
@@ -109,19 +109,25 @@ type clusterSecret struct {
 
 // NodeGroup is a group of workers.
 type NodeGroup struct {
-	ID             uuid.UUID `gorm:"primaryKey"`
-	ClusterID      uuid.UUID
-	Name           string
-	MinSize        int32
-	DesiredSize    int32
-	MaxSize        int32
-	CPU            int32
-	MemoryGB       int32             `gorm:"column:memory_gb"`
-	DiskSizeGB     int32             `gorm:"column:disk_size_gb"`
-	Labels         map[string]string `gorm:"serializer:json;default:'{}'"`
-	Taints         []openapi.Taint   `gorm:"serializer:json;default:'[]'"`
-	OvirtClusterID *uuid.UUID
-	VnicProfileID  *uuid.UUID
+	ID        uuid.UUID `gorm:"primaryKey"`
+	ClusterID uuid.UUID
+	Name      string
+	// KubernetesVersion, OS, Patch and TemplateID are the image of its nodes; the catalog may have a
+	// newer one
+	KubernetesVersion string
+	OS                string
+	Patch             string
+	TemplateID        uuid.UUID
+	MinSize           int32
+	DesiredSize       int32
+	MaxSize           int32
+	CPU               int32
+	MemoryGB          int32             `gorm:"column:memory_gb"`
+	DiskSizeGB        int32             `gorm:"column:disk_size_gb"`
+	Labels            map[string]string `gorm:"serializer:json;default:'{}'"`
+	Taints            []openapi.Taint   `gorm:"serializer:json;default:'[]'"`
+	OvirtClusterID    *uuid.UUID
+	VnicProfileID     *uuid.UUID
 	// RetiredLabels and RetiredTaints are what it once had and has no more
 	RetiredLabels []string        `gorm:"serializer:json;default:'[]'"`
 	RetiredTaints []openapi.Taint `gorm:"serializer:json;default:'[]'"`

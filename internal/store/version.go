@@ -97,7 +97,7 @@ func (s *Store) PutVersionImage(ctx context.Context, row *KubernetesVersionImage
 	return err
 }
 
-// DeleteVersionImage deletes an image, unless it is the default one or a cluster has it: ErrInUse.
+// DeleteVersionImage deletes an image, unless it is the default one or a cluster or a node group has it: ErrInUse.
 func (s *Store) DeleteVersionImage(ctx context.Context, version, os, user string) error {
 	err := s.catalog(ctx, version, user, "The image with "+os+" was removed from the catalog", func(tx *gorm.DB) error {
 		return changed(tx.Delete(&KubernetesVersionImage{Version: version, OS: os}))

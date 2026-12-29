@@ -94,7 +94,7 @@ func TestNodeForTheEngine(t *testing.T) {
 	t.Parallel()
 	s := migrated(t)
 	id := s.addCluster(t, "prod")
-	group := NodeGroup{ID: uuid.New(), ClusterID: id, Name: "a", Status: openapi.NodeGroupStatusACTIVE}
+	group := NodeGroup{ID: uuid.New(), ClusterID: id, KubernetesVersion: "1.37", OS: "rocky-9", Name: "a", Status: openapi.NodeGroupStatusACTIVE}
 	s.insert(t, &group)
 	node := Node{
 		VMID: uuid.New(), ClusterID: id, NodeGroupID: &group.ID, Name: "prod-a-1", Role: openapi.NodeRoleWorker,

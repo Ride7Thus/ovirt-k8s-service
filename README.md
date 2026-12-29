@@ -67,8 +67,9 @@ ovirt-k8s-service-setup node-image --file /root/ovks-node-1.37.4-rocky-9.x86_64.
 
 uploads it, makes the template `ovks-node-<version>-<os>-<checksum>` in the oVirt cluster `Default`
 (`--cluster` for another) and enters it in the catalog of the Kubernetes versions. Node groups that
-exist keep their template. The catalog can have an image of each operating system for a version; a
-cluster gets one of them when it is created.
+exist keep their template until you upgrade them (`POST /v1/node-groups/{id}/upgrade`, or in the UI):
+then their nodes are drained and replaced one after another. The catalog can have an image of each operating system for a version: the
+control plane of a cluster and each of its node groups get one of them when they are created.
 
 Every command of the setup can be run again. It keeps passwords and keys that are there;
 `engine-user --rotate` makes a new password.
