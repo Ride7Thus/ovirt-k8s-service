@@ -316,8 +316,15 @@ paths:
     delete:
       tags: [clusters]
       summary: Delete a cluster with its node groups
-      description: 409 with `deletion_protection`, and while the cluster has persistent volumes.
+      description: >-
+        409 with `deletion_protection`, and while the cluster has persistent volumes, unless
+        `delete_volumes` is set.
       operationId: deleteCluster
+      parameters:
+        - name: delete_volumes
+          in: query
+          description: Delete the persistent volumes with their data too
+          schema: {type: boolean, default: false}
       responses:
         '202':
           description: Accepted; the cluster is `DELETING` until it is gone

@@ -168,15 +168,10 @@ func (s *Store) NodeOf(ctx context.Context, cluster, vm uuid.UUID) (*Node, error
 	return &row, s.take(ctx, &row, "cluster_id = ? AND vm_id = ?", cluster, vm)
 }
 
-// withoutVolumes returns a *VolumesError when a cluster has volumes that may hold data. The lock on
-// the cluster keeps new ones out.
-func withoutVolumes(tx *gorm.DB, cluster uuid.UUID) error {
+// volumesWithData counts the volumes of a cluster that may hold data. The lock on the cluster keeps new
+// ones out.
+func volumesWithData(tx *gorm.DB, cluster uuid.UUID) (int64, error) {
 	var count int64
-	if err := tx.Model(&Volume{}).Where("cluster_id = ? AND state = ?", cluster, VolumeReady).Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return &VolumesError{count}
-	}
-	return nil
+	err := tx.Model(&Volume{}).Where("cluster_id = ? AND state = ?", cluster, VolumeReady).Count(&count).Error
+	return count, err
 }

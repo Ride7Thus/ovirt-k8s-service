@@ -77,7 +77,7 @@ func TestClusterForTheEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.tells(t)
-	if _, err := s.DeleteCluster(t.Context(), id, user); err != nil {
+	if _, err := s.DeleteCluster(t.Context(), id, user, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RemoveCluster(t.Context(), id); err != nil {

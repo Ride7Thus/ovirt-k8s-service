@@ -116,6 +116,15 @@ func (e *Engine) diskHandlers(handlers map[string]handler) {
 	handlers["updateDisk"] = e.updateDisk
 	handlers["deleteDisk"] = e.deleteDisk
 	handlers["addDiskAttachment"] = e.addDiskAttachment
+	handlers["listDiskAttachments"] = func(r *request) (int, any) {
+		var list []object
+		for disk, a := range e.attachments {
+			if a.vm == r.PathValue("id") {
+				list = append(list, a.object(disk))
+			}
+		}
+		return http.StatusOK, listOf("disk_attachment", list)
+	}
 	handlers["getDiskAttachment"] = func(r *request) (int, any) {
 		disk := r.PathValue("disk")
 		if a, ok := e.attachments[disk]; ok && a.vm == r.PathValue("id") && e.vms[a.vm] != nil {

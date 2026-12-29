@@ -268,7 +268,8 @@ func (h handlers) DeleteCluster(ctx context.Context, request openapi.DeleteClust
 	if err != nil {
 		return nil, err
 	}
-	row, err := h.Clusters.DeleteCluster(ctx, request.ClusterID, user)
+	withVolumes := request.Params.DeleteVolumes != nil && *request.Params.DeleteVolumes
+	row, err := h.Clusters.DeleteCluster(ctx, request.ClusterID, user, withVolumes)
 	var volumes *store.VolumesError
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -278,7 +279,7 @@ func (h handlers) DeleteCluster(ctx context.Context, request openapi.DeleteClust
 	case errors.As(err, &volumes):
 		return nil, &Error{
 			Status: http.StatusConflict,
-			Detail: fmt.Sprintf("The cluster has %d persistent volumes: delete them in Kubernetes first", volumes.Count),
+			Detail: fmt.Sprintf("The cluster has %d persistent volumes: delete them in Kubernetes first, or set delete_volumes", volumes.Count),
 		}
 	case err != nil:
 		return nil, err

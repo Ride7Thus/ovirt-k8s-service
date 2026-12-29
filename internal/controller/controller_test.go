@@ -507,7 +507,7 @@ func (w *world) drive(t *testing.T, id uuid.UUID, want openapi.ClusterStatus) {
 
 func (w *world) remove(t *testing.T, id uuid.UUID) {
 	t.Helper()
-	if _, err := w.db.DeleteCluster(t.Context(), id, "admin@internal"); err != nil {
+	if _, err := w.db.DeleteCluster(t.Context(), id, "admin@internal", false); err != nil {
 		t.Fatal(err)
 	}
 }

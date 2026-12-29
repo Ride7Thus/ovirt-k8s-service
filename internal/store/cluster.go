@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -113,8 +114,8 @@ func differences(before, after *Cluster) string {
 }
 
 // DeleteCluster marks a cluster for deletion; the controller does the rest. ErrProtected: it is not
-// allowed. *VolumesError: its volumes have to be deleted before.
-func (s *Store) DeleteCluster(ctx context.Context, id uuid.UUID, user string) (*Cluster, error) {
+// allowed. *VolumesError: it has volumes, and they are not to be deleted with it.
+func (s *Store) DeleteCluster(ctx context.Context, id uuid.UUID, user string, volumes bool) (*Cluster, error) {
 	var row *Cluster
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
@@ -127,8 +128,14 @@ func (s *Store) DeleteCluster(ctx context.Context, id uuid.UUID, user string) (*
 		if row.DeletionProtection {
 			return ErrProtected
 		}
-		if err := withoutVolumes(tx, id); err != nil {
+		message := "The deletion of the cluster was asked for"
+		if count, err := volumesWithData(tx, id); err != nil {
 			return err
+		} else if count > 0 {
+			if !volumes {
+				return &VolumesError{count}
+			}
+			message += fmt.Sprintf(", with the data of its %d persistent volumes", count)
 		}
 		row.Status, row.StatusReason = openapi.ClusterStatusDELETING, nil
 		if err := tx.Model(row).Select("status", "status_reason", "updated_at").Updates(*row).Error; err != nil {
@@ -136,7 +143,7 @@ func (s *Store) DeleteCluster(ctx context.Context, id uuid.UUID, user string) (*
 		}
 		return tx.Create(&Event{
 			ClusterID: id, Type: openapi.EventTypeNormal, Reason: "ClusterDeleting", UserName: &user,
-			Message: "The deletion of the cluster was asked for",
+			Message: message,
 		}).Error
 	})
 	return row, err

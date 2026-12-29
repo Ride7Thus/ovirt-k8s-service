@@ -1124,6 +1124,12 @@ type TooManyRequests = Error
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = Error
 
+// DeleteClusterParams defines parameters for DeleteCluster.
+type DeleteClusterParams struct {
+	// DeleteVolumes Delete the persistent volumes with their data too
+	DeleteVolumes *bool `form:"delete_volumes,omitempty" json:"delete_volumes,omitempty"`
+}
+
 // ListEventsParams defines parameters for ListEvents.
 type ListEventsParams struct {
 	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
@@ -1217,7 +1223,7 @@ type ServerInterface interface {
 	CreateCluster(w http.ResponseWriter, r *http.Request)
 	// DeleteCluster Delete a cluster with its node groups
 	// (DELETE /v1/clusters/{cluster_id})
-	DeleteCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	DeleteCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID, params DeleteClusterParams)
 	// GetCluster A cluster
 	// (GET /v1/clusters/{cluster_id})
 	GetCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
@@ -1616,8 +1622,24 @@ func (siw *ServerInterfaceWrapper) DeleteCluster(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteClusterParams
+
+	// ------------- Optional query parameter "delete_volumes" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "delete_volumes", r.URL.Query(), &params.DeleteVolumes, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "delete_volumes"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "delete_volumes", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.DeleteCluster(w, r, clusterID)
+		siw.Handler.DeleteCluster(w, r, clusterID, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3508,6 +3530,7 @@ func (response CreateClusterdefaultJSONResponse) VisitCreateClusterResponse(w ht
 
 type DeleteClusterRequestObject struct {
 	ClusterID ClusterID `json:"cluster_id"`
+	Params    DeleteClusterParams
 }
 
 type DeleteClusterResponseObject interface {
@@ -6008,10 +6031,11 @@ func (sh *strictHandler) CreateCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 // DeleteCluster operation middleware
-func (sh *strictHandler) DeleteCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+func (sh *strictHandler) DeleteCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID, params DeleteClusterParams) {
 	var request DeleteClusterRequestObject
 
 	request.ClusterID = clusterID
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.DeleteCluster(ctx, request.(DeleteClusterRequestObject))

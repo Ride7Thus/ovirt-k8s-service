@@ -157,6 +157,21 @@ func (c *Client) Attachment(ctx context.Context, vm, disk string) (Attachment, e
 	return a, err
 }
 
+// DisksOf returns the ids of the disks of a VM, none when there is no such VM.
+func (c *Client) DisksOf(ctx context.Context, vm string) ([]string, error) {
+	var answer struct {
+		List []link `json:"disk_attachment"`
+	}
+	if err := c.get(ctx, c.attachments(vm), &answer); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, a := range answer.List {
+		ids = append(ids, a.ID)
+	}
+	return ids, nil
+}
+
 // AttachDisk gives a disk to a VM, also to one that runs.
 func (c *Client) AttachDisk(ctx context.Context, vm, disk string) (Attachment, error) {
 	var a Attachment

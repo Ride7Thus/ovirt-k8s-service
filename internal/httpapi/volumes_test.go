@@ -139,7 +139,7 @@ func TestVolumes(t *testing.T) {
 	contains(t, driver.send(t, http.StatusOK, http.MethodPut, path+"/attachments/"+vm.String(), ""),
 		fmt.Sprintf(`"disk_id":%q`, v.ID), `"disk_interface":"virtio_scsi"`, `"status":"Attached"`)
 	contains(t, driver.send(t, http.StatusConflict, http.MethodDelete, path, ""), "attached")
-	contains(t, driver.send(t, http.StatusConflict, http.MethodDelete, "/v1/clusters/"+cluster.ID.String(), ""), "1 persistent volumes")
+	contains(t, driver.send(t, http.StatusConflict, http.MethodDelete, "/v1/clusters/"+cluster.ID.String(), ""), "1 persistent volumes", "delete_volumes")
 	driver.send(t, http.StatusNoContent, http.MethodDelete, path+"/attachments/"+vm.String(), "")
 	driver.send(t, http.StatusAccepted, http.MethodDelete, path, "")
 	driver.send(t, http.StatusAccepted, http.MethodDelete, path, "")
@@ -147,6 +147,8 @@ func TestVolumes(t *testing.T) {
 
 	server.Fail("getDisk", fake.Status(http.StatusServiceUnavailable))
 	driver.send(t, http.StatusBadGateway, http.MethodPost, base+"/volumes", `{"name":"b","size_bytes":1}`)
+
+	contains(t, driver.send(t, http.StatusAccepted, http.MethodDelete, "/v1/clusters/"+cluster.ID.String()+"?delete_volumes=true", ""), `"DELETING"`)
 }
 
 // Without the engine the driver tries again later.

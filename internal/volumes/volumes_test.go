@@ -444,12 +444,12 @@ func TestDeletionOfTheCluster(t *testing.T) {
 	ctx, cluster := t.Context(), w.cluster.ID
 	id := w.ready("data", gib)
 	var volumes *store.VolumesError
-	if _, err := w.db.DeleteCluster(ctx, cluster, "admin@internal"); !errors.As(err, &volumes) || volumes.Count != 1 {
+	if _, err := w.db.DeleteCluster(ctx, cluster, "admin@internal", false); !errors.As(err, &volumes) || volumes.Count != 1 {
 		t.Fatalf("with a volume: %v", err)
 	}
 	w.gone(false)(w.Delete(ctx, cluster, id))
 	w.step(openapi.VolumeStatusCreating, request("unfinished", gib))
-	if _, err := w.db.DeleteCluster(ctx, cluster, "admin@internal"); err != nil {
+	if _, err := w.db.DeleteCluster(ctx, cluster, "admin@internal", false); err != nil {
 		t.Fatal(err)
 	}
 	_, err := w.Create(ctx, cluster, request("late", gib))

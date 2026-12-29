@@ -384,7 +384,7 @@ func (s *Service) remove(ctx context.Context, v *store.Volume) (bool, error) {
 }
 
 // Clean takes a step at deleting what a cluster that is being deleted has left, and tells which
-// volume it waits for, "" when none is left. Such a cluster had no volume with data: see
+// volume it waits for, "" when none is left. If there is data on them, a user wanted it gone too: see
 // store.DeleteCluster.
 func (s *Service) Clean(ctx context.Context, cluster uuid.UUID) (string, error) {
 	volumes, err := s.Store.Volumes(ctx, cluster)
@@ -506,6 +506,37 @@ func (s *Service) Detach(ctx context.Context, cluster uuid.UUID, id, node string
 		return false, &ConflictError{problem}
 	}
 	return !still, nil
+}
+
+// On returns the volumes of a cluster that are attached to a VM.
+func (s *Service) On(ctx context.Context, cluster, vm uuid.UUID) ([]store.Volume, error) {
+	volumes, err := s.Store.Volumes(ctx, cluster)
+	if err != nil || len(volumes) == 0 {
+		return nil, err
+	}
+	disks, err := s.Engine.DisksOf(ctx, vm.String())
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(volumes, func(v store.Volume) bool { return !slices.Contains(disks, v.ID.String()) }), nil
+}
+
+// Free takes the volumes away from a VM that does not run, so nobody writes to them. One the engine
+// does not detach is told in an event, and is no error: ovirt-autoscaling tries it again before it
+// deletes the VM.
+func (s *Service) Free(ctx context.Context, cluster, vm uuid.UUID) error {
+	volumes, err := s.On(ctx, cluster, vm)
+	if err != nil {
+		return err
+	}
+	for _, v := range volumes {
+		_, err := s.Detach(ctx, cluster, v.ID.String(), vm.String())
+		var conflict *ConflictError
+		if err != nil && !errors.As(err, &conflict) {
+			return err
+		}
+	}
+	return nil
 }
 
 func invalid(parameter, message string) error {

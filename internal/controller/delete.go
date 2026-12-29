@@ -90,8 +90,11 @@ func (p *pass) deleteGroups(ctx context.Context) (string, error) {
 	return left, nil
 }
 
+// volumes makes no new ones, so it needs no storage domains.
+func (p *pass) volumes() *volumes.Service { return volumes.New(p.Store, p.Engine, nil) }
+
 func (p *pass) deleteVolumes(ctx context.Context) (string, error) {
-	left, err := volumes.New(p.Store, p.Engine, nil).Clean(ctx, p.cluster.ID)
+	left, err := p.volumes().Clean(ctx, p.cluster.ID)
 	var conflict *volumes.ConflictError
 	if errors.As(err, &conflict) {
 		return "", waitFor("%v", err)

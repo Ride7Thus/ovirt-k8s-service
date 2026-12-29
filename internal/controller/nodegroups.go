@@ -312,7 +312,8 @@ func (p *pass) extend(ctx context.Context, action *autoscaling.LifecycleAction) 
 }
 
 // release empties a node whose VM leaves, takes it out of Kubernetes and lets the VM go. That takes
-// many passes; the wait of the VM is extended meanwhile.
+// many passes; the wait of the VM is extended meanwhile. The node stays until Kubernetes has detached
+// its volumes: it would take one that is still mounted for lost, and wait before it uses it elsewhere.
 func (p *pass) release(ctx context.Context, api Kubernetes, node *kube.Node, row *store.Node, vm uuid.UUID) error {
 	action, err := p.leavingAction(ctx, vm)
 	if err != nil || action == nil {
@@ -323,12 +324,27 @@ func (p *pass) release(ctx context.Context, api Kubernetes, node *kube.Node, row
 		return err
 	}
 	var trouble error
-	// without a kubelet nobody confirms that the pods are gone
-	if empty := down || api != nil && node == nil; !empty {
+	if down {
+		// without a kubelet nobody confirms that the pods are gone, and nobody writes to the volumes
+		if err := p.volumes().Free(ctx, p.cluster.ID, vm); err != nil {
+			return err
+		}
+	} else {
 		var left []string
-		if api != nil {
+		empty := api != nil
+		if api != nil && node != nil {
 			left, trouble = api.Drain(ctx, *node)
 			empty = trouble == nil && len(left) == 0
+		}
+		if empty {
+			attached, err := p.volumes().On(ctx, p.cluster.ID, vm)
+			if err != nil {
+				return err
+			}
+			for _, v := range attached {
+				left = append(left, "the volume "+v.Name)
+			}
+			empty = len(left) == 0
 		}
 		since := action.StartedAt
 		if since.Before(p.started) {
@@ -366,7 +382,7 @@ func (p *pass) gaveUp(ctx context.Context, row *store.Node, vm uuid.UUID, reacha
 		if len(left) > most {
 			left = append(left[:most:most], fmt.Sprintf("and %d more", len(left)-most))
 		}
-		reason = "these pods have not left it: " + strings.Join(left, ", ")
+		reason = "it still has " + strings.Join(left, ", ")
 	}
 	return p.Store.AddEvent(ctx, store.Event{
 		ClusterID: p.cluster.ID, Type: openapi.EventTypeWarning, Reason: "NodeDrainTimeout", ResourceID: &id,

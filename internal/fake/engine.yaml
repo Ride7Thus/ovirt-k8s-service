@@ -355,6 +355,18 @@ paths:
         default: {$ref: '#/components/responses/Fault'}
   /api/vms/{id}/diskattachments:
     parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: listDiskAttachments
+      responses:
+        '200':
+          description: The disks of the VM; {} when there are none, or no such VM
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  disk_attachment: {type: array, items: {$ref: '#/components/schemas/DiskAttachment'}}
+        default: {$ref: '#/components/responses/Fault'}
     post:
       operationId: addDiskAttachment
       requestBody:

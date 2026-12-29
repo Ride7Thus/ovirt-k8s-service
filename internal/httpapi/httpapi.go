@@ -32,7 +32,7 @@ type Clusters interface {
 	Clusters(ctx context.Context) ([]store.Cluster, error)
 	AddCluster(ctx context.Context, row *store.Cluster, user string) error
 	ChangeCluster(ctx context.Context, id uuid.UUID, user string, change func(*store.Cluster)) (*store.Cluster, error)
-	DeleteCluster(ctx context.Context, id uuid.UUID, user string) (*store.Cluster, error)
+	DeleteCluster(ctx context.Context, id uuid.UUID, user string, volumes bool) (*store.Cluster, error)
 	ClusterSteps(ctx context.Context, clusters ...uuid.UUID) (map[uuid.UUID][]store.ClusterStep, error)
 	Resources(ctx context.Context, clusters ...uuid.UUID) ([]store.Resource, error)
 	NodeGroups(ctx context.Context, clusters ...uuid.UUID) ([]store.NodeGroup, error)
