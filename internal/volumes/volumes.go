@@ -288,7 +288,11 @@ func (s *Service) make(ctx context.Context, v *store.Volume) (*openapi.Volume, e
 			err = nil
 		case !clients.IsNotFound(missing):
 			return nil, missing
-		case !uncertain:
+		case uncertain:
+			// not a refusal: the disk of the request before may still appear, and after a refusal
+			// Kubernetes would not ask for the deletion of the volume
+			return nil, err
+		default:
 			// the next request may choose another storage domain
 			if err := s.Store.ForgetVolume(ctx, v); err != nil {
 				return nil, err

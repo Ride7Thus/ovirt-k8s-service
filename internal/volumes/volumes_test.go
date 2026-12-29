@@ -239,6 +239,39 @@ func TestRefusedCreation(t *testing.T) {
 	}
 }
 
+// A refusal after a request without an answer is not final: Kubernetes would forget the volume then.
+func TestRefusalWhileADiskMayAppear(t *testing.T) {
+	w := start(t)
+	ctx, cluster := t.Context(), w.cluster.ID
+	refusedNow := func() bool {
+		t.Helper()
+		w.fake.Fail("addDisk", fake.Status(http.StatusConflict))
+		_, err := w.Create(ctx, cluster, request("a", gib))
+		if err == nil {
+			t.Fatal("no error")
+		}
+		var conflict *ConflictError
+		return errors.As(err, &conflict)
+	}
+	w.fake.Fail("addDisk", fake.Status(http.StatusGatewayTimeout))
+	if _, err := w.Create(ctx, cluster, request("a", gib)); err == nil {
+		t.Fatal("no error")
+	}
+	if refusedNow() {
+		t.Error("told as final")
+	}
+	if _, err := w.db.VolumeNamed(ctx, cluster, "a"); err != nil {
+		t.Errorf("the volume is forgotten: %v", err)
+	}
+	w.clock = w.clock.Add(settle)
+	if !refusedNow() {
+		t.Error("not told as final")
+	}
+	if _, err := w.db.VolumeNamed(ctx, cluster, "a"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the volume is not forgotten: %v", err)
+	}
+}
+
 func TestRefusedExpansion(t *testing.T) {
 	w := start(t)
 	thick := request("a", gib, thinProvisioning, "false")
