@@ -229,6 +229,29 @@ paths:
         '200':
           description: Done
         default: {$ref: '#/components/responses/Fault'}
+  /api/events:
+    post:
+      operationId: addEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [origin, custom_id, severity, description]
+              properties:
+                origin: {type: string, maxLength: 25}
+                custom_id: {type: integer, minimum: 0, maximum: 2147483647}
+                severity: {type: string, enum: [normal, warning, error, alert]}
+                description: {type: string}
+                vm: {$ref: '#/components/schemas/Reference'}
+                cluster: {$ref: '#/components/schemas/Reference'}
+      responses:
+        '201':
+          description: Done
+          content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
+        default: {$ref: '#/components/responses/Fault'}
   /api/vms:
     post:
       operationId: addVm
@@ -377,6 +400,11 @@ components:
       properties:
         id: {type: string}
         status: {type: string}
+    Reference:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string, format: uuid}
     Link:
       type: object
       required: [id]

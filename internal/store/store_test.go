@@ -99,7 +99,7 @@ func TestMigrationsForwardAndBack(t *testing.T) {
 	t.Parallel()
 	s := migrated(t)
 	all := s.tables(t)
-	if len(all) != 12 { // 11 and the one of goose
+	if len(all) != 13 { // 12 and the one of goose
 		t.Errorf("tables: %v", all)
 	}
 	if err := s.migrate(t.Context(), func(p *goose.Provider) error {
@@ -195,7 +195,7 @@ func TestModelsMatchTheTables(t *testing.T) {
 	s := migrated(t)
 	models := map[string][]string{}
 	for _, model := range []any{
-		&KubernetesVersion{}, &KubernetesVersionImage{}, &Cluster{}, &ClusterStep{}, &clusterSecret{}, &NodeGroup{}, &Node{}, &Resource{}, &Event{},
+		&KubernetesVersion{}, &KubernetesVersionImage{}, &Cluster{}, &ClusterStep{}, &clusterSecret{}, &NodeGroup{}, &Node{}, &Resource{}, &Event{}, &EngineEvent{},
 		&serviceSecret{}, &controllerLease{},
 	} {
 		parsed, err := schema.Parse(model, &sync.Map{}, namingStrategy)

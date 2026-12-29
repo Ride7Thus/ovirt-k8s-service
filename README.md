@@ -112,6 +112,37 @@ WebAdmin; `POST /v1/tokens` gives one for a user name and a password. The user m
 `[AUTH] admin-role-id`. The service asks the REST API of the engine as that user, so it needs no SSO
 client of its own.
 
+## Snapshots of the nodes
+
+**Do not make snapshots of the VMs of the clusters**, and leave these VMs out of backup software that
+makes snapshots of VMs. The engine does not detach a disk that is in a snapshot. With the disk of a
+persistent volume in one:
+
+- the volume cannot move to another node, and a pod that needs it there does not start;
+- ovirt-autoscaling does not delete the VM, so the node stays in its deletion. It tries again until
+  the snapshot is gone.
+
+No data is lost. To go on, delete the snapshots of the VM in WebAdmin (Compute → Virtual Machines →
+the VM → Snapshots); the rest happens by itself.
+
+A snapshot of a node is no backup of the cluster either: nodes are replaced, not restored.
+
+## Events
+
+What happens to the clusters is in the events of the engine too, in WebAdmin under Events, with the
+origin `ovirt-k8s-service` and the VM or the oVirt cluster it is about:
+
+| Severity | Events |
+|---|---|
+| normal | a cluster or a node group is created, changed, ready, deleted; a node is ready or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
+| warning | the API of a cluster does not answer; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes |
+| error | the creation of a cluster has failed; the only control plane node is about to be deleted |
+| alert | a second machine has asked for the configuration of a node |
+
+Events wait in the database while the engine does not answer, for up to a week. The engine shows the
+time it got them; one that comes late has its own time in the text. The user of the service needs the
+permit "Inject external events"; SuperUser has it.
+
 ## Configuration
 
 `/etc/ovirt-k8s-service/ovirt-k8s-service.conf` and `conf.d/*.conf`; a variable

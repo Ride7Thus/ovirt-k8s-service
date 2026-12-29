@@ -284,7 +284,7 @@ func start(t *testing.T) *world {
 	if err := w.db.AddVersion(t.Context(), &store.KubernetesVersion{
 		Version: "1.37", Status: openapi.KubernetesVersionStatusAvailable, DefaultOS: "rocky-9",
 		Images: []store.KubernetesVersionImage{{OS: "rocky-9", Patch: "1.37.4", TemplateID: w.template}},
-	}); err != nil {
+	}, "admin@internal"); err != nil {
 		t.Fatal(err)
 	}
 

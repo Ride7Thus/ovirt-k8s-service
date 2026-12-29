@@ -66,6 +66,10 @@ func (h handlers) GetKubernetesVersion(ctx context.Context, request openapi.GetK
 
 // CreateKubernetesVersion adds a version.
 func (h handlers) CreateKubernetesVersion(ctx context.Context, request openapi.CreateKubernetesVersionRequestObject) (openapi.CreateKubernetesVersionResponseObject, error) {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := h.checkTemplate(ctx, request.Body.TemplateID); err != nil {
 		return nil, err
 	}
@@ -73,7 +77,7 @@ func (h handlers) CreateKubernetesVersion(ctx context.Context, request openapi.C
 		Version: request.Body.Version, Status: request.Body.Status, DefaultOS: request.Body.Os,
 		Images: []store.KubernetesVersionImage{{OS: request.Body.Os, Patch: request.Body.Patch, TemplateID: request.Body.TemplateID}},
 	}
-	if err := h.Clusters.AddVersion(ctx, row); err != nil {
+	if err := h.Clusters.AddVersion(ctx, row, user); err != nil {
 		return nil, versionError(err)
 	}
 	return openapi.CreateKubernetesVersion201JSONResponse(versionOf(row)), nil
@@ -81,6 +85,10 @@ func (h handlers) CreateKubernetesVersion(ctx context.Context, request openapi.C
 
 // UpdateKubernetesVersion changes a version. The clusters there are stay as they are.
 func (h handlers) UpdateKubernetesVersion(ctx context.Context, request openapi.UpdateKubernetesVersionRequestObject) (openapi.UpdateKubernetesVersionResponseObject, error) {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
 	row, err := h.Clusters.Version(ctx, request.Version)
 	if err != nil {
 		return nil, versionError(err)
@@ -91,7 +99,7 @@ func (h handlers) UpdateKubernetesVersion(ctx context.Context, request openapi.U
 	if request.Body.Status != nil {
 		row.Status = *request.Body.Status
 	}
-	err = h.Clusters.UpdateVersion(ctx, row)
+	err = h.Clusters.UpdateVersion(ctx, row, user)
 	if errors.Is(err, store.ErrNoImage) {
 		return nil, invalid("default_os", "the version has no image of it, only of: "+systems(row))
 	}
@@ -103,7 +111,11 @@ func (h handlers) UpdateKubernetesVersion(ctx context.Context, request openapi.U
 
 // DeleteKubernetesVersion takes a version out of the catalog.
 func (h handlers) DeleteKubernetesVersion(ctx context.Context, request openapi.DeleteKubernetesVersionRequestObject) (openapi.DeleteKubernetesVersionResponseObject, error) {
-	if err := h.Clusters.DeleteVersion(ctx, request.Version); err != nil {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.Clusters.DeleteVersion(ctx, request.Version, user); err != nil {
 		return nil, versionError(err)
 	}
 	return openapi.DeleteKubernetesVersion204Response{}, nil
@@ -112,6 +124,10 @@ func (h handlers) DeleteKubernetesVersion(ctx context.Context, request openapi.D
 // PutKubernetesVersionImage adds or replaces an image of a version. The VMs there are stay as they
 // are.
 func (h handlers) PutKubernetesVersionImage(ctx context.Context, request openapi.PutKubernetesVersionImageRequestObject) (openapi.PutKubernetesVersionImageResponseObject, error) {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
 	row, err := h.Clusters.Version(ctx, request.Version)
 	if err != nil {
 		return nil, versionError(err)
@@ -123,7 +139,7 @@ func (h handlers) PutKubernetesVersionImage(ctx context.Context, request openapi
 	}
 	if err := h.Clusters.PutVersionImage(ctx, &store.KubernetesVersionImage{
 		Version: request.Version, OS: request.Os, Patch: request.Body.Patch, TemplateID: request.Body.TemplateID,
-	}); err != nil {
+	}, user); err != nil {
 		return nil, versionError(err)
 	}
 	if row, err = h.Clusters.Version(ctx, request.Version); err != nil {
@@ -134,7 +150,11 @@ func (h handlers) PutKubernetesVersionImage(ctx context.Context, request openapi
 
 // DeleteKubernetesVersionImage takes an image out of a version.
 func (h handlers) DeleteKubernetesVersionImage(ctx context.Context, request openapi.DeleteKubernetesVersionImageRequestObject) (openapi.DeleteKubernetesVersionImageResponseObject, error) {
-	switch err := h.Clusters.DeleteVersionImage(ctx, request.Version, request.Os); {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	switch err := h.Clusters.DeleteVersionImage(ctx, request.Version, request.Os, user); {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, &Error{Status: http.StatusNotFound, Detail: "The version has no such image"}
 	case errors.Is(err, store.ErrInUse):

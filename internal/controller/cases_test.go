@@ -84,7 +84,7 @@ func TestCreate(t *testing.T) {
 			*nodes[0].KubeletVersion != "v1.37.4" || !strings.HasPrefix(nodes[0].Name, "prod-cp-") {
 			t.Errorf("%v %+v", err, nodes)
 		}
-		if got := w.db.Events(t, id); !slices.Equal(got, []string{"ClusterCreated", "ClusterActive"}) {
+		if got := w.db.Events(t, id); !slices.Equal(got, []string{"ClusterCreated", "NodeReady", "ClusterActive"}) {
 			t.Errorf("events %v", got)
 		}
 		w.checkGroup(t, id, secured)
@@ -207,7 +207,7 @@ func TestSettingsForNewNodes(t *testing.T) {
 
 	for _, keys := range [][]string{{"ssh-ed25519 AAAA two", "ssh-ed25519 AAAA three"}, {}} {
 		before := len(versions())
-		if _, err := w.db.ChangeCluster(t.Context(), id, func(c *store.Cluster) { c.SSHAuthorizedKeys = keys }); err != nil {
+		if _, err := w.db.ChangeCluster(t.Context(), id, "admin@internal", func(c *store.Cluster) { c.SSHAuthorizedKeys = keys }); err != nil {
 			t.Fatal(err)
 		}
 		c := w.controller(t)
@@ -406,7 +406,7 @@ func TestFirstNode(t *testing.T) {
 	w.breaks = 1
 	id := w.cluster(t, "prod")
 	w.drive(t, id, openapi.ClusterStatusACTIVE)
-	if events := w.db.Events(t, id); !slices.Equal(events, []string{"ClusterCreated", "NodeBootstrapFailed", "InitNodeLost", "ClusterActive"}) {
+	if events := w.db.Events(t, id); !slices.Equal(events, []string{"ClusterCreated", "NodeBootstrapFailed", "InitNodeLost", "NodeReady", "ClusterActive"}) {
 		t.Errorf("events %v", events)
 	}
 

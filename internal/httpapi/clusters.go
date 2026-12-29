@@ -239,7 +239,11 @@ func settings(row *store.Cluster, keys *openapi.SSHAuthorizedKeys, tags *openapi
 
 // UpdateCluster changes the settings that can be changed. New SSH keys are for new nodes.
 func (h handlers) UpdateCluster(ctx context.Context, request openapi.UpdateClusterRequestObject) (openapi.UpdateClusterResponseObject, error) {
-	row, err := h.Clusters.ChangeCluster(ctx, request.ClusterID, func(row *store.Cluster) {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	row, err := h.Clusters.ChangeCluster(ctx, request.ClusterID, user, func(row *store.Cluster) {
 		settings(row, request.Body.SSHAuthorizedKeys, request.Body.Tags)
 		if request.Body.DeletionProtection != nil {
 			row.DeletionProtection = *request.Body.DeletionProtection

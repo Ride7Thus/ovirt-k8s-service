@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -63,7 +65,7 @@ func (s *Store) AddCluster(ctx context.Context, row *Cluster, user string) error
 
 // ChangeCluster changes the settings of a cluster a user may change. ErrClusterClosed: it is being
 // deleted.
-func (s *Store) ChangeCluster(ctx context.Context, id uuid.UUID, change func(*Cluster)) (*Cluster, error) {
+func (s *Store) ChangeCluster(ctx context.Context, id uuid.UUID, user string, change func(*Cluster)) (*Cluster, error) {
 	var row *Cluster
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
@@ -73,13 +75,41 @@ func (s *Store) ChangeCluster(ctx context.Context, id uuid.UUID, change func(*Cl
 		if row.Status == openapi.ClusterStatusDELETING {
 			return ErrClusterClosed
 		}
+		before := *row
 		change(row)
 		if err := tx.Model(row).Select("tags", "deletion_protection", "ssh_authorized_keys", "updated_at").Updates(*row).Error; err != nil {
 			return err
 		}
+		if changes := differences(&before, row); changes != "" {
+			if err := tx.Create(&Event{
+				ClusterID: id, Type: openapi.EventTypeNormal, Reason: "ClusterChanged", UserName: &user,
+				Message: "Settings were changed: " + changes,
+			}).Error; err != nil {
+				return err
+			}
+		}
 		return touch(tx, id)
 	})
 	return row, err
+}
+
+// differences tells users what ChangeCluster has changed, "" for nothing.
+func differences(before, after *Cluster) string {
+	var changes []string
+	if before.DeletionProtection != after.DeletionProtection {
+		state := "off"
+		if after.DeletionProtection {
+			state = "on"
+		}
+		changes = append(changes, "the deletion protection is "+state)
+	}
+	if !slices.Equal(before.SSHAuthorizedKeys, after.SSHAuthorizedKeys) {
+		changes = append(changes, "the SSH keys of new nodes")
+	}
+	if !maps.Equal(before.Tags, after.Tags) {
+		changes = append(changes, "the tags")
+	}
+	return strings.Join(changes, ", ")
 }
 
 // DeleteCluster marks a cluster for deletion; the controller does the rest. ErrProtected: it is not
@@ -111,7 +141,16 @@ func (s *Store) DeleteCluster(ctx context.Context, id uuid.UUID, user string) (*
 
 // RemoveCluster forgets a cluster, once nothing of it is left in the other services.
 func (s *Store) RemoveCluster(ctx context.Context, id uuid.UUID) error {
-	return s.db.WithContext(ctx).Where("status = ?", openapi.ClusterStatusDELETING).Delete(&Cluster{ID: id}).Error
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row := Cluster{ID: id}
+		result := tx.Clauses(clause.Returning{}).Where("status = ?", openapi.ClusterStatusDELETING).Delete(&row)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		// its own events are gone with it
+		return tellEngine(tx, EngineEvent{Severity: severityNormal, Message: "The cluster is deleted", OvirtClusterID: row.OvirtClusterID},
+			"Kubernetes cluster "+row.Name, "")
+	})
 }
 
 // SetClusterStatus moves a cluster from one status to another, with an event. It returns false when
@@ -134,6 +173,35 @@ func (s *Store) SetClusterStatus(ctx context.Context, id uuid.UUID, from, to ope
 // SetClusterFacts stores what the controller has found out about a cluster: the named columns.
 func (s *Store) SetClusterFacts(ctx context.Context, row *Cluster, columns ...string) error {
 	return s.db.WithContext(ctx).Model(row).Select(append(columns, "updated_at")).Updates(*row).Error
+}
+
+// SetClusterIssues stores what is wrong with a cluster, with an event for what is new and one when
+// nothing is left.
+func (s *Store) SetClusterIssues(ctx context.Context, row *Cluster, issues []openapi.HealthIssue) error {
+	before := row.Issues
+	// nil would be stored as NULL
+	row.Issues = append([]openapi.HealthIssue{}, issues...)
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(row).Select("issues", "updated_at").Updates(*row).Error; err != nil {
+			return err
+		}
+		for _, issue := range issues {
+			if slices.ContainsFunc(before, func(old openapi.HealthIssue) bool { return old.Code == issue.Code && old.Message == issue.Message }) {
+				continue
+			}
+			if err := tx.Create(&Event{
+				ClusterID: row.ID, Type: openapi.EventTypeWarning, Reason: string(issue.Code), Message: issue.Message,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		if len(issues) > 0 || len(before) == 0 {
+			return nil
+		}
+		return tx.Create(&Event{
+			ClusterID: row.ID, Type: openapi.EventTypeNormal, Reason: "ClusterHealthy", Message: "The cluster is healthy again",
+		}).Error
+	})
 }
 
 // SetAPISeen stores the first answer of the API of a cluster. ClaimNode sees it from then on.

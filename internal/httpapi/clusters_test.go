@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -203,7 +204,7 @@ func TestClusters(t *testing.T) {
 	contains(t, s.send(t, 202, remove, path, ""), "DELETING")
 	contains(t, s.send(t, 202, remove, path, ""), "DELETING")
 	contains(t, s.send(t, 409, patch, path, `{"tags":{}}`), "is being deleted")
-	if events := s.db.Events(t, c.ID); len(events) != 2 || events[1] != "ClusterDeleting" {
+	if events := s.db.Events(t, c.ID); !slices.Equal(events, []string{"ClusterCreated", "ClusterChanged", "ClusterChanged", "ClusterDeleting"}) {
 		t.Errorf("events %v", events)
 	}
 

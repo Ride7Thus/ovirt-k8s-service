@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/controller"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/enginelog"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/httpapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
@@ -144,10 +146,13 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 		"version": version.Version, "commit": version.Commit, "address": listener.Addr().String(),
 	}).Info("started")
 
-	work := func(ctx context.Context) { <-ctx.Done() }
+	work := []func(context.Context){func(ctx context.Context) { <-ctx.Done() }}
+	if services.Engine != nil {
+		work = append(work, (&enginelog.Sender{Store: database, Engine: services.Engine, Logger: logger}).Run)
+	}
 	if services.Autoscaling != nil && services.Engine != nil && services.OVN != nil {
-		work = controller.New(database, services.Autoscaling, services.Engine, services.OVN,
-			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes}, logger).Run
+		work = append(work, controller.New(database, services.Autoscaling, services.Engine, services.OVN,
+			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes}, logger).Run)
 	} else {
 		logger.Warn("nothing is done for the clusters: a service this one needs is not configured")
 	}
@@ -156,7 +161,13 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	go func() {
 		defer close(controllerDone)
 		lease := &store.Lease{Store: database, Logger: logger, Holder: holder(), TTL: leaseTTL}
-		lease.Run(controlling, work)
+		lease.Run(controlling, func(ctx context.Context) {
+			var all sync.WaitGroup
+			for _, run := range work {
+				all.Go(func() { run(ctx) })
+			}
+			all.Wait()
+		})
 	}()
 	// before the database is closed: the lease is given up in it
 	defer func() { stopController(); <-controllerDone }()

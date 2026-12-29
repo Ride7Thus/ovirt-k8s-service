@@ -39,9 +39,19 @@ type Engine struct {
 	vms       map[string]object
 	disks     map[string]object
 	transfers map[string]object
+	events    []Event
 }
 
 type object = map[string]any
+
+// Event is an external event the engine has.
+type Event struct {
+	Origin      string
+	CustomID    int `json:"custom_id"`
+	Severity    string
+	Description string
+	VM, Cluster struct{ ID string }
+}
 
 // account is a user who can sign in, "ovks@internal".
 type account struct {
@@ -95,6 +105,7 @@ func NewEngine(t testing.TB) *Engine {
 		"listUserPermissions": e.listUserPermissions,
 		"listRoles":           e.listRoles,
 		"addPermission":       e.addPermission,
+		"addEvent":            e.addEvent,
 		"getVnicProfile":      one(e.profiles),
 		"getNetwork":          one(e.networks),
 	}
@@ -347,4 +358,26 @@ func (e *Engine) addPermission(r *request) (int, any) {
 	}
 	a.system = append(a.system, body.Role.ID)
 	return http.StatusCreated, object{"id": uuid.NewString(), "role": object{"id": body.Role.ID}}
+}
+
+// addEvent does not ask whether the VM is there, as the engine.
+func (e *Engine) addEvent(r *request) (int, any) {
+	if !e.administrator(r) {
+		return fail(http.StatusForbidden, "User is not authorized to perform this action.")
+	}
+	event := decode[Event](r)
+	for _, had := range e.events {
+		if had.Origin == event.Origin && had.CustomID == event.CustomID {
+			return fail(http.StatusBadRequest, "[=Cannot add External Event. External Event with this custom id already exists.]")
+		}
+	}
+	e.events = append(e.events, event)
+	return http.StatusCreated, object{"id": strconv.Itoa(len(e.events))}
+}
+
+// Events returns the external events, in the order they came.
+func (e *Engine) Events() []Event {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.events)
 }

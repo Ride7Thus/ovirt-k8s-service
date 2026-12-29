@@ -188,6 +188,20 @@ type Event struct {
 	UserName   *string
 }
 
+// EngineEvent is an event the engine does not have yet.
+type EngineEvent struct {
+	ID int64 `gorm:"primaryKey"`
+	// CustomID stays when the event is sent again: the engine refuses one it has
+	CustomID int32
+	Time     time.Time `gorm:"default:now()"`
+	// Severity is one of the engine: normal, warning, error, alert
+	Severity string
+	Message  string
+	// VMID and OvirtClusterID are what it shows the event with
+	VMID           *uuid.UUID `gorm:"column:vm_id"`
+	OvirtClusterID *uuid.UUID
+}
+
 // serviceSecret is a secret of the service itself, see Store.ServiceSecret.
 type serviceSecret struct {
 	Name      string `gorm:"primaryKey"`

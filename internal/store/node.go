@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -333,10 +334,53 @@ func (s *Store) SetNodeFacts(ctx context.Context, node *Node, facts NodeFacts) e
 	if len(columns) == 0 {
 		return nil
 	}
-	return s.db.WithContext(ctx).Model(node).Updates(columns).Error
+	event := readiness(node, facts)
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(node).Updates(columns).Error; err != nil || event == nil {
+			return err
+		}
+		return tx.Create(event).Error
+	})
+}
+
+// readiness returns the event of a node that has become ready or is not any more, or nil. One that
+// leaves is not worth it: its deletion follows.
+func readiness(node *Node, facts NodeFacts) *Event {
+	if facts.Ready == nil || *facts.Ready == node.KubernetesReady {
+		return nil
+	}
+	vm := node.VMID.String()
+	if *facts.Ready {
+		return &Event{
+			ClusterID: node.ClusterID, Type: openapi.EventTypeNormal, Reason: "NodeReady", ResourceID: &vm,
+			Message: "The node " + node.Name + " is ready",
+		}
+	}
+	state := facts.LifecycleState
+	if state == nil {
+		state = node.LifecycleState
+	}
+	if strings.HasPrefix(deref(state), "Terminating") {
+		return nil
+	}
+	return &Event{
+		ClusterID: node.ClusterID, Type: openapi.EventTypeWarning, Reason: "NodeNotReady", ResourceID: &vm,
+		Message: "The node " + node.Name + " is not ready any more",
+	}
 }
 
 // RemoveNode forgets a node whose VM is gone. The one with the init role needs ReleaseInit.
 func (s *Store) RemoveNode(ctx context.Context, vm uuid.UUID) error {
-	return s.db.WithContext(ctx).Where("NOT is_init").Delete(&Node{VMID: vm}).Error
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		node := Node{VMID: vm}
+		result := tx.Clauses(clause.Returning{}).Where("NOT is_init").Delete(&node)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		id := vm.String()
+		return tx.Create(&Event{
+			ClusterID: node.ClusterID, Type: openapi.EventTypeNormal, Reason: "NodeDeleted", ResourceID: &id,
+			Message: "The node " + node.Name + " is deleted",
+		}).Error
+	})
 }

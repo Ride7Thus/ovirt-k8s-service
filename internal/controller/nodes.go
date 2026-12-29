@@ -312,8 +312,7 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 	errs := []error{err}
 	issues = append(issues, leaves...)
 	if !slices.EqualFunc(issues, p.cluster.Issues, func(a, b openapi.HealthIssue) bool { return a.Code == b.Code && a.Message == b.Message }) {
-		p.cluster.Issues = append([]openapi.HealthIssue{}, issues...)
-		if err := p.Store.SetClusterFacts(ctx, p.cluster, "issues"); err != nil {
+		if err := p.Store.SetClusterIssues(ctx, p.cluster, issues); err != nil {
 			return 0, err
 		}
 		p.log.WithError(failed).WithField("issues", len(issues)).Info("the health of the cluster has changed")

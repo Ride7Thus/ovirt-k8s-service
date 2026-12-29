@@ -68,6 +68,20 @@ func IsForbidden(err error) bool {
 	return hasStatus(err, http.StatusUnauthorized) || hasStatus(err, http.StatusForbidden)
 }
 
+// IsRefused tells whether the service will never carry out this request as it is. Not so when it did
+// not accept the token or is busy.
+func IsRefused(err error) bool {
+	refusal, ok := answered(err)
+	if !ok || refusal.Foreign || refusal.Status < http.StatusBadRequest || refusal.Status >= http.StatusInternalServerError {
+		return false
+	}
+	switch refusal.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	}
+	return true
+}
+
 func hasStatus(err error, status int) bool {
 	refusal, ok := answered(err)
 	return ok && !refusal.Foreign && refusal.Status == status

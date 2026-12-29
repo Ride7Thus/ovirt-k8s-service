@@ -254,7 +254,7 @@ func TestOperatingSystem(t *testing.T) {
 	debian := uuid.MustParse(w.engine.AddTemplate("debian"))
 	if err := w.db.PutVersionImage(t.Context(), &store.KubernetesVersionImage{
 		Version: "1.37", OS: "debian-13", Patch: "1.37.3", TemplateID: debian,
-	}); err != nil {
+	}, "admin@internal"); err != nil {
 		t.Fatal(err)
 	}
 	w.os = "debian-13"
@@ -537,7 +537,7 @@ func TestNodeSize(t *testing.T) {
 	f.active(t, g.ID)
 
 	// keys are for new nodes only
-	if _, err := f.db.ChangeCluster(t.Context(), f.id, func(c *store.Cluster) { c.SSHAuthorizedKeys = []string{} }); err != nil {
+	if _, err := f.db.ChangeCluster(t.Context(), f.id, "admin@internal", func(c *store.Cluster) { c.SSHAuthorizedKeys = []string{} }); err != nil {
 		t.Fatal(err)
 	}
 	f.forget()

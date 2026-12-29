@@ -31,7 +31,7 @@ type Clusters interface {
 	Cluster(ctx context.Context, id uuid.UUID) (*store.Cluster, error)
 	Clusters(ctx context.Context) ([]store.Cluster, error)
 	AddCluster(ctx context.Context, row *store.Cluster, user string) error
-	ChangeCluster(ctx context.Context, id uuid.UUID, change func(*store.Cluster)) (*store.Cluster, error)
+	ChangeCluster(ctx context.Context, id uuid.UUID, user string, change func(*store.Cluster)) (*store.Cluster, error)
 	DeleteCluster(ctx context.Context, id uuid.UUID, user string) (*store.Cluster, error)
 	ClusterSteps(ctx context.Context, clusters ...uuid.UUID) (map[uuid.UUID][]store.ClusterStep, error)
 	Resources(ctx context.Context, clusters ...uuid.UUID) ([]store.Resource, error)
@@ -48,11 +48,11 @@ type Clusters interface {
 
 	Versions(ctx context.Context) ([]store.KubernetesVersion, error)
 	Version(ctx context.Context, version string) (*store.KubernetesVersion, error)
-	AddVersion(ctx context.Context, row *store.KubernetesVersion) error
-	UpdateVersion(ctx context.Context, row *store.KubernetesVersion) error
-	DeleteVersion(ctx context.Context, version string) error
-	PutVersionImage(ctx context.Context, row *store.KubernetesVersionImage) error
-	DeleteVersionImage(ctx context.Context, version, os string) error
+	AddVersion(ctx context.Context, row *store.KubernetesVersion, user string) error
+	UpdateVersion(ctx context.Context, row *store.KubernetesVersion, user string) error
+	DeleteVersion(ctx context.Context, version, user string) error
+	PutVersionImage(ctx context.Context, row *store.KubernetesVersionImage, user string) error
+	DeleteVersionImage(ctx context.Context, version, os, user string) error
 }
 
 // Neighbours tells how the services are that this one works with.
