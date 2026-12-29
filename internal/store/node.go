@@ -27,6 +27,9 @@ const (
 	// ResourceNodesSecurityGroup is for all nodes, the other one for the control plane
 	ResourceNodesSecurityGroup        = "nodes-security-group"
 	ResourceControlPlaneSecurityGroup = "control-plane-security-group"
+	// ResourceDataDisk is the disk with the data of etcd. It goes from one control plane VM to the next
+	// one; only a cluster with a single control plane node has it.
+	ResourceDataDisk = "data-disk"
 )
 
 var (
@@ -85,8 +88,8 @@ type NodeClaim struct {
 type NodeTurn struct {
 	// Action is "" when the node has to wait
 	Action openapi.BootstrapAction
-	// InitVM has the init role the node waits for, while the API has never answered. The role can
-	// only move when this VM is deleted, see ReleaseInit.
+	// InitVM has the init role the node waits for. The role can only move when this VM is deleted, see
+	// ReleaseInit.
 	InitVM *uuid.UUID
 }
 
@@ -187,7 +190,9 @@ func decide(tx *gorm.DB, cluster *Cluster, node *Node) (NodeTurn, error) {
 		return NodeTurn{Action: openapi.BootstrapActionInit}, nil
 	}
 	if node.Role == openapi.NodeRoleWorker {
-		if cluster.APISeenAt == nil {
+		// while the control plane is replaced its API does not answer, and the kubelet of the new node
+		// must not be newer than it
+		if cluster.APISeenAt == nil || cluster.Status == openapi.ClusterStatusUPDATING {
 			return NodeTurn{}, nil
 		}
 		return NodeTurn{Action: openapi.BootstrapActionJoin}, nil
@@ -196,7 +201,11 @@ func decide(tx *gorm.DB, cluster *Cluster, node *Node) (NodeTurn, error) {
 	if err := tx.Where("cluster_id = ? AND role = ? AND vm_id <> ?", cluster.ID, node.Role, node.VMID).Find(&others).Error; err != nil {
 		return NodeTurn{}, err
 	}
-	if cluster.APISeenAt == nil {
+	moves, err := initMoves(tx, cluster)
+	if err != nil {
+		return NodeTurn{}, err
+	}
+	if moves {
 		for _, other := range others {
 			if other.IsInit {
 				return NodeTurn{InitVM: &other.VMID}, nil
@@ -219,12 +228,32 @@ func decide(tx *gorm.DB, cluster *Cluster, node *Node) (NodeTurn, error) {
 	return NodeTurn{Action: openapi.BootstrapActionJoinControlPlane}, nil
 }
 
-// ReleaseInit takes the init role from a VM that is deleted. It does nothing once the API of the
-// cluster has answered: a second `kubeadm init` would make a second cluster.
+// initMoves tells whether another VM may run `kubeadm init`. Once the API of the cluster has answered
+// that would make a second cluster, unless the new VM goes on with the data of the one before.
+func initMoves(tx *gorm.DB, cluster *Cluster) (bool, error) {
+	if cluster.APISeenAt == nil {
+		return true, nil
+	}
+	if cluster.ControlPlaneReplicas != 1 {
+		return false, nil
+	}
+	return hasDataDisk(tx, cluster.ID)
+}
+
+func hasDataDisk(tx *gorm.DB, cluster uuid.UUID) (bool, error) {
+	var disks int64
+	err := tx.Model(&Resource{}).Where("cluster_id = ? AND kind = ? AND external_id IS NOT NULL", cluster, ResourceDataDisk).Count(&disks).Error
+	return disks > 0, err
+}
+
+// ReleaseInit takes the init role from a VM that is deleted, if another one may have it.
 func (s *Store) ReleaseInit(ctx context.Context, cluster, vm uuid.UUID) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row, err := lockCluster(tx, cluster)
-		if err != nil || row.APISeenAt != nil {
+		if err != nil {
+			return err
+		}
+		if moves, err := initMoves(tx, row); err != nil || !moves {
 			return err
 		}
 		var node Node
@@ -236,15 +265,29 @@ func (s *Store) ReleaseInit(ctx context.Context, cluster, vm uuid.UUID) error {
 			return err
 		}
 		id := vm.String()
-		if err := tx.Create(&Event{
+		event := Event{
 			ClusterID: cluster, Type: openapi.EventTypeWarning, Reason: "InitNodeLost", ResourceID: &id,
 			Message: "The VM of " + node.Name + ", the first control plane node, was deleted before the API of the cluster " +
 				"came up. Another one starts the cluster",
-		}).Error; err != nil {
+		}
+		if row.APISeenAt != nil {
+			event.Reason, event.Message = "ControlPlaneReplaced", "The control plane VM "+node.Name+" is deleted. Another one goes on with the data of the cluster"
+			if row.Status == openapi.ClusterStatusUPDATING {
+				event.Type = openapi.EventTypeNormal
+			}
+		}
+		if err := tx.Create(&event).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&node).Error
 	})
+}
+
+// SetNodeWaits stores what a node waits for before it gets its configuration.
+func (s *Store) SetNodeWaits(ctx context.Context, vm uuid.UUID, message string) error {
+	return s.db.WithContext(ctx).Model(&Node{VMID: vm}).
+		Where("bootstrap_state = ? AND bootstrap_message IS DISTINCT FROM ?", openapi.NodeBootstrapStateIssued, message).
+		Update("bootstrap_message", message).Error
 }
 
 // NodeReport is how far a node is.

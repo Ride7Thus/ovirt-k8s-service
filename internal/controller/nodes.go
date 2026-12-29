@@ -94,6 +94,8 @@ func (p *pass) controlPlaneInit(ctx context.Context) error {
 	switch {
 	case !there:
 		return waitFor("The VM of %s was deleted; another one takes its place", first.Name)
+	case leaving(vm):
+		return waitFor("The VM of %s is being deleted; another one takes its place", first.Name)
 	case first.BootstrapState == openapi.NodeBootstrapStateFailed:
 		if waiting(vm) {
 			if err := p.complete(ctx, vm.InstanceID, autoscaling.InstanceLifecycleActionResultResultABANDON); err != nil {
@@ -163,7 +165,9 @@ func (p *pass) clusterNetwork(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for name, manifest := range map[string][]byte{"the network of the pods": addons.Network, "the rights of the users": addons.Access} {
+	for name, manifest := range map[string][]byte{
+		"the images of kube-proxy and CoreDNS": addons.System, "the network of the pods": addons.Network, "the rights of the users": addons.Access,
+	} {
 		if err := api.Apply(ctx, manifest); err != nil {
 			return &waitError{"The cluster does not take " + name, err}
 		}
@@ -302,13 +306,15 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 	if failed != nil {
 		api = nil
 		p.log.WithError(failed).Debug("the API of the cluster does not answer")
+	}
+	if failed != nil && (p.cluster.Status != openapi.ClusterStatusUPDATING || p.overdue()) {
 		issues = append(issues, openapi.HealthIssue{
 			Code: openapi.HealthIssueCodeAPIUnreachable, Message: "The API of the cluster does not answer at " + *p.cluster.Endpoint,
 			ResourceIds: []string{},
 		})
 	}
 
-	leaves, err := p.lookAtControlPlane(ctx, api, seen)
+	leaves, waits, err := p.lookAtControlPlane(ctx, api, seen)
 	errs := []error{err}
 	issues = append(issues, leaves...)
 	if !slices.EqualFunc(issues, p.cluster.Issues, func(a, b openapi.HealthIssue) bool { return a.Code == b.Code && a.Message == b.Message }) {
@@ -337,7 +343,11 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 		}
 	}
 	errs = append(errs, p.sweep(ctx, api, seen, nodes, known))
-	_, _, err = p.refresh(ctx, p.controlPlane())
+	if p.cluster.Status == openapi.ClusterStatusUPDATING {
+		err = p.upgrade(ctx, api, waits)
+	} else {
+		_, _, err = p.refresh(ctx, p.controlPlane())
+	}
 	errs = append(errs, err)
 	if p.busy {
 		return p.soon, errors.Join(errs...)
@@ -345,21 +355,29 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 	return later, errors.Join(errs...)
 }
 
-// lookAtControlPlane keeps the only VM with the data of the cluster: ovirt-autoscaling may want to
-// replace it, because it is down for one, and a hook can only delay that.
-func (p *pass) lookAtControlPlane(ctx context.Context, api Kubernetes, seen []kube.Node) ([]openapi.HealthIssue, error) {
+// lookAtControlPlane sees the control plane through when ovirt-autoscaling replaces its VM, because it is
+// down for one, and returns what that waits for. Without a data disk the VM has all data of the
+// cluster: then it is kept, and a hook can only delay its end.
+func (p *pass) lookAtControlPlane(ctx context.Context, api Kubernetes, seen []kube.Node) ([]openapi.HealthIssue, string, error) {
 	instances, err := p.instances(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	nodes, err := p.controlPlaneNodes(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if api != nil {
 		if _, err := p.observe(ctx, api, seen, nodes, instances); err != nil {
-			return nil, err
+			return nil, "", err
 		}
+	}
+	if p.movable() {
+		waits, err := p.replace(ctx, instances)
+		if issue := p.controlPlaneIssue(waits); issue != nil {
+			return []openapi.HealthIssue{*issue}, waits, err
+		}
+		return nil, waits, err
 	}
 	var issues []openapi.HealthIssue
 	for id, vm := range instances {
@@ -380,10 +398,10 @@ func (p *pass) lookAtControlPlane(ctx context.Context, api Kubernetes, seen []ku
 			err = p.extend(ctx, action)
 		}
 		if err != nil {
-			return issues, err
+			return issues, "", err
 		}
 	}
-	return issues, nil
+	return issues, "", nil
 }
 
 // keep leaves the VMs of a cluster whose creation has failed as they are, for whoever looks for the

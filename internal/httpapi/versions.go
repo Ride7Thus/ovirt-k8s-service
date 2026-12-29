@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/bootstrap"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 )
 
@@ -69,6 +70,9 @@ func (h handlers) CreateKubernetesVersion(ctx context.Context, request openapi.C
 	user, err := caller(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if err := bootstrap.CheckVersion(request.Body.Version); err != nil {
+		return nil, invalid("version", err.Error())
 	}
 	if err := h.checkTemplate(ctx, request.Body.TemplateID); err != nil {
 		return nil, err

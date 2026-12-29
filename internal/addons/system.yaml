@@ -1,0 +1,27 @@
+# What kubeadm has set up runs from the image of the node it is on: the nodes have different ones while a
+# cluster is upgraded, and cannot download another. node-image/provision.sh gives the images these names.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kube-proxy
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: kube-proxy
+          image: ovks.internal/kube-proxy:node
+          imagePullPolicy: Never
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coredns
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: coredns
+          image: ovks.internal/coredns:node
+          imagePullPolicy: Never

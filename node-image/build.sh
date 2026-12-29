@@ -10,6 +10,7 @@ os=$3
 here=node-image
 [ -f "$here/os/$os" ] || { echo "OS is one of: $(cd $here/os && echo *)" >&2; exit 1; }
 . $here/versions
+kubernetes=${KUBERNETES:-$kubernetes}
 # shellcheck source=/dev/null
 . "$here/os/$os"
 out=dist/ovks-node-$kubernetes-$os.x86_64
@@ -26,7 +27,8 @@ if ! echo "${base_sum#*:}  $file" | "${base_sum%%:*}sum" -c -s 2>/dev/null; then
 fi
 
 mkdir "$work/seed"
-cp -r $here/files "$here/files-$family" $here/versions $here/provision.sh "$here/$family.sh" "$work/seed"
+cp -r $here/files "$here/files-$family" $here/provision.sh "$here/$family.sh" "$work/seed"
+printf 'kubernetes=%s\ncontainerd=%s\n' "$kubernetes" "$containerd" > "$work/seed/versions"
 { echo "os=$os"; cat "$here/os/$os"; } > "$work/seed/os"
 case $family in
     el) cp dist/rpmbuild/RPMS/x86_64/ovirt-k8s-service-node-*.rpm "$work/seed/ovks-node.rpm" ;;

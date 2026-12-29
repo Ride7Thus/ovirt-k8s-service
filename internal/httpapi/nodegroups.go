@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -13,7 +14,11 @@ import (
 )
 
 func nodeGroupError(err error) error {
+	var limit *store.LimitError
 	switch {
+	case errors.As(err, &limit):
+		return invalid("scaling.max_size", fmt.Sprintf("must be at most %d: a cluster with one control plane node can have %d workers, "+
+			"counted by the max_size of all its node groups", limit.Left, limit.Max))
 	case errors.Is(err, store.ErrNotFound):
 		return &Error{Status: http.StatusNotFound, Detail: "Node group not found"}
 	case errors.Is(err, store.ErrGroupClosed):
@@ -219,6 +224,9 @@ func (h handlers) UpgradeNodeGroup(ctx context.Context, request openapi.UpgradeN
 	row, err := h.Clusters.UpgradeNodeGroup(ctx, request.NodeGroupID, user)
 	if errors.Is(err, store.ErrNoImage) {
 		return nil, &Error{Status: http.StatusConflict, Detail: "The Kubernetes version of the cluster has no image of the operating system of the node group"}
+	}
+	if errors.Is(err, store.ErrUpdating) {
+		return nil, &Error{Status: http.StatusConflict, Detail: "The control plane is being upgraded: the node groups come after it"}
 	}
 	if err != nil {
 		return nil, nodeGroupError(err)

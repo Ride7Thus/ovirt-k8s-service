@@ -437,7 +437,10 @@ type AutoscalingMessage struct {
 // BootstrapConfig defines model for BootstrapConfig.
 type BootstrapConfig struct {
 	Action BootstrapAction `json:"action"`
-	Files  []BootstrapFile `json:"files"`
+
+	// DataDisk A disk of the VM to mount before kubeadm runs. The data on it is of the cluster, not of the VM.
+	DataDisk *DataDisk       `json:"data_disk,omitempty"`
+	Files    []BootstrapFile `json:"files"`
 
 	// Hosts Entries of /etc/hosts, to be there before kubeadm runs
 	Hosts []HostsEntry `json:"hosts"`
@@ -503,7 +506,7 @@ type Cluster struct {
 	Os             NodeOs              `json:"os"`
 	OvirtClusterID *openapi_types.UUID `json:"ovirt_cluster_id"`
 
-	// PlatformVersion The release the control plane runs, e.g. 1.37.5
+	// PlatformVersion The release the control plane runs, e.g. 1.37.5; while it is `UPDATING`, the one it gets
 	PlatformVersion *string `json:"platform_version"`
 
 	// Progress Every step of the creation, in order
@@ -529,6 +532,9 @@ type Cluster struct {
 	// Tags Keys of 1 to 128 characters; `ovks:` is reserved for the service
 	Tags      Tags      `json:"tags"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// UpgradeAvailable The catalog has another image for the version and the operating system of the control plane
+	UpgradeAvailable bool `json:"upgrade_available"`
 }
 
 // ClusterCreate defines model for ClusterCreate.
@@ -600,8 +606,11 @@ type ClusterNetworkCreate struct {
 // ClusterResources The objects of the cluster in the other services; null until they are created
 type ClusterResources struct {
 	AutoscalingGroupID *string `json:"autoscaling_group_id"`
-	FloatingIPID       *string `json:"floating_ip_id"`
-	LoadBalancerID     *string `json:"load_balancer_id"`
+
+	// DataDiskID The disk of the engine with all data of the cluster (etcd); it outlives the control plane VM
+	DataDiskID     *string `json:"data_disk_id"`
+	FloatingIPID   *string `json:"floating_ip_id"`
+	LoadBalancerID *string `json:"load_balancer_id"`
 }
 
 // ClusterStatus - `CREATING`: `progress` tells the step
@@ -646,6 +655,14 @@ type ClusterUpdate struct {
 	Tags *Tags `json:"tags,omitempty"`
 }
 
+// ClusterUpgrade defines model for ClusterUpgrade.
+type ClusterUpgrade struct {
+	// KubernetesVersion A minor version of Kubernetes
+	//
+	// Example: 1.37
+	KubernetesVersion *MinorVersion `json:"kubernetes_version,omitempty"`
+}
+
 // ControlPlane defines model for ControlPlane.
 type ControlPlane struct {
 	CPU        int32                `json:"cpu"`
@@ -674,6 +691,20 @@ type ControlPlaneReplicas = int32
 type ControllerInfo struct {
 	// Healthy A controller is active and works through the clusters
 	Healthy bool `json:"healthy"`
+}
+
+// DataDisk A disk of the VM to mount before kubeadm runs. The data on it is of the cluster, not of the VM.
+type DataDisk struct {
+	// ID The serial number of the disk
+	ID openapi_types.UUID `json:"id"`
+
+	// MayBeEmpty Whether it is a new cluster. If not, a disk without data must not be used.
+	MayBeEmpty bool `json:"may_be_empty"`
+
+	// Path Where it is mounted
+	//
+	// Example: /var/lib/etcd
+	Path string `json:"path"`
 }
 
 // Dependency defines model for Dependency.
@@ -744,7 +775,13 @@ type Info struct {
 	ControlPlaneReplicas []ControlPlaneReplicas `json:"control_plane_replicas"`
 	Controller           ControllerInfo         `json:"controller"`
 	Dependencies         []Dependency           `json:"dependencies"`
-	Version              string                 `json:"version"`
+
+	// KubernetesVersions The minor versions this version of the service supports. The catalog takes no others
+	KubernetesVersions []MinorVersion `json:"kubernetes_versions"`
+
+	// ThinClusterMaxNodes How many workers a cluster with one control plane node can have: the `max_size` of its node groups together. A larger one is refused with 422
+	ThinClusterMaxNodes int32  `json:"thin_cluster_max_nodes"`
+	Version             string `json:"version"`
 }
 
 // Kubeconfig defines model for Kubeconfig.
@@ -1201,6 +1238,9 @@ type CreateKubeconfigJSONRequestBody = KubeconfigRequest
 // CreateNodeGroupJSONRequestBody defines body for CreateNodeGroup for application/json ContentType.
 type CreateNodeGroupJSONRequestBody = NodeGroupCreate
 
+// UpgradeClusterJSONRequestBody defines body for UpgradeCluster for application/json ContentType.
+type UpgradeClusterJSONRequestBody = ClusterUpgrade
+
 // CreateKubernetesVersionJSONRequestBody defines body for CreateKubernetesVersion for application/json ContentType.
 type CreateKubernetesVersionJSONRequestBody = KubernetesVersionCreate
 
@@ -1278,6 +1318,9 @@ type ServerInterface interface {
 	// ListNodes The nodes of a cluster, control plane and workers
 	// (GET /v1/clusters/{cluster_id}/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// UpgradeCluster Upgrade the control plane of a cluster
+	// (POST /v1/clusters/{cluster_id}/upgrade)
+	UpgradeCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// GetInfo The service and the services it depends on
 	// (GET /v1/info)
 	GetInfo(w http.ResponseWriter, r *http.Request)
@@ -1883,6 +1926,32 @@ func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// UpgradeCluster operation middleware
+func (siw *ServerInterfaceWrapper) UpgradeCluster(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpgradeCluster(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetInfo operation middleware
 func (siw *ServerInterfaceWrapper) GetInfo(w http.ResponseWriter, r *http.Request) {
 
@@ -2341,6 +2410,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/clusters/{cluster_id}", wrapper.DeleteCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}", wrapper.GetCluster)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/v1/clusters/{cluster_id}", wrapper.UpdateCluster)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/upgrade", wrapper.UpgradeCluster)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/kubeconfig", wrapper.CreateKubeconfig)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/events", wrapper.ListEvents)
@@ -4426,6 +4496,116 @@ func (response ListNodesdefaultJSONResponse) VisitListNodesResponse(w http.Respo
 	return err
 }
 
+type UpgradeClusterRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+	Body      *UpgradeClusterJSONRequestBody
+}
+
+type UpgradeClusterResponseObject interface {
+	VisitUpgradeClusterResponse(w http.ResponseWriter) error
+}
+
+type UpgradeCluster200JSONResponse Cluster
+
+func (response UpgradeCluster200JSONResponse) VisitUpgradeClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeCluster401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response UpgradeCluster401JSONResponse) VisitUpgradeClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeCluster403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response UpgradeCluster403JSONResponse) VisitUpgradeClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeCluster404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpgradeCluster404JSONResponse) VisitUpgradeClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeCluster409JSONResponse struct{ ConflictJSONResponse }
+
+func (response UpgradeCluster409JSONResponse) VisitUpgradeClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeCluster422JSONResponse struct{ InvalidJSONResponse }
+
+func (response UpgradeCluster422JSONResponse) VisitUpgradeClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpgradeClusterdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response UpgradeClusterdefaultJSONResponse) VisitUpgradeClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetInfoRequestObject struct {
 }
 
@@ -5771,6 +5951,9 @@ type StrictServerInterface interface {
 	// ListNodes The nodes of a cluster, control plane and workers
 	// (GET /v1/clusters/{cluster_id}/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
+	// UpgradeCluster Upgrade the control plane of a cluster
+	// (POST /v1/clusters/{cluster_id}/upgrade)
+	UpgradeCluster(ctx context.Context, request UpgradeClusterRequestObject) (UpgradeClusterResponseObject, error)
 	// GetInfo The service and the services it depends on
 	// (GET /v1/info)
 	GetInfo(ctx context.Context, request GetInfoRequestObject) (GetInfoResponseObject, error)
@@ -6429,6 +6612,39 @@ func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request, clust
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListNodesResponseObject); ok {
 		if err := validResponse.VisitListNodesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpgradeCluster operation middleware
+func (sh *strictHandler) UpgradeCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request UpgradeClusterRequestObject
+
+	request.ClusterID = clusterID
+
+	var body UpgradeClusterJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpgradeCluster(ctx, request.(UpgradeClusterRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpgradeCluster")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpgradeClusterResponseObject); ok {
+		if err := validResponse.VisitUpgradeClusterResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

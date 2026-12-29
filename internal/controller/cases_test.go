@@ -76,7 +76,7 @@ func TestCreate(t *testing.T) {
 			t.Fatalf("%+v", row)
 		}
 		api := w.api(*row.Endpoint)
-		if len(api.applied) != 2 || !slices.Contains(api.applied, string(addons.Access)) || len(api.revoked) != 1 {
+		if len(api.applied) != 3 || !slices.Contains(api.applied, string(addons.System)) || !slices.Contains(api.applied, string(addons.Access)) || len(api.revoked) != 1 {
 			t.Errorf("%d manifests, %d tokens taken back", len(api.applied), len(api.revoked))
 		}
 		nodes, err := w.db.Nodes(t.Context(), id)
@@ -317,7 +317,9 @@ func TestDeletionWaits(t *testing.T) {
 	for range 3 {
 		w.autoscaling.Pass()
 	}
-	_ = w.pass(t, c, id)
+	for range 3 { // the data disk and the launch templates
+		_ = w.pass(t, c, id)
+	}
 	if err := w.pass(t, c, id); err == nil || !strings.Contains(text(w.row(t, id).StatusReason), "answered 503") {
 		t.Errorf("%v: %q", err, text(w.row(t, id).StatusReason))
 	}

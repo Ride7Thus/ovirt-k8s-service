@@ -39,7 +39,7 @@ type machines struct {
 	// name of the objects, naming of the VMs
 	name, naming string
 	step         openapi.ClusterStepName
-	// template is the image; uuid.Nil for the control plane, which keeps the one it was made with
+	// template is the image; uuid.Nil for a control plane that does not have one yet
 	template uuid.UUID
 
 	cpu, memory, disk int32
@@ -54,7 +54,7 @@ type machines struct {
 
 func (p *pass) controlPlane() machines {
 	c := p.cluster
-	return machines{
+	m := machines{
 		name: p.name("control-plane"), naming: c.Name + "-cp", step: openapi.ClusterStepNameControlPlaneGroup,
 		cpu: c.ControlPlaneCPU, memory: c.ControlPlaneMemoryGB, disk: c.ControlPlaneDiskSizeGB,
 		profile: c.VnicProfileID, ovirtCluster: c.OvirtClusterID,
@@ -62,6 +62,14 @@ func (p *pass) controlPlane() machines {
 		policy:         autoscaling.InstanceMaintenancePolicy{MinHealthyPercentage: 100, MaxHealthyPercentage: 120},
 		securityGroups: []string{store.ResourceNodesSecurityGroup, store.ResourceControlPlaneSecurityGroup},
 	}
+	if c.TemplateID != nil {
+		m.template = *c.TemplateID
+	}
+	if c.ControlPlaneReplicas == 1 {
+		// the next one waits for the data disk, which the old one has as long as it is there
+		m.policy = autoscaling.InstanceMaintenancePolicy{MinHealthyPercentage: 0, MaxHealthyPercentage: 100}
+	}
+	return m
 }
 
 func (m machines) groupID() *uuid.UUID {
@@ -81,6 +89,11 @@ func (p *pass) ensureMachines(ctx context.Context, m machines) (uuid.UUID, error
 	template, err := p.launchTemplate(ctx, m)
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if m.group == nil && p.cluster.ControlPlaneReplicas == 1 {
+		if err := p.dataDisk(ctx); err != nil {
+			return uuid.Nil, err
+		}
 	}
 	id, err := p.ensure(ctx, object{
 		kind: store.ResourceAutoscalingGroup, group: m.groupID(), name: m.name, step: m.step,
@@ -254,8 +267,8 @@ func (p *pass) controlPlaneImage(ctx context.Context) (uuid.UUID, error) {
 		return uuid.Nil, fmt.Errorf("the image of Kubernetes %s with %s: %w", version.Version, p.cluster.OS, store.ErrNotFound)
 	}
 	// before the template: the nodes are told the version, and must have its image
-	p.cluster.PlatformVersion = &image.Patch
-	return image.TemplateID, p.Store.SetClusterFacts(ctx, p.cluster, "platform_version")
+	p.cluster.PlatformVersion, p.cluster.TemplateID = &image.Patch, &image.TemplateID
+	return image.TemplateID, p.Store.SetClusterFacts(ctx, p.cluster, "platform_version", "template_id")
 }
 
 // refresh gives new VMs the settings that have changed; the running ones stay as they are. It

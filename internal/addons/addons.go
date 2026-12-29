@@ -12,6 +12,12 @@ import (
 //go:embed cilium.yaml
 var Network []byte
 
+// System makes every node run the kube-proxy and the CoreDNS of its own image. It changes what kubeadm
+// has made: without that the API refuses it.
+//
+//go:embed system.yaml
+var System []byte
+
 // Autoscaler gives the cluster-autoscaler of this service its rights, the ones of its release. It is
 // applied where a node group has autoscaling.
 //

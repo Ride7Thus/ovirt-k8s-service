@@ -125,6 +125,11 @@ func (s *Service) Bootstrap(ctx context.Context, vm uuid.UUID, key, token secret
 		return nil, err
 	}
 
+	if p.action == openapi.BootstrapActionInit {
+		if p.disk, err = s.dataDisk(ctx, cluster, vm); err != nil {
+			return nil, err
+		}
+	}
 	if p.bundle, err = pki.Load(ctx, s.Store, cluster.ID); err != nil {
 		return nil, fmt.Errorf("the certificate authorities of the cluster %s: %w", cluster.ID, err)
 	}

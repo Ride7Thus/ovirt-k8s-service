@@ -45,6 +45,10 @@ type Store struct {
 	db     *gorm.DB
 	schema string
 	keys   *seal.Keys
+
+	// ThinClusterMax is how many workers a cluster with one control plane node can have; 0: any number.
+	// To be set before the first use
+	ThinClusterMax int32
 }
 
 // Open connects to the database. The tables are in a schema of their own, so that the database

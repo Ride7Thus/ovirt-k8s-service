@@ -153,6 +153,8 @@ type ProviderOVN struct {
 type Nodes struct {
 	// DrainTimeout is how long the pods of a node that leaves have for moving
 	DrainTimeout time.Duration
+	// ThinClusterMax is how many workers a cluster with one control plane node can have
+	ThinClusterMax int32
 }
 
 // Volumes are the persistent volumes of the clusters.
@@ -290,6 +292,14 @@ var settings = map[string]setter{
 		c.Nodes.DrainTimeout = time.Duration(seconds) * time.Second
 		return nil
 	},
+	"nodes/thin-cluster-max": func(c *Config, v string) error {
+		number, err := strconv.ParseInt(v, 10, 32)
+		if err != nil || number < 1 || number > 1000 {
+			return errors.New("must be a number of nodes, 1..1000")
+		}
+		c.Nodes.ThinClusterMax = int32(number)
+		return nil
+	},
 	"volumes/storage-domains": func(c *Config, v string) error {
 		c.Volumes.StorageDomains = nil
 		for name := range strings.SplitSeq(v, ",") {
@@ -343,7 +353,7 @@ func defaults() *Config {
 		Autoscaling: Autoscaling{NotificationCAFile: "/run/ovirt-autoscaling/ca.pem"},
 		Database:    Database{Schema: "ovirt_k8s_service", SecretKeyFile: filepath.Join(DefaultPKIDir, "keys", "secret.key")},
 		Logging:     Logging{Level: "info"},
-		Nodes:       Nodes{DrainTimeout: 15 * time.Minute},
+		Nodes:       Nodes{DrainTimeout: 15 * time.Minute, ThinClusterMax: 10},
 		Autoscaler:  Autoscaler{Program: "/usr/libexec/ovirt-k8s-service/cluster-autoscaler", ScaleDownAfter: 10 * time.Minute},
 	}
 }

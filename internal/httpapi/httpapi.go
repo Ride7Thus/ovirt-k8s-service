@@ -40,6 +40,7 @@ type Clusters interface {
 	AddNodeGroup(ctx context.Context, row *store.NodeGroup, user string) error
 	ChangeNodeGroup(ctx context.Context, id uuid.UUID, user string, change func(*store.NodeGroup) error) (*store.NodeGroup, error)
 	UpgradeNodeGroup(ctx context.Context, id uuid.UUID, user string) (*store.NodeGroup, error)
+	UpgradeCluster(ctx context.Context, id uuid.UUID, version, user string) (*store.Cluster, error)
 	DeleteNodeGroup(ctx context.Context, id uuid.UUID, user string, now bool) (*store.NodeGroup, error)
 	// TouchGroup has the controller look at the cluster of a group of ovirt-autoscaling now
 	TouchGroup(ctx context.Context, group uuid.UUID) (bool, error)
@@ -78,6 +79,8 @@ type Options struct {
 	ControllerActive func(context.Context) (bool, error)
 	// Clusters is where the clusters are kept
 	Clusters Clusters
+	// ThinClusterMax is how many workers a cluster with one control plane node can have
+	ThinClusterMax int32
 	// Neighbours are the services this one works with
 	Neighbours Neighbours
 	// Nodes answers the VMs of the clusters; nil when a service it needs is not configured

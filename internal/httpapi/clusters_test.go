@@ -108,7 +108,14 @@ func TestVersions(t *testing.T) {
 	contains(t, s.send(t, 422, post, versions, body("1.37", uuid.NewString())), `"field":"template_id"`, "does not exist")
 	contains(t, s.send(t, 201, post, versions, body("1.37", template)), `"status":"available"`)
 	contains(t, s.send(t, 409, post, versions, body("1.37", template)), "in the catalog already")
-	s.send(t, 201, post, versions, body("1.9", template))
+	contains(t, s.send(t, 422, post, versions, body("1.99", template)), `"field":"version"`, "does not support Kubernetes 1.99, only 1.36, 1.37")
+	// from a service that had it
+	if err := s.db.AddVersion(t.Context(), &store.KubernetesVersion{
+		Version: "1.9", Status: openapi.KubernetesVersionStatusDeprecated, DefaultOS: "rocky-9",
+		Images: []store.KubernetesVersionImage{{OS: "rocky-9", Patch: "1.9.4", TemplateID: uuid.New()}},
+	}, "admin@internal"); err != nil {
+		t.Fatal(err)
+	}
 	if got := s.send(t, 200, get, versions, ""); strings.Index(got, `"1.9"`) > strings.Index(got, `"1.37"`) {
 		t.Errorf("1.9 after 1.37: %s", got)
 	}
@@ -128,7 +135,7 @@ func TestVersions(t *testing.T) {
 	contains(t, s.send(t, 404, remove, versions+"/1.37/images/debian-13", ""), "no such image")
 	contains(t, s.send(t, 200, get, versions+"/1.37", ""), `"images":[{"os":"rocky-9"`)
 	s.engine.Fail("getTemplate", fake.Status(http.StatusServiceUnavailable))
-	contains(t, s.send(t, 502, post, versions, body("1.38", template)), "answered 503")
+	contains(t, s.send(t, 502, post, versions, body("1.36", template)), "answered 503")
 
 	s.db.AddCluster(t, "prod")
 	contains(t, s.send(t, 409, remove, versions+"/1.37", ""), "A cluster has this version")
@@ -195,6 +202,25 @@ func TestClusters(t *testing.T) {
 		contains(t, s.send(t, 200, get, where, ""), `"load_balancer_id":"lb-id"`, group, `"floating_ip_id":null`,
 			`"node_groups":1`, `"nodes_desired":3`, `"nodes_ready":1`)
 	}
+
+	upgrade, disk := path+"/upgrade", uuid.NewString()
+	contains(t, s.send(t, 409, post, upgrade, "{}"), "is not active")
+	row, err := s.db.Cluster(t.Context(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := uuid.New()
+	row.Status, row.TemplateID, row.PlatformVersion = openapi.ClusterStatusACTIVE, &old, new("1.37.3")
+	s.db.Save(t, row)
+	contains(t, s.send(t, 409, post, upgrade, "{}"), "no data disk")
+	s.db.Insert(t, &store.Resource{ClusterID: c.ID, Kind: store.ResourceDataDisk, Name: "x", ExternalID: &disk, Step: "x"})
+	contains(t, s.send(t, 200, get, path, ""), `"data_disk_id":"`+disk, `"upgrade_available":true`)
+	contains(t, s.send(t, 422, post, upgrade, `{"kubernetes_version":"1.39"}`), `"field":"kubernetes_version"`, "one at a time")
+	contains(t, s.send(t, 422, post, upgrade, `{"kubernetes_version":"new"}`), "kubernetes_version")
+	contains(t, s.send(t, 200, post, upgrade, "{}"), `"status":"UPDATING"`, `"platform_version":"1.37.4"`, `"upgrade_available":false`)
+	contains(t, s.send(t, 409, post, upgrade, "{}"), "is being upgraded")
+	s.send(t, 404, post, clustersPath+"/"+uuid.NewString()+"/upgrade", "{}")
+
 	contains(t, s.send(t, 200, get, path+"/nodes", ""), `"role":"control-plane"`, `"kubernetes_ready":true`)
 	contains(t, s.send(t, 200, get, path+"/events", ""), "ClusterCreated", `"user":"admin@internal"`)
 
@@ -204,7 +230,7 @@ func TestClusters(t *testing.T) {
 	contains(t, s.send(t, 202, remove, path, ""), "DELETING")
 	contains(t, s.send(t, 202, remove, path, ""), "DELETING")
 	contains(t, s.send(t, 409, patch, path, `{"tags":{}}`), "is being deleted")
-	if events := s.db.Events(t, c.ID); !slices.Equal(events, []string{"ClusterCreated", "ClusterChanged", "ClusterChanged", "ClusterDeleting"}) {
+	if events := s.db.Events(t, c.ID); !slices.Equal(events, []string{"ClusterCreated", "ClusterUpgrade", "ClusterChanged", "ClusterChanged", "ClusterDeleting"}) {
 		t.Errorf("events %v", events)
 	}
 

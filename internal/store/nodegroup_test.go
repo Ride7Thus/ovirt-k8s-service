@@ -271,3 +271,63 @@ func TestAutoscaling(t *testing.T) {
 		t.Errorf("%q", told)
 	}
 }
+
+func TestThinClusterMax(t *testing.T) {
+	t.Parallel()
+	s := migrated(t)
+	s.ThinClusterMax = 5
+	ctx, id := t.Context(), s.addCluster(t, "prod")
+	add := func(cluster uuid.UUID, name string, size int32) (*NodeGroup, error) {
+		row := &NodeGroup{ClusterID: cluster, Name: name, MaxSize: size}
+		return row, s.AddNodeGroup(ctx, row, "x")
+	}
+	grow := func(g *NodeGroup, size int32) error {
+		_, err := s.ChangeNodeGroup(ctx, g.ID, "x", func(g *NodeGroup) error { g.MaxSize = size; return nil })
+		return err
+	}
+	refused := func(err error, left int32) {
+		t.Helper()
+		var limit *LimitError
+		if !errors.As(err, &limit) || limit.Left != left || limit.Max != s.ThinClusterMax {
+			t.Errorf("not refused with %d left: %v", left, err)
+		}
+	}
+	first, err := add(id, "first", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = add(id, "second", 3)
+	refused(err, 2)
+	second, err := add(id, "second", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(grow(first, 4), 3)
+	if _, err := add(s.addCluster(t, "other"), "first", 5); err != nil {
+		t.Errorf("another cluster: %v", err)
+	}
+
+	// what exists stays when the administrator lowers it, and may shrink
+	s.ThinClusterMax = 1
+	if _, err := s.ChangeNodeGroup(ctx, first.ID, "x", func(g *NodeGroup) error { g.CPU = 2; return nil }); err != nil {
+		t.Error(err)
+	}
+	if err := grow(first, 2); err != nil {
+		t.Error(err)
+	}
+	refused(grow(first, 3), 0)
+
+	// a group that goes makes room
+	s.ThinClusterMax = 5
+	s.insert(t, &Resource{ClusterID: id, NodeGroupID: &second.ID, Kind: ResourceAutoscalingGroup, Name: "x", ExternalID: new("x"), Step: "x"})
+	if row, err := s.DeleteNodeGroup(ctx, second.ID, "x", false); err != nil || row.Status != openapi.NodeGroupStatusDELETING {
+		t.Fatal(err)
+	}
+	if err := grow(first, 5); err != nil {
+		t.Error(err)
+	}
+	s.set(t, &Cluster{ID: id}, "control_plane_replicas", 3)
+	if err := grow(first, 50); err != nil {
+		t.Errorf("three control plane nodes: %v", err)
+	}
+}

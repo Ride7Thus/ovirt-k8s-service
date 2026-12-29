@@ -49,6 +49,10 @@ func TestNodeGroups(t *testing.T) {
 		t.Errorf("%+v", g)
 	}
 	contains(t, s.send(t, 409, post, groups, with("")), "with this name")
+	s.db.ThinClusterMax = 7
+	contains(t, s.send(t, 422, post, groups, strings.Replace(with(""), "default", "more", 1)), `"field":"scaling.max_size"`, "must be at most 2", "can have 7 workers")
+	contains(t, s.send(t, 422, patch, "/v1/node-groups/"+g.ID.String(), `{"scaling":{"max_size":8}}`), `"field":"scaling.max_size"`, "must be at most 7")
+	s.db.ThinClusterMax = 0
 	contains(t, s.send(t, 422, post, groups, with(`,"os":"debian-13"`)), `"field":"os"`, "only of: rocky-9")
 	contains(t, s.send(t, 422, patch, "/v1/node-groups/"+g.ID.String(), `{"os":"rocky-9"}`), "cannot be set")
 	const debian = "/v1/kubernetes-versions/1.37/images/debian-13"

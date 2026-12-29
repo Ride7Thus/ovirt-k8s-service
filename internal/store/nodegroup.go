@@ -33,7 +33,7 @@ func (s *Store) NodeGroup(ctx context.Context, id uuid.UUID) (*NodeGroup, error)
 // AddNodeGroup stores a new node group; its id is made here. ErrNotFound: there is no such cluster.
 // ErrClusterClosed: it failed or is being deleted. ErrExists: the name is taken in the cluster.
 // ErrNoImage: the version of the cluster has no image of the operating system. "" is the one of the
-// cluster.
+// cluster. LimitError: the cluster would have too many workers.
 func (s *Store) AddNodeGroup(ctx context.Context, row *NodeGroup, user string) error {
 	row.ID, row.Status = uuid.New(), openapi.NodeGroupStatusCREATING
 	return exists(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -50,11 +50,41 @@ func (s *Store) AddNodeGroup(ctx context.Context, row *NodeGroup, user string) e
 		if err := currentImage(tx, cluster, row); err != nil {
 			return err
 		}
+		if err := s.fits(tx, cluster, row); err != nil {
+			return err
+		}
 		if err := tx.Create(row).Error; err != nil {
 			return err
 		}
 		return groupEvent(tx, row, user, "NodeGroupCreated", "The creation of the node group "+row.Name+" was asked for")
 	}))
+}
+
+// LimitError tells that a cluster with one control plane node would get too many workers.
+type LimitError struct {
+	// Max is for all node groups together, Left for this one
+	Max, Left int32
+}
+
+func (e *LimitError) Error() string {
+	return fmt.Sprintf("a cluster with one control plane node can have %d workers, and %d are left for this node group", e.Max, e.Left)
+}
+
+// fits checks the largest size of a node group against the limit of its cluster. The cluster is locked:
+// no other group can grow meanwhile. The groups that are being deleted do not count.
+func (s *Store) fits(tx *gorm.DB, cluster *Cluster, row *NodeGroup) error {
+	if s.ThinClusterMax == 0 || cluster.ControlPlaneReplicas != 1 {
+		return nil
+	}
+	var others int32
+	if err := tx.Model(&NodeGroup{}).Where("cluster_id = ? AND id <> ? AND status <> ?", cluster.ID, row.ID, openapi.NodeGroupStatusDELETING).
+		Select("COALESCE(SUM(max_size), 0)").Scan(&others).Error; err != nil {
+		return err
+	}
+	if left := max(s.ThinClusterMax-others, 0); row.MaxSize > left {
+		return &LimitError{Max: s.ThinClusterMax, Left: left}
+	}
+	return nil
 }
 
 // currentImage gives a node group the image the catalog has now for its operating system and the
@@ -107,12 +137,19 @@ func (s *Store) TouchGroup(ctx context.Context, group uuid.UUID) (bool, error) {
 var ErrGroupClosed = errors.New("the node group is being deleted")
 
 // ChangeNodeGroup changes what a user may change of a node group. An error of change is returned as
-// it is, and nothing is stored. ErrGroupClosed, ErrClusterClosed: it is being deleted.
+// it is, and nothing is stored. ErrGroupClosed, ErrClusterClosed: it is being deleted. LimitError: it
+// may not grow so far.
 func (s *Store) ChangeNodeGroup(ctx context.Context, id uuid.UUID, user string, change func(*NodeGroup) error) (*NodeGroup, error) {
-	return s.changeNodeGroup(ctx, id, func(tx *gorm.DB, _ *Cluster, row *NodeGroup) error {
-		labels, taints := row.Labels, row.Taints
+	return s.changeNodeGroup(ctx, id, func(tx *gorm.DB, cluster *Cluster, row *NodeGroup) error {
+		labels, taints, size := row.Labels, row.Taints, row.MaxSize
 		if err := change(row); err != nil {
 			return err
+		}
+		// the limit may have been higher before
+		if row.MaxSize > size {
+			if err := s.fits(tx, cluster, row); err != nil {
+				return err
+			}
 		}
 		retire(row, labels, taints)
 		return groupEvent(tx, row, user, "NodeGroupChanged", "A change of the node group "+row.Name+" was asked for")
@@ -121,9 +158,13 @@ func (s *Store) ChangeNodeGroup(ctx context.Context, id uuid.UUID, user string, 
 
 // UpgradeNodeGroup gives a node group the image the catalog has now for the version of the cluster;
 // the controller replaces the nodes. With that image already nothing changes. ErrNoImage: the
-// version has none of its operating system. Else the errors are the ones of ChangeNodeGroup.
+// version has none of its operating system. ErrUpdating: the control plane comes first. Else the errors
+// are the ones of ChangeNodeGroup.
 func (s *Store) UpgradeNodeGroup(ctx context.Context, id uuid.UUID, user string) (*NodeGroup, error) {
 	return s.changeNodeGroup(ctx, id, func(tx *gorm.DB, cluster *Cluster, row *NodeGroup) error {
+		if cluster.Status == openapi.ClusterStatusUPDATING {
+			return ErrUpdating
+		}
 		before := row.TemplateID
 		if err := currentImage(tx, cluster, row); err != nil || row.TemplateID == before {
 			return err

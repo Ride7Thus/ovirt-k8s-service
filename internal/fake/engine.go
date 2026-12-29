@@ -87,6 +87,10 @@ func NewEngine(t testing.TB) *Engine {
 		tokens: map[string]string{}, accounts: map[string]*account{}, templates: map[string]object{}, profiles: map[string]object{},
 		networks: map[string]object{}, vms: map[string]object{}, disks: map[string]object{}, transfers: map[string]object{},
 		attachments: map[string]attachment{}, snapshots: map[string]bool{},
+		domains: []object{{
+			"id": TemplateDomain, "name": "templates", "type": "data", "available": strconv.Itoa(1 << 40), "storage": object{"type": "nfs"},
+			"data_centers": object{"data_center": []object{{"id": DataCenter}}},
+		}},
 	}
 	e.errorBody = func(operation string, status int, message string) any {
 		if operation == "signIn" {

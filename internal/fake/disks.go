@@ -8,8 +8,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// DataCenter is the id of the one with all networks.
-const DataCenter = "00000000-0000-0000-0000-00000000dc01"
+const (
+	// DataCenter is the id of the one with all networks.
+	DataCenter = "00000000-0000-0000-0000-00000000dc01"
+	// TemplateDomain is the id of the storage domain with the disks of the templates.
+	TemplateDomain = "00000000-0000-0000-0000-00000000d0c1"
+)
 
 // attachment is a disk of a VM.
 type attachment struct {
@@ -73,6 +77,23 @@ func (e *Engine) Disks() map[string]Disk {
 	return disks
 }
 
+// SetTemplateDomain changes the kind of the storage with the disks of the templates.
+func (e *Engine) SetTemplateDomain(kind string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.domains[0]["storage"] = object{"type": kind}
+}
+
+// Attach gives a disk to a virtual machine as a request would, and tells whether it has it.
+func (e *Engine) Attach(vm, disk string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.attachments[disk]; !ok && e.disks[disk] != nil && e.vms[vm] != nil {
+		e.attachments[disk] = attachment{vm: vm, kind: "virtio_scsi", active: true}
+	}
+	return e.attachments[disk].vm == vm
+}
+
 // SetDisk changes the status of a disk; the engine is done with it.
 func (e *Engine) SetDisk(id, status string) {
 	e.mu.Lock()
@@ -111,6 +132,14 @@ func (e *Engine) diskHandlers(handlers map[string]handler) {
 		}))
 	}
 	handlers["listDiskProfiles"] = func(*request) (int, any) { return http.StatusOK, listOf("disk_profile", e.diskProfiles) }
+	handlers["listTemplateDisks"] = func(r *request) (int, any) {
+		if e.templates[r.PathValue("id")] == nil {
+			return fail(http.StatusNotFound, "Entity not found")
+		}
+		return http.StatusOK, listOf("disk_attachment", []object{{
+			"disk": object{"storage_domains": object{"storage_domain": []object{{"id": TemplateDomain}}}},
+		}})
+	}
 	handlers["addDisk"] = e.addDisk
 	handlers["getDisk"] = e.getDisk
 	handlers["updateDisk"] = e.updateDisk

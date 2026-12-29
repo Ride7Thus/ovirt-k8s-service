@@ -437,6 +437,34 @@ paths:
                   status: {type: string}
                   cluster: {$ref: '#/components/schemas/Link'}
         default: {$ref: '#/components/responses/Fault'}
+  /api/templates/{id}/diskattachments:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: listTemplateDisks
+      parameters:
+        # without it there is only the id of the disk
+        - {name: follow, in: query, required: true, schema: {type: string, enum: [disk]}}
+      responses:
+        '200':
+          description: The disks of the template
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  disk_attachment:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        disk:
+                          type: object
+                          properties:
+                            storage_domains:
+                              type: object
+                              properties:
+                                storage_domain: {type: array, items: {$ref: '#/components/schemas/Reference'}}
+        default: {$ref: '#/components/responses/Fault'}
   /api/vnicprofiles/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
     get:

@@ -43,6 +43,9 @@ func TestKubernetes(t *testing.T) {
 	} {
 		p := planOf(action)
 		p.bundle = c.Bundle
+		if action == openapi.BootstrapActionInit {
+			p.disk = &openapi.DataDisk{ID: uuid.New(), Path: etcdDirectory}
+		}
 		config, err := p.config()
 		if err != nil {
 			t.Fatal(err)

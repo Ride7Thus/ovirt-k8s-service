@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/bootstrap"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/version"
 )
@@ -32,6 +33,8 @@ func (h handlers) GetInfo(ctx context.Context, _ openapi.GetInfoRequestObject) (
 		Controller:           openapi.ControllerInfo{Healthy: active},
 		Dependencies:         h.Neighbours.Dependencies(),
 		ControlPlaneReplicas: controlPlaneReplicas,
+		ThinClusterMaxNodes:  h.ThinClusterMax,
+		KubernetesVersions:   bootstrap.Versions,
 	}, nil
 }
 

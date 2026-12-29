@@ -146,8 +146,10 @@ type api struct {
 	// workers are the names of the objects of the nodes: they stay when the VM is gone
 	workers map[uuid.UUID]string
 	// pods do not leave the node of a VM
-	pods     map[uuid.UUID][]string
-	drained  map[uuid.UUID]bool
+	pods    map[uuid.UUID][]string
+	drained map[uuid.UUID]bool
+	// masters are the control plane nodes there have been, by their VMs
+	masters  map[uuid.UUID]string
 	settings map[uuid.UUID]kube.NodeSettings
 }
 
@@ -199,6 +201,15 @@ func (a *api) Nodes(ctx context.Context) (nodes []kube.Node, err error) {
 		}
 		a.world.mu.Lock()
 		defer a.world.mu.Unlock()
+		now := map[uuid.UUID]bool{}
+		for _, n := range running {
+			a.masters[n.VMID], now[n.VMID] = n.Name, true
+		}
+		for vm, name := range a.masters {
+			if !now[vm] {
+				nodes = append(nodes, kube.Node{Name: name, VM: vm, ControlPlane: true})
+			}
+		}
 		for vm, name := range a.workers {
 			nodes = append(nodes, kube.Node{Name: name, VM: vm, KubeletVersion: "v1.37.4", InternalIP: "10.0.0.30", Ready: true})
 		}
@@ -237,6 +248,7 @@ func (a *api) DeleteNode(ctx context.Context, name string) error {
 		a.world.mu.Lock()
 		defer a.world.mu.Unlock()
 		maps.DeleteFunc(a.workers, func(_ uuid.UUID, other string) bool { return name == other })
+		maps.DeleteFunc(a.masters, func(_ uuid.UUID, other string) bool { return name == other })
 		return nil
 	})
 }
@@ -263,7 +275,7 @@ func (w *world) api(endpoint string) *api {
 	if w.apis[endpoint] == nil {
 		w.apis[endpoint] = &api{
 			world: w, endpoint: endpoint, workers: map[uuid.UUID]string{}, pods: map[uuid.UUID][]string{},
-			drained: map[uuid.UUID]bool{}, settings: map[uuid.UUID]kube.NodeSettings{},
+			drained: map[uuid.UUID]bool{}, masters: map[uuid.UUID]string{}, settings: map[uuid.UUID]kube.NodeSettings{},
 		}
 	}
 	return w.apis[endpoint]
@@ -402,11 +414,22 @@ func (w *world) play(ctx context.Context) error {
 					return err
 				}
 			}
+			again := func() {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				delete(w.played, vm)
+			}
 			if turn.Action == "" && c.APISeenAt != nil {
-				continue // the replacement of the only one has to wait
+				again() // the replacement of the only one has to wait
+				continue
 			}
 			if turn.Action != openapi.BootstrapActionInit {
 				return errors.New("the first node does not get the init role")
+			}
+			// and what it does for the data
+			if w.engine.Disks()[dataDiskID(c.ID)].Status != "" && !w.engine.Attach(vm.String(), dataDiskID(c.ID)) {
+				again()
+				continue
 			}
 			report := store.NodeReport{VMID: vm, KeyHash: key, State: openapi.NodeReportStateSucceeded, Message: "done"}
 			if broken {
@@ -448,6 +471,12 @@ func (w *world) playWorkers(ctx context.Context, c store.Cluster) error {
 				VMID: vm, ClusterID: c.ID, NodeGroupID: &g.ID, Name: name, LifecycleState: "Pending:Wait", KeyHash: key,
 			})
 			if errors.Is(err, store.ErrClusterClosed) {
+				continue
+			}
+			if err == nil && turn.Action == "" && c.Status == openapi.ClusterStatusUPDATING {
+				w.mu.Lock()
+				delete(w.played, vm)
+				w.mu.Unlock()
 				continue
 			}
 			if err != nil || turn.Action != openapi.BootstrapActionJoin {
@@ -513,14 +542,20 @@ func (w *world) remove(t *testing.T, id uuid.UUID) {
 }
 
 // objects is what is there of all clusters.
-func (w *world) objects() []string { return append(w.autoscaling.Objects(), w.ovn.Objects()...) }
+func (w *world) objects() []string {
+	all := append(w.autoscaling.Objects(), w.ovn.Objects()...)
+	for _, d := range w.engine.Disks() {
+		all = append(all, "disk "+d.Name)
+	}
+	return all
+}
 
 // expect compares the objects with the ones a cluster has.
 func (w *world) expect(t *testing.T, id uuid.UUID, secured bool) {
 	t.Helper()
 	got := w.objects()
 	prefix := "ovks-" + id.String()[:8]
-	want := []string{"launch template " + prefix + "-control-plane", "group " + prefix + "-control-plane", "instance", "floating IP"}
+	want := []string{"launch template " + prefix + "-control-plane", "group " + prefix + "-control-plane", "instance", "floating IP", "disk " + prefix + "-data"}
 	for _, kind := range []string{"load balancer ", "listener ", "pool ", "health monitor"} {
 		want = append(want, strings.TrimSuffix(kind+prefix+"-api", ""))
 	}
@@ -612,7 +647,7 @@ func TestDeletionTakesUnfinishedVolumes(t *testing.T) {
 	id := w.cluster(t, "prod")
 	w.drive(t, id, openapi.ClusterStatusACTIVE)
 	v, err := volumes.New(w.db.Store, w.account, []string{"nfs"}).Create(t.Context(), id, &openapi.VolumeCreate{Name: "a"})
-	if err != nil || v.Status != openapi.VolumeStatusCreating || len(w.engine.Disks()) != 1 {
+	if err != nil || v.Status != openapi.VolumeStatusCreating || len(w.engine.Disks()) != 2 {
 		t.Fatalf("%+v, %v", v, err)
 	}
 	w.remove(t, id)

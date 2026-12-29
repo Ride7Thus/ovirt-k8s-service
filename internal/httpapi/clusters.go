@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -51,13 +52,17 @@ func (h handlers) answer(ctx context.Context, rows ...store.Cluster) ([]openapi.
 	if err != nil {
 		return nil, err
 	}
+	catalog, err := h.Clusters.Versions(ctx)
+	if err != nil {
+		return nil, err
+	}
 	nodes, err := h.Clusters.Nodes(ctx, ids...)
 	if err != nil {
 		return nil, err
 	}
 	clusters := make([]openapi.Cluster, len(rows))
-	for i := range rows {
-		c := clusterOf(&rows[i])
+	for i, row := range rows {
+		c := clusterOf(&row)
 		for _, s := range steps[c.ID] {
 			c.Progress = append(c.Progress, openapi.ClusterStep{
 				Step: s.Step, State: s.State, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt, Message: s.Message,
@@ -74,6 +79,8 @@ func (h handlers) answer(ctx context.Context, rows ...store.Cluster) ([]openapi.
 				c.Resources.LoadBalancerID = r.ExternalID
 			case store.ResourceFloatingIP:
 				c.Resources.FloatingIPID = r.ExternalID
+			case store.ResourceDataDisk:
+				c.Resources.DataDiskID = r.ExternalID
 			}
 		}
 		for _, g := range groups {
@@ -85,6 +92,11 @@ func (h handlers) answer(ctx context.Context, rows ...store.Cluster) ([]openapi.
 		for _, n := range nodes {
 			if n.ClusterID == c.ID && n.KubernetesReady {
 				c.Summary.NodesReady++
+			}
+		}
+		for j := range catalog {
+			if catalog[j].Version == row.KubernetesVersion {
+				c.UpgradeAvailable = row.Offers(catalog[j].Image(row.OS))
 			}
 		}
 		clusters[i] = c
@@ -264,6 +276,48 @@ func (h handlers) UpdateCluster(ctx context.Context, request openapi.UpdateClust
 	}
 	c, err := h.one(ctx, row)
 	return openapi.UpdateCluster200JSONResponse(c), err
+}
+
+// UpgradeCluster gives the control plane another image; the controller replaces the VM.
+func (h handlers) UpgradeCluster(ctx context.Context, request openapi.UpgradeClusterRequestObject) (openapi.UpgradeClusterResponseObject, error) {
+	user, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	version := ""
+	if request.Body.KubernetesVersion != nil {
+		version = *request.Body.KubernetesVersion
+	}
+	row, err := h.Clusters.UpgradeCluster(ctx, request.ClusterID, version, user)
+	conflict := func(detail string) (openapi.UpgradeClusterResponseObject, error) {
+		return nil, &Error{Status: http.StatusConflict, Detail: detail}
+	}
+	var (
+		unfit *store.VersionError
+		skew  *store.SkewError
+	)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, errNoCluster
+	case errors.Is(err, store.ErrClusterClosed):
+		return conflict("The cluster is being deleted")
+	case errors.Is(err, store.ErrNotActive):
+		return conflict("The cluster is not active")
+	case errors.Is(err, store.ErrUpdating):
+		return conflict("The control plane is being upgraded")
+	case errors.Is(err, store.ErrNoDataDisk):
+		return conflict("The control plane has no data disk: its data cannot move to another VM")
+	case errors.Is(err, store.ErrNoImage):
+		return conflict("The version has no image of the operating system of the control plane")
+	case errors.As(err, &skew):
+		return conflict("The nodes would be too old for this version. Upgrade these node groups first: " + strings.Join(skew.Groups, ", "))
+	case errors.As(err, &unfit):
+		return nil, invalid("kubernetes_version", unfit.Reason)
+	case err != nil:
+		return nil, err
+	}
+	c, err := h.one(ctx, row)
+	return openapi.UpgradeCluster200JSONResponse(c), err
 }
 
 // DeleteCluster asks for the deletion; the controller does it.

@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/bootstrap"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
@@ -36,6 +37,9 @@ type nodeImage struct {
 	OS         string `json:"os"`
 	Kubernetes string `json:"kubernetes"`
 }
+
+// minor is the version of the catalog, 1.37 for 1.37.4.
+func (n *nodeImage) minor() string { return n.Kubernetes[:strings.LastIndex(n.Kubernetes, ".")] }
 
 func (s *Setup) nodeImage(flags *flag.FlagSet) func(context.Context) error {
 	file := flags.String("file", "", "the image, ovks-node-<version>-<os>.x86_64.qcow2, with its .json next to it")
@@ -87,6 +91,10 @@ func (s *Setup) template(ctx context.Context, importer *engine.Importer, path, c
 	about := &nodeImage{}
 	if err := json.Unmarshal(data, about); err != nil || !patchVersion.MatchString(about.Kubernetes) || about.OS == "" || len(about.SHA256) != 2*sha256.Size {
 		return nil, uuid.Nil, fmt.Errorf("the .json of %s does not tell what is in it", path)
+	}
+	// before gigabytes are sent
+	if err := bootstrap.CheckVersion(about.minor()); err != nil {
+		return nil, uuid.Nil, err
 	}
 	// another build of the same version is another template
 	name := "ovks-node-" + about.Kubernetes + "-" + about.OS + "-" + about.SHA256[:8]
@@ -147,7 +155,7 @@ func (s *Setup) catalog(ctx context.Context, address string, token *clients.Toke
 			return answer.Detail
 		},
 	}
-	version := about.Kubernetes[:strings.LastIndex(about.Kubernetes, ".")]
+	version := about.minor()
 	err := service.JSON(ctx, http.MethodPost, address+"/v1/kubernetes-versions", openapi.KubernetesVersionCreate{
 		Version: version, Os: about.OS, Patch: about.Kubernetes, TemplateID: template, Status: openapi.KubernetesVersionStatusAvailable,
 	}, nil)

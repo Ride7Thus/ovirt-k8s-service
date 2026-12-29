@@ -92,3 +92,19 @@ func (kept) ClusterSecret(context.Context, uuid.UUID, string) (secret.Text, erro
 func (kept) AddClusterSecret(_ context.Context, _ uuid.UUID, _ string, value secret.Text) (secret.Text, error) {
 	return value, nil
 }
+
+// kubeadm would give kube-proxy and CoreDNS images that the older nodes do not have.
+func TestAnotherControlPlaneKeepsTheAddons(t *testing.T) {
+	t.Parallel()
+	for empty, skips := range map[bool]bool{true: false, false: true} {
+		p := planOf(openapi.BootstrapActionInit)
+		p.disk = &openapi.DataDisk{ID: uuid.New(), Path: etcdDirectory, MayBeEmpty: empty}
+		documents, err := p.initialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, has := documents[0]["skipPhases"]; has != skips {
+			t.Errorf("may be empty %t: %v", empty, documents[0])
+		}
+	}
+}

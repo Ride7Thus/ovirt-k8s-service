@@ -78,8 +78,13 @@ type Cluster struct {
 	VIPAddress      *string `gorm:"column:vip_address"`
 	CACertificate   *string `gorm:"column:ca_certificate"`
 	PlatformVersion *string
-	Issues          []openapi.HealthIssue `gorm:"serializer:json;default:'[]'"`
-	// APISeenAt is the first answer of the Kubernetes API; from then on the init role never moves
+	// TemplateID is the image of the control plane; the catalog may have a newer one
+	TemplateID *uuid.UUID
+	// UpdatingSince is when the last upgrade was asked for
+	UpdatingSince *time.Time
+	Issues        []openapi.HealthIssue `gorm:"serializer:json;default:'[]'"`
+	// APISeenAt is the first answer of the Kubernetes API; from then on the init role moves only with the
+	// data disk
 	APISeenAt *time.Time `gorm:"column:api_seen_at"`
 	// TouchedAt is when something happened that the controller should look at now
 	TouchedAt *time.Time

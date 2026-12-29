@@ -104,9 +104,10 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 		return err
 	}
 	defer database.Close()
+	database.ThinClusterMax = cfg.Nodes.ThinClusterMax
 	options := httpapi.Options{
 		Logger: logger, Started: time.Now(), ControllerActive: database.ControllerActive,
-		Clusters: database, Neighbours: services,
+		Clusters: database, ThinClusterMax: cfg.Nodes.ThinClusterMax, Neighbours: services,
 		Authenticators: map[string]httpapi.Authenticator{
 			"instanceToken": httpapi.InstanceToken,
 			"volumeToken":   httpapi.VolumeToken(database),

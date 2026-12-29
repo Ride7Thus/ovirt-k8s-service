@@ -120,6 +120,55 @@ func TestInitMoves(t *testing.T) {
 	}
 }
 
+// With its data on a disk of its own the only control plane node may be another VM.
+func TestInitMovesWithTheData(t *testing.T) {
+	t.Parallel()
+	s := migrated(t)
+	id := s.addCluster(t, "prod")
+	first, second, third := claimOf(id, nil), claimOf(id, nil), claimOf(id, nil)
+	s.claim(t, first)
+	s.set(t, &Cluster{ID: id}, "api_seen_at", time.Now())
+	if turn := s.claim(t, second); turn != (NodeTurn{}) {
+		t.Errorf("there is no data disk: %+v", turn)
+	}
+	s.insert(t, &Resource{ClusterID: id, Kind: ResourceDataDisk, Name: "data", Step: "x"})
+	if err := s.ReleaseInit(t.Context(), id, first.VMID); err != nil || !s.node(t, first.VMID).IsInit {
+		t.Errorf("the data disk is not made yet: %v", err)
+	}
+	if err := s.db.WithContext(t.Context()).Model(&Resource{}).Where("kind = ?", ResourceDataDisk).Update("external_id", "x").Error; err != nil {
+		t.Fatal(err)
+	}
+	if turn := s.claim(t, second); turn.Action != "" || turn.InitVM == nil || *turn.InitVM != first.VMID {
+		t.Errorf("%+v", turn)
+	}
+	for _, move := range []struct {
+		status   openapi.ClusterStatus
+		from, to NodeClaim
+		kind     openapi.EventType
+	}{
+		{openapi.ClusterStatusACTIVE, first, second, openapi.EventTypeWarning},
+		{openapi.ClusterStatusUPDATING, second, third, openapi.EventTypeNormal},
+	} {
+		s.set(t, &Cluster{ID: id}, "status", move.status)
+		if err := s.ReleaseInit(t.Context(), id, move.from.VMID); err != nil {
+			t.Fatal(err)
+		}
+		if turn := s.claim(t, move.to); turn.Action != openapi.BootstrapActionInit {
+			t.Errorf("%+v", turn)
+		}
+		events, err := s.Events(t.Context(), id, 1)
+		if err != nil || events[0].Reason != "ControlPlaneReplaced" || events[0].Type != move.kind {
+			t.Errorf("%v %+v", err, events)
+		}
+	}
+
+	// three have the data of each other
+	s.set(t, &Cluster{ID: id}, "control_plane_replicas", 3)
+	if err := s.ReleaseInit(t.Context(), id, third.VMID); err != nil || !s.node(t, third.VMID).IsInit {
+		t.Error("the init role was taken from one of three")
+	}
+}
+
 func TestJoining(t *testing.T) {
 	t.Parallel()
 	s := migrated(t)
@@ -132,6 +181,11 @@ func TestJoining(t *testing.T) {
 		t.Errorf("a worker before the API: %+v", turn)
 	}
 	s.set(t, &Cluster{ID: id}, "api_seen_at", time.Now())
+	s.set(t, &Cluster{ID: id}, "status", openapi.ClusterStatusUPDATING)
+	if turn := s.claim(t, worker); turn != (NodeTurn{}) {
+		t.Errorf("a worker while the control plane is replaced: %+v", turn)
+	}
+	s.set(t, &Cluster{ID: id}, "status", openapi.ClusterStatusACTIVE)
 	if turn := s.claim(t, worker); turn.Action != openapi.BootstrapActionJoin {
 		t.Errorf("a worker: %+v", turn)
 	}

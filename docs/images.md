@@ -54,13 +54,23 @@ that both nodes become ready, that pods on different nodes exchange packets of t
 DNS answers, and that a node comes back after a restart. The consoles of the VMs are in
 `dist/test-node-image/<os>/`.
 
+For another release of Kubernetes than the one in `node-image/versions` add it to each command. Clusters
+are upgraded one minor version at a time, and this tries it: the control plane VM of a cluster of
+the old image is gone, and one of the new image goes on with its data:
+
+```bash
+make node-image OS=debian-13 KUBERNETES=1.36.8
+make node-image OS=debian-13
+make test-node-upgrade OS=debian-13 FROM=1.36.8
+```
+
 ### Change what is in it
 
 [`node-image/versions`](../node-image/versions) has the versions, the same for every operating system:
 
 | Key | |
 |---|---|
-| `kubernetes` | the release, for example `1.37.4`. Another patch release is just another number. Another minor version also needs a service that supports it |
+| `kubernetes` | the release, for example `1.37.4`. Another patch release is just another number. Another minor version also needs a service that supports it: the others are refused when the image is imported |
 | `containerd` | the version of the package `containerd.io` |
 
 [`node-image/os/<os>`](../node-image/os) has the cloud image the build starts from:
@@ -96,8 +106,8 @@ This uploads the image, makes the template `ovks-node-<version>-<os>-<checksum>`
 catalog of the Kubernetes versions. The first operating system of a version is its default one.
 
 If the catalog already has this minor version with this operating system, the template is replaced:
-new clusters and node groups start from the new one. Node groups that exist keep theirs, also for
-the VMs they start later, until you upgrade them.
+new clusters and node groups start from the new one. Clusters and node groups that exist keep theirs,
+also for the VMs they start later, until you upgrade them.
 
 ### When the build fails
 

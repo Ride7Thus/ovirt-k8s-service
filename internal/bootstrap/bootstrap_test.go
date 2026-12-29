@@ -351,3 +351,65 @@ func TestReport(t *testing.T) {
 		t.Errorf("another key: %v", err)
 	}
 }
+
+// The disk with the data of the cluster goes to the VM that runs `kubeadm init`, and to nobody else.
+func TestDataDisk(t *testing.T) {
+	t.Parallel()
+	w := start(t)
+	id := uuid.New()
+	if err := w.account.AddDisk(t.Context(), engine.NewDisk{ID: id.String(), Name: "data", Size: 1 << 30, Format: "raw"}); err != nil {
+		t.Fatal(err)
+	}
+	w.db.Insert(t, &store.Resource{ClusterID: w.cluster.ID, Kind: store.ResourceDataDisk, Name: "data", ExternalID: new(id.String()), Step: "x"})
+	_, vms := w.launch(t, "Prod-Master", 2, &store.Resource{})
+	first, second := vms[0], vms[1]
+
+	w.engine.Fail("addDiskAttachment", fake.Status(http.StatusConflict))
+	if _, err := w.ask(t, first); !waits(err) {
+		t.Errorf("the engine refuses: %v", err)
+	}
+	nodes, err := w.db.Nodes(t.Context(), w.cluster.ID)
+	if err != nil || len(nodes) != 1 || nodes[0].BootstrapMessage == nil || !strings.Contains(*nodes[0].BootstrapMessage, "does not attach the data disk") {
+		t.Errorf("%v: nobody is told: %+v", err, nodes)
+	}
+	w.engine.Fail("addDiskAttachment", fake.Status(http.StatusServiceUnavailable))
+	var unavailable *UnavailableError
+	if _, err := w.ask(t, first); !errors.As(err, &unavailable) {
+		t.Errorf("the engine fails: %v", err)
+	}
+	for range 2 {
+		config, err := w.ask(t, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (openapi.DataDisk{ID: id, Path: "/var/lib/etcd", MayBeEmpty: true}); config.DataDisk == nil || *config.DataDisk != want ||
+			!strings.Contains(config.KubeadmConfig, "- DirAvailable--var-lib-etcd\n") {
+			t.Errorf("%+v\n%s", config.DataDisk, config.KubeadmConfig)
+		}
+	}
+	w.engine.Deactivate(id.String())
+	if _, err := w.ask(t, first); !waits(err) {
+		t.Errorf("not plugged in: %v", err)
+	}
+	if _, err := w.ask(t, second); !waits(err) || w.engine.Disks()[id.String()].VM != first.String() {
+		t.Errorf("the second one: %v", err)
+	}
+
+	// the API has answered, and the VM is gone
+	w.apiSeen(t)
+	if _, err := w.ask(t, second); !waits(err) {
+		t.Errorf("beside the first one: %v", err)
+	}
+	if err := w.groups.DeleteInstance(t.Context(), first, autoscaling.DeleteInstanceParams{Force: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	w.autoscaling.Pass()
+	config, err := w.ask(t, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Action != openapi.BootstrapActionInit || config.DataDisk == nil || config.DataDisk.MayBeEmpty ||
+		w.engine.Disks()[id.String()].VM != second.String() {
+		t.Errorf("%s, %+v", config.Action, config.DataDisk)
+	}
+}

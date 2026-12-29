@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,7 +52,11 @@ type machine struct {
 	reports []openapi.NodeReport
 
 	// kubeadmFails so many times
-	kubeadmFails          int
+	kubeadmFails int
+	// disk has the data of etcd; onDisk is what blkid tells about it, data is what etcd has there
+	disk                  *openapi.DataDisk
+	onDisk                string
+	data                  bool
 	used, joined          bool
 	runs, resets, disable int
 	sleeps                []time.Duration
@@ -167,7 +172,7 @@ func (m *machine) Bootstrap(_ context.Context, vm uuid.UUID, key, token secret.T
 	config := &openapi.BootstrapConfig{
 		Action: m.action, NodeName: "prod-1", ProviderID: "ovirt://" + vm.String(), KubeadmConfig: "token: " + joinToken + "\n",
 		Hosts: []openapi.HostsEntry{{IP: "10.0.0.2", Names: []string{"api.internal"}}}, HostsAfter: []openapi.HostsEntry{},
-		Files: []openapi.BootstrapFile{},
+		Files: []openapi.BootstrapFile{}, DataDisk: m.disk,
 	}
 	if m.action != openapi.BootstrapActionJoin {
 		config.Files = []openapi.BootstrapFile{
@@ -216,7 +221,10 @@ func (m *machine) program(ctx context.Context, name string, args ...string) (str
 		switch line := name + " " + strings.Join(args, " "); {
 		case line == "systemctl disable ovks-node.service":
 			m.disable++
-		case line == "kubeadm reset --force --cri-socket unix:///run/containerd/containerd.sock":
+		case m.disk != nil && (name == "blkid" || name == "mkfs.ext4" || slices.Contains([]string{"daemon-reload", "enable"}, args[0])):
+			output, err = m.useDisk(name, args)
+		case line == "kubeadm reset --force --cri-socket unix:///run/containerd/containerd.sock" && m.disk == nil,
+			line == "kubeadm reset --force --cri-socket unix:///run/containerd/containerd.sock --skip-phases=remove-etcd-member" && m.disk != nil:
 			if m.action == openapi.BootstrapActionJoinControlPlane || m.reported(openapi.NodeReportStateSucceeded) > 0 {
 				m.t.Error("a node that may be in use was reset")
 			}
@@ -233,7 +241,51 @@ func (m *machine) program(ctx context.Context, name string, args ...string) (str
 	return output, err
 }
 
+// addDisk attaches a disk with the data of a cluster, or an empty one.
+func (m *machine) addDisk(data bool) {
+	m.t.Helper()
+	m.disk = &openapi.DataDisk{ID: uuid.New(), Path: "/var/lib/etcd", MayBeEmpty: !data}
+	if m.data = data; data {
+		m.onDisk = "DEVNAME=/dev/sdb\nUUID=" + m.disk.ID.String() + "\nTYPE=ext4\nUSAGE=filesystem\n"
+	}
+	m.put("/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_"+m.disk.ID.String(), "")
+}
+
+const mountUnit = unitsPath + "/var-lib-etcd.mount"
+
+func (m *machine) useDisk(name string, args []string) (string, error) {
+	id := m.disk.ID.String()
+	device := filepath.Join(m.root, "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_"+id)
+	switch line := name + " " + strings.Join(args, " "); line {
+	case "blkid -p -o export " + device:
+		if m.onDisk == "" {
+			return "", exec.CommandContext(m.t.Context(), "sh", "-c", "exit 2").Run()
+		}
+		return m.onDisk, nil
+	case "mkfs.ext4 -q -U " + id + " " + device:
+		if m.onDisk != "" {
+			m.t.Error("the data is gone")
+		}
+		m.onDisk = "DEVNAME=/dev/sdb\nUUID=" + id + "\nTYPE=ext4\n"
+	case "systemctl daemon-reload":
+	case "systemctl enable --now var-lib-etcd.mount":
+		if !strings.Contains(m.read(mountUnit), "What=/dev/disk/by-uuid/"+id+"\nWhere=/var/lib/etcd\n") || m.onDisk == "" {
+			m.t.Errorf("mounted %q by\n%s", m.onDisk, m.read(mountUnit))
+		}
+		m.put("/var/lib/etcd/lost+found", "")
+		if m.data {
+			m.put("/var/lib/etcd/member", "")
+		}
+	default:
+		m.t.Errorf("%s was run", line)
+	}
+	return "", nil
+}
+
 func (m *machine) kubeadm(args []string) (string, error) {
+	if m.disk != nil && !m.exists("/var/lib/etcd/lost+found") {
+		m.t.Error("kubeadm without the data disk")
+	}
 	want := "join"
 	if m.action == openapi.BootstrapActionInit {
 		want = "init"
@@ -310,12 +362,51 @@ func TestJoin(t *testing.T) {
 	}
 }
 
+func TestDataDisk(t *testing.T) {
+	for _, data := range []bool{false, true} {
+		m := newMachine(t, openapi.BootstrapActionInit)
+		m.addDisk(data)
+		m.kubeadmFails = 1 // the data outlives the reset
+		if err := m.start(); err != nil {
+			t.Fatal(err)
+		}
+		m.checkDone()
+		info, err := os.Stat(filepath.Join(m.root, "/var/lib/etcd"))
+		if err != nil || info.Mode().Perm() != 0o700 || m.resets != 1 || !strings.Contains(m.read(mountUnit), "RequiredBy=kubelet.service") {
+			t.Errorf("%v, %v, %d resets, the unit\n%s", err, info, m.resets, m.read(mountUnit))
+		}
+	}
+
+	for want, spoil := range map[string]func(*machine){
+		"should have the data of the cluster and is empty": func(m *machine) { m.onDisk = "" },
+		"should have the data of the cluster and has none": func(m *machine) { m.data = false },
+		"has something else on it: xfs":                    func(m *machine) { m.onDisk = "TYPE=xfs\nUUID=1\n" },
+		"has something else on it: ext4":                   func(m *machine) { m.onDisk = "TYPE=ext4\nUUID=" + uuid.NewString() + "\n" },
+		"has something else on it:  gpt":                   func(m *machine) { m.onDisk = "PTTYPE=gpt\n"; m.disk.MayBeEmpty = true },
+		"does not see the disk":                            func(m *machine) { m.disk.ID = uuid.New() },
+		"wants a disk at":                                  func(m *machine) { m.disk.Path = "/etc/../var" },
+	} {
+		m := newMachine(t, openapi.BootstrapActionInit)
+		m.addDisk(true)
+		spoil(m)
+		if err := m.start(); !errors.Is(err, ErrFailed) || m.runs != 0 {
+			t.Errorf("%s: %v, %d runs of kubeadm", want, err, m.runs)
+		}
+		if last := m.reports[len(m.reports)-1]; last.State != openapi.NodeReportStateFailed || !strings.Contains(last.Message, want) {
+			t.Errorf("no %q in %+v", want, last)
+		}
+	}
+}
+
 // The power goes once, at every moment that something outside of the agent happens.
 func TestRebootAnywhere(t *testing.T) {
-	for _, action := range actions {
+	for i, action := range append(actions, openapi.BootstrapActionInit, openapi.BootstrapActionInit) {
 		for _, after := range []bool{false, true} {
 			for at := 0; ; at++ {
 				m := newMachine(t, action)
+				if i >= len(actions) {
+					m.addDisk(i > len(actions))
+				}
 				m.cutAt, m.after = at, after
 				first := m.start()
 				if m.events <= at {
@@ -327,7 +418,7 @@ func TestRebootAnywhere(t *testing.T) {
 				if first != nil && m.exists(pointerPath) {
 					first = m.start()
 				}
-				t.Run(fmt.Sprintf("%s-%d-%t", action, at, after), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%d-%s-%d-%t", i, action, at, after), func(t *testing.T) {
 					m.t = t
 					if m.runs == 0 && action != openapi.BootstrapActionJoinControlPlane {
 						t.Error("kubeadm never ran")

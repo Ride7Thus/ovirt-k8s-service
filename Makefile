@@ -51,7 +51,7 @@ run = $(ENGINE) run --rm $(TTY) $(USER_FLAGS) -v $(CURDIR):/work:z -v $(CACHE):/
 	-e GOFLAGS=-buildvcs=false $(if $(GOARCH),-e GOARCH=$(GOARCH)) $(1)
 
 .DEFAULT_GOAL := help
-.PHONY: help check lint generate contracts-sync addons test-kubernetes fmt test test-db test-rpm build image image-tar rpm node-image test-node-image shell clean
+.PHONY: help check lint generate contracts-sync addons test-kubernetes fmt test test-db test-rpm build image image-tar rpm node-image test-node-image test-node-upgrade shell clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
@@ -134,15 +134,23 @@ rpm: build ## RPMs in an EL9 container (GOARCH=amd64 for x86_64)
 
 # oVirt runs on x86_64. The image boots in QEMU while it is made: with /dev/kvm it takes minutes
 OS ?= rocky-9
-node-image: ## The VM image of the nodes, dist/ovks-node-*.qcow2 (OS=, a file of node-image/os)
+# another release of Kubernetes than the one in node-image/versions
+KUBERNETES ?=
+node-image: ## The VM image of the nodes, dist/ovks-node-*.qcow2 (OS=, a file of node-image/os; KUBERNETES=)
 	$(MAKE) rpm GOARCH=amd64
 	$(ENGINE) build -q -t $(QEMU_IMAGE) -f node-image/Containerfile node-image
 	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -v $(CACHE):/cache -w /work \
-		$(QEMU_IMAGE) node-image/build.sh /cache $(VERSION) $(OS)
+		-e KUBERNETES=$(KUBERNETES) $(QEMU_IMAGE) node-image/build.sh /cache $(VERSION) $(OS)
 
-test-node-image: ## A cluster of two VMs from the image of `make node-image`, without the internet (OS=)
+test-node-image: ## A cluster of two VMs from the image of `make node-image`, without the internet (OS=, KUBERNETES=)
 	$(ENGINE) build -q -t $(QEMU_IMAGE) -f node-image/Containerfile node-image
-	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work $(QEMU_IMAGE) node-image/test.sh $(OS)
+	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) \
+		$(QEMU_IMAGE) node-image/test.sh $(OS)
+
+test-node-upgrade: ## Another VM takes over the data of a control plane: from the image of FROM= to that of KUBERNETES= (OS=)
+	$(ENGINE) build -q -t $(QEMU_IMAGE) -f node-image/Containerfile node-image
+	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) \
+		$(QEMU_IMAGE) node-image/test-upgrade.sh $(OS) $(FROM)
 
 # systemd and podman run in the container: it needs --privileged, and a volume for the images
 test-rpm: ## The RPMs of `make image-tar rpm` on a made-up engine host

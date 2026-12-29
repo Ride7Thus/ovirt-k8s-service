@@ -1,26 +1,10 @@
 #!/bin/bash
 # Runs in the VM of the control plane: waits for the two nodes and looks at what the image promises.
-set -uo pipefail
-export KUBECONFIG=/etc/kubernetes/admin.conf
-# opened once: what is written right after it was closed may get lost
-exec 3>/dev/virtio-ports/ovks.result
-say() { echo "== $(cut -d. -f1 /proc/uptime)s $*" | tee /dev/console >&3; }
-fail() {
-    say "FAILED: $*"
-    { kubectl get nodes,pods -A -o wide; kubectl -n kube-system get events --sort-by=.lastTimestamp | tail -n 25
-      journalctl --no-pager -o cat -n 30 -u ovks-node -u kubelet; } 2>&1 | cut -c 1-400 >&3
-    poweroff
-    exit 1
-}
-# within <seconds> <command>
-within() {
-    local end=$((SECONDS + $1)); shift
-    until "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || return 1; sleep 3; done
-}
+. /run/seed/common.sh
 
 within 1500 test -e "$KUBECONFIG" || fail "kubeadm init"
 within 600 kubectl get --raw /readyz || fail "the API"
-within 300 kubectl apply --server-side --force-conflicts -f /run/seed/cilium.yaml || fail "the manifests of Cilium"
+within 300 manifests || fail "the manifests"
 say "the API answers"
 within 1800 test ! -e /etc/ovirt-k8s-service/node.json || fail "ovks-node is not done"
 nodes() { [ "$(kubectl get nodes --no-headers | grep -cw Ready)" = 2 ]; }
@@ -32,8 +16,7 @@ pause=$(sed -n "s/^ *sandbox = '\(.*\)'/\1/p" /etc/containerd/config.toml)
 sed "s|@PAUSE@|$pause|" /run/seed/pods.yaml | kubectl apply -f - >/dev/null || fail "the pods"
 within 900 kubectl rollout status daemonset/probe --timeout=5s || fail "the pods do not run"
 within 900 kubectl -n kube-system rollout status deployment/coredns --timeout=5s || fail "DNS does not run"
-pulls=$(kubectl get events -A --no-headers | grep -i pulling | head -n 3)
-[ -z "$pulls" ] || fail "an image is missing: $pulls"
+no_pulls
 
 here=$(hostname)
 id=$(crictl pods --name probe --state ready -q)

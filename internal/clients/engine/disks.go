@@ -204,6 +204,29 @@ func (c *Client) StorageDomains(ctx context.Context) ([]StorageDomain, error) {
 	return data, nil
 }
 
+// TemplateDomains returns the ids of the storage domains that have the disks of a template.
+func (c *Client) TemplateDomains(ctx context.Context, template string) ([]string, error) {
+	var answer struct {
+		List []struct {
+			Disk struct {
+				Domains struct {
+					List []link `json:"storage_domain"`
+				} `json:"storage_domains"`
+			} `json:"disk"`
+		} `json:"disk_attachment"`
+	}
+	if err := c.get(ctx, "/templates/"+url.PathEscape(template)+"/diskattachments?follow=disk", &answer); err != nil {
+		return nil, err
+	}
+	var domains []string
+	for _, a := range answer.List {
+		for _, d := range a.Disk.Domains.List {
+			domains = append(domains, d.ID)
+		}
+	}
+	return domains, nil
+}
+
 // DiskProfiles returns the disk profiles of all storage domains.
 func (c *Client) DiskProfiles(ctx context.Context) ([]DiskProfile, error) {
 	var answer struct {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -94,6 +95,16 @@ func TestNodeImageThatIsNotRight(t *testing.T) {
 	if err := run("--file", path, "--storage-domain", "data"); err == nil || !strings.Contains(err.Error(), "SHA-256") {
 		t.Errorf("another content: %v", err)
 	}
+	about := strings.TrimSuffix(path, ".qcow2") + ".json"
+	right, err := os.ReadFile(about)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, about, strings.Replace(string(right), "1.37.4", "1.99.0", 1))
+	if err := run("--file", path, "--storage-domain", "data"); err == nil || !strings.Contains(err.Error(), "does not support Kubernetes 1.99") {
+		t.Errorf("a version nobody has tried: %v", err)
+	}
+	put(t, about, string(right))
 	put(t, path, "short")
 	if err := run("--file", path, "--storage-domain", "data"); err == nil || !strings.Contains(err.Error(), "not a qcow2") {
 		t.Errorf("no image: %v", err)

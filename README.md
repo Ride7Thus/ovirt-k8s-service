@@ -28,10 +28,11 @@ make rpm GOARCH=amd64       # RPMs for EL9 in dist/rpmbuild/RPMS/
 make test-rpm               # installs, swaps and removes them on a made-up engine host
 make node-image             # the VM image of the nodes, dist/ovks-node-*.qcow2 (OS=debian-13, ubuntu-24.04, ubuntu-26.04)
 make test-node-image        # a cluster of two VMs from it, without the internet
+make test-node-upgrade      # another VM takes over the data of its control plane (FROM=1.36.8)
 ```
 
 The image of the nodes boots in QEMU while it is made. On a host with `/dev/kvm` that takes minutes;
-without it the processor is emulated, and both commands take much longer. How to build and change
+without it the processor is emulated, and these commands take much longer. How to build and change
 the images yourself: [docs/images.md](docs/images.md).
 
 The API is described in [api/openapi/ovks-v1.yaml](api/openapi/ovks-v1.yaml). The Go types and the
@@ -68,7 +69,8 @@ ovirt-k8s-service-setup node-image --file /root/ovks-node-1.37.4-rocky-9.x86_64.
 uploads it, makes the template `ovks-node-<version>-<os>-<checksum>` in the oVirt cluster `Default`
 (`--cluster` for another) and enters it in the catalog of the Kubernetes versions. Node groups that
 exist keep their template until you upgrade them (`POST /v1/node-groups/{id}/upgrade`, or in the UI):
-then their nodes are drained and replaced one after another. The catalog can have an image of each operating system for a version: the
+then their nodes are drained and replaced one after another. So does the control plane, see
+[below](#control-plane-its-data-and-upgrades). The catalog can have an image of each operating system for a version: the
 control plane of a cluster and each of its node groups get one of them when they are created.
 
 Every command of the setup can be run again. It keeps passwords and keys that are there;
@@ -172,6 +174,41 @@ Nobody else can set `desired_size` of such a group. In the cluster the ConfigMap
 `cluster-autoscaler-status` of `kube-system` and the events of the waiting pods tell what the
 cluster-autoscaler thinks.
 
+## Thin clusters
+
+A cluster with one control plane VM (`control_plane.replicas` 1) needs few resources: 2 vCPUs, 4 GB of
+memory and 50 GB of disk beside its workers. This version of the service makes no others. What that means:
+
+- The API of the cluster does not answer for some minutes when its VM fails or is upgraded. Pods that
+  run go on; pods of a worker that fails meanwhile start elsewhere only afterwards, and no node group grows.
+- All data of the cluster is on one disk. When that is lost, so is the cluster.
+- It can have 10 workers, counted by the `max_size` of its node groups together. The administrator
+  can change that: `[NODES] thin-cluster-max`. A lower limit leaves the node groups that exist as they are.
+
+Everything else is the same: node groups, autoscaling, persistent volumes, upgrades.
+
+## Control plane: its data, and upgrades
+
+The data of a cluster (etcd) is on a disk of its own, `ovks-<id>-data`, 10 GiB in the storage domain
+of the image of the nodes. **Do not delete or detach it:** the control plane VM can be replaced, this
+disk cannot. When ovirt-autoscaling finds the VM down, it deletes the VM and starts another one, which
+goes on with the disk. The API of the cluster does not answer for some minutes; the pods on the workers
+keep running.
+
+An upgrade is the same on purpose: `POST /v1/clusters/{id}/upgrade`, or **Upgrade** in the UI.
+
+- Without a version the cluster gets the image the catalog has now for its version
+  (`upgrade_available` tells when it is another one).
+- With `{"kubernetes_version": "1.38"}` it gets the next minor version: one at a time.
+- Upgrade the node groups afterwards. Their nodes may be up to three minor versions behind.
+- When no VM comes up with the new image, the cluster stays `UPDATING` and `status_reason` tells why. Put
+  another image of the same version into the catalog and ask for the upgrade again.
+- **There is no way back**: the service has no backup of the data yet, and an older version may not
+  read what a newer one has written. Try a new version on another cluster first, and look for APIs
+  your applications use that it does not have any more.
+
+The local disk of the control plane VM is lost each time, with everything somebody has put there.
+
 ## Snapshots of the nodes
 
 **Do not make snapshots of the VMs of the clusters**, and leave these VMs out of backup software that
@@ -185,6 +222,8 @@ persistent volume in one:
 No data is lost. To go on, delete the snapshots of the VM in WebAdmin (Compute → Virtual Machines →
 the VM → Snapshots); the rest happens by itself.
 
+The control plane VM has such a disk always: with a snapshot it cannot be replaced or upgraded.
+
 A snapshot of a node is no backup of the cluster either: nodes are replaced, not restored.
 
 ## Events
@@ -194,9 +233,9 @@ origin `ovirt-k8s-service` and the VM or the oVirt cluster it is about:
 
 | Severity | Events |
 |---|---|
-| normal | a cluster or a node group is created, changed, scaled, ready, deleted; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
-| warning | the API of a cluster does not answer; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM |
-| error | the creation of a cluster has failed; the only control plane node is about to be deleted |
+| normal | a cluster or a node group is created, changed, scaled, ready, deleted; the control plane is upgraded; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
+| warning | the API of a cluster does not answer; the control plane VM is gone and another one goes on with its data; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM |
+| error | the creation of a cluster has failed |
 | alert | a second machine has asked for the configuration of a node |
 
 Events wait in the database while the engine does not answer, for up to a week. The engine shows the
@@ -231,6 +270,7 @@ written at every start.
 | `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |
 | | `username`, `password` or `password-file` | the ones of `ENGINE` | an account that may change the networks |
 | `NODES` | `drain-timeout` | `900` | seconds the pods of a worker that leaves have for moving; then it is deleted anyway |
+| | `thin-cluster-max` | `10` | how many workers a [thin cluster](#thin-clusters) can have, 1..1000 |
 | `CLUSTER_AUTOSCALER` | `scale-down-after` | `600` | seconds a node must have been hardly used before it is removed, 60..86400 |
 | | `program` | `/usr/libexec/ovirt-k8s-service/cluster-autoscaler` | |
 | `VOLUMES` | `storage-domains` | | the storage domains of the engine for the persistent volumes of the clusters, separated by commas; without them no volumes can be made |

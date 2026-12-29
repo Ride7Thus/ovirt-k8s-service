@@ -434,7 +434,8 @@ func (p *pass) down(ctx context.Context, vm uuid.UUID) (bool, error) {
 	return machine.Status == "down", err
 }
 
-// sweep forgets the workers whose VM is gone without a hook: deleted by hand, or with its group.
+// sweep forgets the workers whose VM is gone without a hook: deleted by hand, or with its group. In
+// Kubernetes the control plane node of before is left too, once another one has its place.
 func (p *pass) sweep(ctx context.Context, api Kubernetes, seen []kube.Node, nodes []store.Node, known map[uuid.UUID]bool) error {
 	gone := map[uuid.UUID]string{}
 	for _, n := range nodes {
@@ -445,7 +446,7 @@ func (p *pass) sweep(ctx context.Context, api Kubernetes, seen []kube.Node, node
 		}
 	}
 	for _, n := range seen {
-		if n.VM != uuid.Nil && !n.ControlPlane && !known[n.VM] {
+		if n.VM != uuid.Nil && !known[n.VM] {
 			gone[n.VM] = n.Name
 		}
 	}

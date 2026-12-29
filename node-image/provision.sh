@@ -43,6 +43,13 @@ jq -n --arg os "$os" --arg base "${base##*/}" --arg kubernetes "$kubernetes" --a
     --argjson images "$(crictl images -o json | jq '[.images[] | .repoTags[0] as $t | .repoDigests[] | {name: ($t // .), digest: .}] | sort_by(.digest)')" \
     --argjson packages "$(list_packages | sort | jq -R . | jq -s .)" \
     '{os: $os, base: $base, kubernetes: $kubernetes, kernel: $kernel, images: $images, packages: $packages}' > "$manifest"
+# the same names on every node, whatever its version: internal/addons/system.yaml
+for image in $(kubeadm config images list --kubernetes-version "v$kubernetes" | grep -E '/(kube-proxy|coredns):'); do
+    name=${image##*/}
+    name=ovks.internal/${name%%:*}:node
+    ctr -n k8s.io images tag "$image" "$name" >/dev/null
+    ctr -n k8s.io images label "$name" io.cri-containerd.pinned=pinned >/dev/null
+done
 systemctl stop kubelet.service containerd.service
 
 say "clean"

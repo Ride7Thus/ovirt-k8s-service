@@ -82,7 +82,7 @@ func TestNodeWaitsForItsVolumes(t *testing.T) {
 	if message := f.event(t, "NodeDrainTimeout"); !strings.Contains(message, "the volume data") {
 		t.Errorf("event %q", message)
 	}
-	if len(f.engine.Disks()) != 1 {
+	if len(f.engine.Disks()) != 2 {
 		t.Error("the disk is gone with the VM")
 	}
 }

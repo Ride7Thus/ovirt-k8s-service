@@ -35,8 +35,17 @@ func TestKubernetes(t *testing.T) {
 	if output, err := user("auth", "can-i", "delete", "nodes"); err == nil {
 		t.Errorf("rights without the manifest: %s", output)
 	}
+	if err := cluster.Apply(ctx, addons.System); err == nil {
+		t.Error("kube-proxy is changed before kubeadm has made it")
+	}
+	if err := cluster.Apply(ctx, addons.Access); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := c.Run(t, "kubeadm", "init", "phase", "addon", "all", "--config", c.Path("kubeadm.yaml"), "--kubeconfig", path); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
 	for range 2 {
-		for _, manifest := range [][]byte{addons.Network, addons.Access} {
+		for _, manifest := range [][]byte{addons.System, addons.Network, addons.Access} {
 			if err := cluster.Apply(ctx, manifest); err != nil {
 				t.Fatal(err)
 			}
@@ -46,12 +55,16 @@ func TestKubernetes(t *testing.T) {
 		!strings.Contains(output, "daemonset.apps/cilium\n") || !strings.Contains(output, "deployment.apps/cilium-operator") {
 		t.Errorf("%v: %s", err, output)
 	}
+	if output, err := user("get", "daemonsets,deployments", "-n", "kube-system", "-o", `jsonpath={range .items[*].spec.template.spec.containers[*]}{.image} {.imagePullPolicy} {.command[0]}{"\n"}{end}`); err != nil ||
+		!strings.Contains(output, "ovks.internal/kube-proxy:node Never /usr/local/bin/kube-proxy\n") || !strings.Contains(output, "ovks.internal/coredns:node Never") {
+		t.Errorf("%v: %s", err, output)
+	}
 	if err := cluster.Apply(ctx, []byte("apiVersion: v1\nkind: Nonsense\nmetadata: {name: x}\n")); err == nil {
 		t.Error("a kind that does not exist")
 	}
 
-	if _, err := cluster.DNSReady(ctx); err == nil {
-		t.Error("no CoreDNS, and no error")
+	if ready, err := cluster.DNSReady(ctx); err != nil || ready {
+		t.Errorf("CoreDNS without a node: %t %v", ready, err)
 	}
 	vm := uuid.New()
 	node := `{"apiVersion":"v1","kind":"Node","metadata":{"name":"prod-cp-1"},"spec":{"providerID":"` + kube.ProviderID(vm) + `"}}`

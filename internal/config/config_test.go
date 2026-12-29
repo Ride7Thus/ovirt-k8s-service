@@ -181,6 +181,19 @@ func TestDrainTimeout(t *testing.T) {
 	}
 }
 
+func TestThinClusterMax(t *testing.T) {
+	for value, want := range map[string]int32{"": 10, "1": 1, "1000": 1000, "0": -1, "1001": -1, "many": -1} {
+		var environ []string
+		if value != "" {
+			environ = []string{"OVIRT_K8S_SERVICE__NODES__THIN_CLUSTER_MAX=" + value}
+		}
+		c, _, err := config.Load(t.TempDir(), t.TempDir(), environ)
+		if (err != nil) != (want < 0) || err == nil && c.Nodes.ThinClusterMax != want {
+			t.Errorf("%q: %v %+v", value, err, c)
+		}
+	}
+}
+
 func account(c *config.Config) string {
 	username, password := c.ProviderAccount()
 	return username + " " + password.Reveal()

@@ -34,6 +34,16 @@ func TestRead(t *testing.T) {
 	if err != nil || template.ID != id || template.Name != "ovks-1.37" || template.Status != "ok" {
 		t.Errorf("template %+v, %v", template, err)
 	}
+	domains, err := client.StorageDomains(t.Context())
+	if err != nil || len(domains) != 1 {
+		t.Fatalf("%+v, %v", domains, err)
+	}
+	if ids, err := client.TemplateDomains(t.Context(), id); err != nil || len(ids) != 1 || ids[0] != domains[0].ID {
+		t.Errorf("the disks of the template are in %v, %v", ids, err)
+	}
+	if _, err := client.TemplateDomains(t.Context(), uuid.NewString()); !clients.IsNotFound(err) {
+		t.Errorf("the disks of no template: %v", err)
+	}
 	id = server.AddVnicProfile("nodes", "k8s")
 	profile, err := client.VnicProfile(t.Context(), id)
 	if err != nil || profile.ID != id || profile.Name != "nodes" || profile.NetworkName != "k8s" {

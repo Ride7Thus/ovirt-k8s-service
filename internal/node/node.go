@@ -166,7 +166,7 @@ func (j *joining) attempt(ctx context.Context) error {
 		}
 		// it may be a member of etcd, which a second one would not replace
 		if s.Action == openapi.BootstrapActionJoinControlPlane || s.Attempts >= attempts {
-			return j.fail(last)
+			return j.fail("kubeadm", last)
 		}
 		j.Logger.WithField("attempt", s.Attempts).Warn("kubeadm runs again: " + last)
 		j.progress(ctx, fmt.Sprintf("attempt %d of %d: %s", s.Attempts, attempts, last))
@@ -187,12 +187,24 @@ func (j *joining) attempt(ctx context.Context) error {
 		return fmt.Errorf("the service wants %q, which this version of ovks-node does not know", config.Action)
 	}
 	j.Logger.WithFields(logrus.Fields{"action": config.Action, "node": config.NodeName}).Info("got the configuration")
+	reset := []string{"reset", "--force", "--cri-socket", criSocket}
+	if disk := config.DataDisk; disk != nil {
+		if err := j.mount(ctx, *disk); err != nil {
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			// another VM may do better; the data stays as it is
+			return j.fail("data disk", err.Error())
+		}
+		// this phase deletes the data of etcd too
+		reset = append(reset, "--skip-phases=remove-etcd-member")
+	}
 	again := s.Attempts > 0
 	if again {
 		if err := j.count(config.Action); err != nil {
 			return err
 		}
-		if output, err := j.kubeadm(ctx, "reset", "--force", "--cri-socket", criSocket); err != nil {
+		if output, err := j.kubeadm(ctx, reset...); err != nil {
 			return j.ended(ctx, err, output)
 		}
 	}
@@ -271,8 +283,8 @@ func (j *joining) write(config openapi.BootstrapConfig) error {
 	return writeFile(j.path(kubeadmPath), []byte(config.KubeadmConfig), 0o600)
 }
 
-func (j *joining) fail(message string) error {
-	j.state.Failed = &failure{Step: "kubeadm", Message: message}
+func (j *joining) fail(step, message string) error {
+	j.state.Failed = &failure{Step: step, Message: message}
 	return j.save(j.state)
 }
 

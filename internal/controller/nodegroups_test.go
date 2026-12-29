@@ -680,6 +680,10 @@ func TestNodeGroupRefused(t *testing.T) {
 func TestControlPlaneLeaves(t *testing.T) {
 	t.Parallel()
 	f := startFarm(t)
+	// made before there were data disks
+	if err := f.db.Rows.WithContext(t.Context()).Where("kind = ?", store.ResourceDataDisk).Delete(&store.Resource{}).Error; err != nil {
+		t.Fatal(err)
+	}
 	group := "ovks-" + f.short + "-control-plane"
 	vm := slices.Collect(maps.Keys(f.autoscaling.In(group, "InService")))[0]
 	f.autoscaling.SetUnhealthy(vm)
