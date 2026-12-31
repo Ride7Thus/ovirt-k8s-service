@@ -110,12 +110,3 @@ func (c *Cluster) Nodes(ctx context.Context) ([]Node, error) {
 	}
 	return nodes, nil
 }
-
-// DNSReady tells whether the names of the services can be resolved.
-func (c *Cluster) DNSReady(ctx context.Context) (bool, error) {
-	deployment, err := c.api.AppsV1().Deployments(metav1.NamespaceSystem).Get(ctx, "coredns", metav1.GetOptions{})
-	if err != nil {
-		return false, fmt.Errorf("CoreDNS: %w", err)
-	}
-	return deployment.Status.AvailableReplicas > 0, nil
-}

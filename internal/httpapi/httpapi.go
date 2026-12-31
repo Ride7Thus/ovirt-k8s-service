@@ -40,6 +40,9 @@ type Clusters interface {
 	AddNodeGroup(ctx context.Context, row *store.NodeGroup, user string) error
 	ChangeNodeGroup(ctx context.Context, id uuid.UUID, user string, change func(*store.NodeGroup) error) (*store.NodeGroup, error)
 	UpgradeNodeGroup(ctx context.Context, id uuid.UUID, user string) (*store.NodeGroup, error)
+	AddBackup(ctx context.Context, cluster uuid.UUID, reason openapi.BackupReason, user string) (*store.Backup, error)
+	Backups(ctx context.Context, cluster uuid.UUID) ([]store.Backup, error)
+	RestoreCluster(ctx context.Context, id, backup uuid.UUID, user string) (*store.Cluster, error)
 	UpgradeCluster(ctx context.Context, id uuid.UUID, version, user string) (*store.Cluster, error)
 	DeleteNodeGroup(ctx context.Context, id uuid.UUID, user string, now bool) (*store.NodeGroup, error)
 	// TouchGroup has the controller look at the cluster of a group of ovirt-autoscaling now
@@ -87,6 +90,8 @@ type Options struct {
 	Nodes Nodes
 	// Volumes makes the volumes of the clusters; nil without an engine
 	Volumes Volumes
+	// Backups has the files of the backups
+	Backups Backups
 	// Users signs users in; nil without an engine
 	Users Users
 	// Authenticators by the name of a security scheme of the contract. An operation none of

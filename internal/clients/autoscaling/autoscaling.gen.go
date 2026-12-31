@@ -663,7 +663,7 @@ type ErrorDetail_Loc_Item struct {
 // Group defines model for Group.
 type Group struct {
 	ClusterConfigurationProfileID openapi_types.UUID `json:"cluster_configuration_profile_id"`
-	CreatedAt                     time.Time          `json:"created_at"`
+	CreatedAt                     Time               `json:"created_at"`
 	DesiredCapacity               int                `json:"desired_capacity"`
 
 	// HealthCheckGracePeriod Seconds after an instance went in service before its health is checked
@@ -696,8 +696,8 @@ type Group struct {
 	Tags                             *map[string]string `json:"tags,omitempty"`
 
 	// TerminationNoticeSeconds Seconds between the termination warning and the termination: 0 (no warning) or 60..3600
-	TerminationNoticeSeconds *int      `json:"termination_notice_seconds,omitempty"`
-	UpdatedAt                time.Time `json:"updated_at"`
+	TerminationNoticeSeconds *int `json:"termination_notice_seconds,omitempty"`
+	UpdatedAt                Time `json:"updated_at"`
 }
 
 // GroupHealthCheckType ovirt: the status of the VM; lb: also the members of its load balancer pools
@@ -827,7 +827,7 @@ type Initialization struct {
 // Instance instance_id is the oVirt VM id; id is the row id (its last 6 characters end the VM name)
 type Instance struct {
 	AutoscalingGroupID *openapi_types.UUID   `json:"autoscaling_group_id"`
-	CreatedAt          time.Time             `json:"created_at"`
+	CreatedAt          Time                  `json:"created_at"`
 	HealthStatus       *InstanceHealthStatus `json:"health_status,omitempty"`
 
 	// HealthStatusReason Why the instance is unhealthy
@@ -853,7 +853,7 @@ type Instance struct {
 
 	// TerminationTime InService:TerminationNotice: when the termination starts
 	TerminationTime *time.Time `json:"termination_time"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	UpdatedAt       Time       `json:"updated_at"`
 
 	// VnicProfileIds NIC name -> the vNIC profile of the group it was launched with (null: the group named no NICs); a profile no longer current means a former network
 	VnicProfileIds *map[string]openapi_types.UUID `json:"vnic_profile_ids"`
@@ -916,7 +916,7 @@ type InstanceRefresh struct {
 
 	// CheckpointUntil Waiting at a checkpoint until then
 	CheckpointUntil      *time.Time            `json:"checkpoint_until"`
-	CreatedAt            time.Time             `json:"created_at"`
+	CreatedAt            Time                  `json:"created_at"`
 	DesiredConfiguration *DesiredConfiguration `json:"desired_configuration"`
 	EndTime              *time.Time            `json:"end_time"`
 	ID                   openapi_types.UUID    `json:"id"`
@@ -937,7 +937,7 @@ type InstanceRefresh struct {
 	StartTime    *time.Time            `json:"start_time"`
 	Status       InstanceRefreshStatus `json:"status"`
 	StatusReason *string               `json:"status_reason"`
-	UpdatedAt    time.Time             `json:"updated_at"`
+	UpdatedAt    Time                  `json:"updated_at"`
 }
 
 // InstanceRefreshStatus defines model for InstanceRefresh.Status.
@@ -954,13 +954,13 @@ type InstanceRefreshCreate struct {
 
 // LaunchTemplate default_version is what groups with '$Default' launch, latest_version what '$Latest' ones do
 type LaunchTemplate struct {
-	CreatedAt      time.Time          `json:"created_at"`
+	CreatedAt      Time               `json:"created_at"`
 	DefaultVersion int                `json:"default_version"`
 	Description    *string            `json:"description"`
 	ID             openapi_types.UUID `json:"id"`
 	LatestVersion  int                `json:"latest_version"`
 	Name           string             `json:"name"`
-	UpdatedAt      time.Time          `json:"updated_at"`
+	UpdatedAt      Time               `json:"updated_at"`
 }
 
 // LaunchTemplateCreate defines model for LaunchTemplateCreate.
@@ -1013,7 +1013,7 @@ type LaunchTemplateVersion struct {
 	// CPU vCPUs instead of the template's
 	CPU              *int                `json:"cpu"`
 	CPUProfileID     *openapi_types.UUID `json:"cpu_profile_id"`
-	CreatedAt        time.Time           `json:"created_at"`
+	CreatedAt        Time                `json:"created_at"`
 	CustomProperties *[]CustomProperty   `json:"custom_properties,omitempty"`
 	Description      *string             `json:"description"`
 
@@ -1119,7 +1119,7 @@ type LifecycleActionTransition string
 // LifecycleHook defines model for LifecycleHook.
 type LifecycleHook struct {
 	AutoscalingGroupID openapi_types.UUID          `json:"autoscaling_group_id"`
-	CreatedAt          time.Time                   `json:"created_at"`
+	CreatedAt          Time                        `json:"created_at"`
 	DefaultResult      *LifecycleHookDefaultResult `json:"default_result,omitempty"`
 
 	// HeartbeatTimeout Seconds
@@ -1133,7 +1133,7 @@ type LifecycleHook struct {
 	// NotificationTargetID Where the message of an action goes; without one the action is completed via the API only
 	NotificationTargetID *openapi_types.UUID     `json:"notification_target_id"`
 	Transition           LifecycleHookTransition `json:"transition"`
-	UpdatedAt            time.Time               `json:"updated_at"`
+	UpdatedAt            Time                    `json:"updated_at"`
 }
 
 // LifecycleHookDefaultResult defines model for LifecycleHook.DefaultResult.
@@ -1171,7 +1171,7 @@ type LifecycleHookCreateTransition string
 // LoadBalancerAttachment defines model for LoadBalancerAttachment.
 type LoadBalancerAttachment struct {
 	AutoscalingGroupID  openapi_types.UUID  `json:"autoscaling_group_id"`
-	CreatedAt           time.Time           `json:"created_at"`
+	CreatedAt           Time                `json:"created_at"`
 	DeregistrationDelay int                 `json:"deregistration_delay"`
 	ID                  openapi_types.UUID  `json:"id"`
 	LoadbalancerID      *openapi_types.UUID `json:"loadbalancer_id"`
@@ -1184,7 +1184,7 @@ type LoadBalancerAttachment struct {
 	// State Removing: the members drain and are deleted, then the attachment is
 	State     LoadBalancerAttachmentState `json:"state"`
 	SubnetID  *openapi_types.UUID         `json:"subnet_id"`
-	UpdatedAt time.Time                   `json:"updated_at"`
+	UpdatedAt Time                        `json:"updated_at"`
 
 	// Warnings Only in the answer to its creation: what may not work as expected
 	Warnings *[]string `json:"warnings,omitempty"`
@@ -1303,7 +1303,7 @@ type NotificationTarget struct {
 
 	// CaFile CA bundle on the service host
 	CaFile      *string            `json:"ca_file"`
-	CreatedAt   time.Time          `json:"created_at"`
+	CreatedAt   Time               `json:"created_at"`
 	EndpointURL *string            `json:"endpoint_url"`
 	Exchange    *string            `json:"exchange"`
 	ID          openapi_types.UUID `json:"id"`
@@ -1315,7 +1315,7 @@ type NotificationTarget struct {
 	SecretSet bool                   `json:"secret_set"`
 	TopicArn  *string                `json:"topic_arn"`
 	Type      NotificationTargetType `json:"type"`
-	UpdatedAt time.Time              `json:"updated_at"`
+	UpdatedAt Time                   `json:"updated_at"`
 	URL       *string                `json:"url"`
 
 	// UsedBy Lifecycle hooks and groups that send to it

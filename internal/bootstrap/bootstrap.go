@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -67,7 +68,11 @@ type Service struct {
 	Autoscaling *autoscaling.Client
 	Engine      *engine.Client
 	Issue       Issuer
-	Logger      *logrus.Logger
+	// Backups has the data of the backups; *backups.Service does
+	Backups interface {
+		Open(row *store.Backup) (io.ReadCloser, error)
+	}
+	Logger *logrus.Logger
 
 	limits *limits
 }

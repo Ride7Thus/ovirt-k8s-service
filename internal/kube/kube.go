@@ -35,6 +35,9 @@ const (
 type Cluster struct {
 	api     kubernetes.Interface
 	objects dynamic.Interface
+
+	config      *rest.Config
+	authorities *pki.Bundle
 }
 
 // Connect makes a client with a certificate of its own. Nothing is sent yet. The group has all
@@ -59,7 +62,7 @@ func Connect(endpoint string, authorities *pki.Bundle) (*Cluster, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the client of the Kubernetes API: %w", err)
 	}
-	return &Cluster{api: api, objects: objects}, nil
+	return &Cluster{api: api, objects: objects, config: config, authorities: authorities}, nil
 }
 
 // BootstrapToken lets one node join a cluster.

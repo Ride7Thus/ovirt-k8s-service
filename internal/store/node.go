@@ -186,6 +186,9 @@ func reject(tx *gorm.DB, node *Node) error {
 }
 
 func decide(tx *gorm.DB, cluster *Cluster, node *Node) (NodeTurn, error) {
+	if node.Superseded {
+		return NodeTurn{}, nil
+	}
 	if node.IsInit {
 		return NodeTurn{Action: openapi.BootstrapActionInit}, nil
 	}
@@ -244,6 +247,16 @@ func hasDataDisk(tx *gorm.DB, cluster uuid.UUID) (bool, error) {
 	var disks int64
 	err := tx.Model(&Resource{}).Where("cluster_id = ? AND kind = ? AND external_id IS NOT NULL", cluster, ResourceDataDisk).Count(&disks).Error
 	return disks > 0, err
+}
+
+// InitNode returns a node that has the init role, and its cluster, or ErrNotFound.
+func (s *Store) InitNode(ctx context.Context, vm uuid.UUID) (*Node, *Cluster, error) {
+	var node Node
+	if err := s.take(ctx, &node, "vm_id = ? AND is_init AND NOT superseded", vm); err != nil {
+		return nil, nil, err
+	}
+	cluster, err := s.Cluster(ctx, node.ClusterID)
+	return &node, cluster, err
 }
 
 // ReleaseInit takes the init role from a VM that is deleted, if another one may have it.

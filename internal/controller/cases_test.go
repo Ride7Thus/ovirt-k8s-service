@@ -103,6 +103,10 @@ func (w *world) checkGroup(t *testing.T, id uuid.UUID, secured bool) {
 		string(*g.ScalingMode) != "manual" || !*g.NewInstancesProtectedFromScaleIn {
 		t.Errorf("%+v", g)
 	}
+	pools, err := w.groups.LoadBalancers(t.Context(), g.ID)
+	if err != nil || len(pools) != 1 || pools[0].DeregistrationDelay != 0 {
+		t.Errorf("the only node would keep the API away for longer: %v %+v", err, pools)
+	}
 	hooks, err := w.groups.LifecycleHooks(t.Context(), g.ID)
 	if err != nil || len(hooks) != 2 || hooks[0].NotificationTargetID == nil || hooks[1].NotificationTargetID == nil {
 		t.Errorf("%v %+v", err, hooks)

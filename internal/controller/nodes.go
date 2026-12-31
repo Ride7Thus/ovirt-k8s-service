@@ -126,7 +126,7 @@ func cmp(value, otherwise string) string {
 // nobody tells why no VM has asked for its configuration.
 func (p *pass) nobody(instances map[uuid.UUID]autoscaling.Instance) error {
 	for _, vm := range instances {
-		if p.now().Sub(vm.CreatedAt) > silence {
+		if p.ages.of(vm.InstanceID, p.now()) > silence {
 			return waitFor("The VM %s runs for more than %d minutes and has not asked for its configuration. "+
 				"The network of the nodes must let them reach %s", vm.InstanceID, int(silence.Minutes()), p.Settings.API.PublicURL)
 		}
@@ -314,8 +314,18 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 		})
 	}
 
+	backup, err := p.pendingBackup(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if backup != nil && backup.StatusReason != nil && failed == nil {
+		issues = append(issues, openapi.HealthIssue{
+			Code: openapi.HealthIssueCodeBackupFailed, Message: "The cluster is not backed up: " + *backup.StatusReason, ResourceIds: []string{},
+		})
+	}
+	_, strays := p.strayPorts(ctx)
 	leaves, waits, err := p.lookAtControlPlane(ctx, api, seen)
-	errs := []error{err}
+	errs := []error{strays, err}
 	issues = append(issues, leaves...)
 	if !slices.EqualFunc(issues, p.cluster.Issues, func(a, b openapi.HealthIssue) bool { return a.Code == b.Code && a.Message == b.Message }) {
 		if err := p.Store.SetClusterIssues(ctx, p.cluster, issues); err != nil {
@@ -343,6 +353,13 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 		}
 	}
 	errs = append(errs, p.sweep(ctx, api, seen, nodes, known))
+	if api != nil && p.cluster.Status == openapi.ClusterStatusACTIVE {
+		moved, err := api.MoveDNS(ctx, seen)
+		if moved {
+			p.log.Info("CoreDNS moves from the control plane to the workers")
+		}
+		errs = append(errs, err)
+	}
 	if p.cluster.Status == openapi.ClusterStatusUPDATING {
 		err = p.upgrade(ctx, api, waits)
 	} else {
@@ -374,7 +391,11 @@ func (p *pass) lookAtControlPlane(ctx context.Context, api Kubernetes, seen []ku
 	}
 	if p.movable() {
 		waits, err := p.replace(ctx, instances)
-		if issue := p.controlPlaneIssue(waits); issue != nil {
+		if err != nil {
+			return nil, waits, err
+		}
+		issue, err := p.controlPlaneIssue(ctx, waits)
+		if issue != nil {
 			return []openapi.HealthIssue{*issue}, waits, err
 		}
 		return nil, waits, err

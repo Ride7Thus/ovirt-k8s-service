@@ -3,8 +3,10 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +29,8 @@ const (
 	requestTimeout = 90 * time.Second
 	// maxAnswer is far above a configuration with all its certificates
 	maxAnswer = 1 << 20
+	// downloadTimeout is for a snapshot of up to 8 GiB
+	downloadTimeout = 20 * time.Minute
 )
 
 // refusal is an answer that asking again does not change.
@@ -143,6 +147,67 @@ func (s *server) once(ctx context.Context, path string, data []byte, answer any)
 		return retryAfter(response), errors.New("too many requests")
 	}
 	return 0, fmt.Errorf("the service answered %d: %s", response.StatusCode, detailOf(body))
+}
+
+// download asks until it has the file: of this size and with this checksum.
+func (s *server) download(ctx context.Context, path string, body any, to string, size int64, sum string) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	for pause := firstPause; ; pause = min(2*pause, maxPause) {
+		wait, err := s.fetch(ctx, path, data, to, size, sum)
+		var final *refusal
+		if err == nil || errors.As(err, &final) {
+			return err
+		}
+		s.log("the snapshot cannot be had now, asking again", err)
+		if !s.sleep(ctx, max(wait, pause)) {
+			return errors.Join(context.Cause(ctx), err)
+		}
+	}
+}
+
+func (s *server) fetch(ctx context.Context, path string, data []byte, to string, size int64, sum string) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, s.base+path, bytes.NewReader(data))
+	if err != nil {
+		return 0, err
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Auth-Token", s.token)
+	// the context has the time for it
+	web := *s.http
+	web.Timeout = 0
+	response, err := web.Do(r) // #nosec G704 -- the address cloud-init has written
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
+		text, _ := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
+		return 0, &refusal{response.StatusCode, detailOf(text)}
+	case http.StatusTooManyRequests:
+		return retryAfter(response), errors.New("too many requests")
+	default:
+		return 0, fmt.Errorf("the service answered %d", response.StatusCode)
+	}
+	file, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- on the disk of the cluster
+	if err != nil {
+		return 0, err
+	}
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, size+1))
+	if err = errors.Join(err, file.Close()); err != nil {
+		return 0, err
+	}
+	if n != size || hex.EncodeToString(hash.Sum(nil)) != sum {
+		return 0, fmt.Errorf("%d bytes have come of %d, or others", n, size)
+	}
+	return 0, nil
 }
 
 func retryAfter(response *http.Response) time.Duration {

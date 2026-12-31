@@ -59,6 +59,10 @@ func TestKubernetes(t *testing.T) {
 		!strings.Contains(output, "ovks.internal/kube-proxy:node Never /usr/local/bin/kube-proxy\n") || !strings.Contains(output, "ovks.internal/coredns:node Never") {
 		t.Errorf("%v: %s", err, output)
 	}
+	if output, err := user("get", "deployment", "coredns", "-n", "kube-system", "-o", "jsonpath={.spec.template.spec.affinity}"); err != nil ||
+		!strings.Contains(output, "node-role.kubernetes.io/control-plane") || !strings.Contains(output, "podAntiAffinity") {
+		t.Errorf("%v: %s", err, output)
+	}
 	if err := cluster.Apply(ctx, []byte("apiVersion: v1\nkind: Nonsense\nmetadata: {name: x}\n")); err == nil {
 		t.Error("a kind that does not exist")
 	}
@@ -74,5 +78,36 @@ func TestKubernetes(t *testing.T) {
 	nodes, err := cluster.Nodes(ctx)
 	if err != nil || len(nodes) != 1 || nodes[0].VM != vm || nodes[0].Name != "prod-cp-1" || nodes[0].Ready {
 		t.Errorf("%v %+v", err, nodes)
+	}
+	// CoreDNS is on the control plane; as soon as there is a worker it moves, once
+	pod := func(name, on string) string {
+		return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"` + name + `","namespace":"kube-system","labels":{"k8s-app":"kube-dns"}},"spec":{"nodeName":"` + on +
+			`","automountServiceAccountToken":false,"containers":[{"name":"c","image":"x"}]}}`
+	}
+	if output, err := user("create", "serviceaccount", "default", "-n", "kube-system"); err != nil && !strings.Contains(output, "exists") {
+		t.Fatalf("%v: %s", err, output)
+	}
+	for _, name := range []string{"dns-1", "dns-2"} {
+		if output, err := user("create", "-f", c.Write(t, "pod.json", pod(name, "prod-cp-1"))); err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+	}
+	master, worker := kube.Node{Name: "prod-cp-1", ControlPlane: true, Ready: true}, kube.Node{Name: "w1", Ready: true}
+	for i, step := range []struct {
+		nodes []kube.Node
+		moves bool
+	}{
+		{[]kube.Node{master}, false}, {[]kube.Node{master, {Name: "w1"}}, false}, {[]kube.Node{master, worker}, true}, {[]kube.Node{master, worker}, false},
+	} {
+		if moved, err := cluster.MoveDNS(ctx, step.nodes); err != nil || moved != step.moves {
+			t.Errorf("step %d: %t %v", i, moved, err)
+		}
+	}
+	// what this service applies later leaves it alone
+	if err := cluster.Apply(ctx, addons.System); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := user("get", "deployment", "coredns", "-n", "kube-system", "-o", "jsonpath={.spec.template.metadata.annotations}"); err != nil || !strings.Contains(output, "moved-at") {
+		t.Errorf("%v: %s", err, output)
 	}
 }

@@ -64,6 +64,9 @@ make node-image OS=debian-13
 make test-node-upgrade OS=debian-13 FROM=1.36.8
 ```
 
+`make test-node-restore OS=debian-13` tries a [backup](../README.md#backups-of-the-clusters) of a cluster: its
+control plane VM is gone with the data disk, and another one starts from the backup.
+
 ### Change what is in it
 
 [`node-image/versions`](../node-image/versions) has the versions, the same for every operating system:

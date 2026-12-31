@@ -32,6 +32,8 @@ type Cluster struct {
 	Server string
 	// CertsOutput is what kubeadm printed when it made the certificates
 	CertsOutput string
+	// Etcd is the address of its etcd
+	Etcd string
 
 	programs, dir string
 }
@@ -84,7 +86,7 @@ apiServer: {certSANs: [127.0.0.1]}
 	}
 
 	etcd, peers, api := freePort(t), freePort(t), freePort(t)
-	c.Server = "https://127.0.0.1:" + api
+	c.Server, c.Etcd = "https://127.0.0.1:"+api, "127.0.0.1:"+etcd
 	c.start(t, "etcd", "--data-dir", c.Path("etcd"), "--listen-client-urls", "https://127.0.0.1:"+etcd,
 		"--advertise-client-urls", "https://127.0.0.1:"+etcd, "--listen-peer-urls", "http://127.0.0.1:"+peers,
 		"--initial-cluster", "default=http://127.0.0.1:"+peers, "--initial-advertise-peer-urls", "http://127.0.0.1:"+peers,

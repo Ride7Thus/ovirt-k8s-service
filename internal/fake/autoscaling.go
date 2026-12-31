@@ -98,7 +98,7 @@ func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
 	a := &Autoscaling{Profile: uuid.New(), engine: engine, ovn: ovn, version: "2.1.1"}
 	a.errorBody = func(_ string, _ int, message string) any { return object{"detail": message} }
 	a.start(t, "autoscaling", api{
-		contract: contracts.Autoscaling, signedIn: a.signedIn, after: a.deliver,
+		contract: contracts.Autoscaling, zoneless: []string{"created_at", "updated_at"}, signedIn: a.signedIn, after: a.deliver,
 		handlers: map[string]handler{
 			"get_info": a.getInfo,
 
@@ -154,6 +154,13 @@ func (a *Autoscaling) Advance(d time.Duration) {
 }
 
 func (a *Autoscaling) now() time.Time { return time.Now().Add(a.ahead).UTC() }
+
+// databaseTime is created_at or updated_at, on the clock of a database that is not in UTC.
+func databaseTime(at time.Time) autoscaling.Time {
+	return autoscaling.Time{Time: at.Add(-5 * time.Hour)}
+}
+
+func (a *Autoscaling) databaseNow() autoscaling.Time { return databaseTime(a.now()) }
 
 func (a *Autoscaling) signedIn(operation string, r *http.Request) (int, string) {
 	switch {
@@ -250,7 +257,7 @@ func (a *Autoscaling) createLaunchTemplate(r *request) (int, any) {
 	}
 	t := &launchTemplate{LaunchTemplate: autoscaling.LaunchTemplate{
 		ID: uuid.New(), Name: body.Name, Description: body.Description, DefaultVersion: 1,
-		CreatedAt: a.now(), UpdatedAt: a.now(),
+		CreatedAt: a.databaseNow(), UpdatedAt: a.databaseNow(),
 	}}
 	if status, answer := a.addVersion(t, body.Version, uuid.Nil); status != http.StatusCreated {
 		return status, answer
@@ -284,7 +291,7 @@ func (a *Autoscaling) addVersion(t *launchTemplate, data any, source uuid.UUID) 
 	if !a.engine.hasTemplate(version.TemplateID.String()) {
 		return fail(http.StatusUnprocessableEntity, "Not found in the engine: template %s", version.TemplateID)
 	}
-	version.ID, version.LaunchTemplateID, version.CreatedAt = uuid.New(), t.ID, a.now()
+	version.ID, version.LaunchTemplateID, version.CreatedAt = uuid.New(), t.ID, a.databaseNow()
 	version.VersionNumber = len(t.versions) + 1
 	t.versions = append(t.versions, version)
 	t.LatestVersion = version.VersionNumber
@@ -351,7 +358,7 @@ func (a *Autoscaling) createNotificationTarget(r *request) (int, any) {
 	t := &target{secret: deref(body.Secret), NotificationTarget: autoscaling.NotificationTarget{
 		ID: uuid.New(), Name: body.Name, Type: autoscaling.NotificationTargetType(body.Type), URL: body.URL,
 		CaFile: body.CaFile, VerifyTLS: body.VerifyTLS, SecretSet: deref(body.Secret) != "",
-		CreatedAt: a.now(), UpdatedAt: a.now(),
+		CreatedAt: a.databaseNow(), UpdatedAt: a.databaseNow(),
 	}}
 	a.targets = append(a.targets, t)
 	a.test(t.ID, object{"NotificationTargetName": t.Name})
@@ -372,7 +379,7 @@ func (a *Autoscaling) updateNotificationTarget(r *request) (int, any) {
 	if body.Secret != nil {
 		t.secret, t.SecretSet = *body.Secret, *body.Secret != ""
 	}
-	t.UpdatedAt = a.now()
+	t.UpdatedAt = a.databaseNow()
 	return http.StatusOK, t.NotificationTarget
 }
 
@@ -396,7 +403,7 @@ func (a *Autoscaling) createGroup(r *request) (int, any) {
 		return status, answer
 	}
 	marked := false
-	g.ID, g.CreatedAt, g.UpdatedAt, g.MarkedForDeletion = uuid.New(), a.now(), a.now(), &marked
+	g.ID, g.CreatedAt, g.UpdatedAt, g.MarkedForDeletion = uuid.New(), a.databaseNow(), a.databaseNow(), &marked
 	a.groups = append(a.groups, g)
 	return http.StatusCreated, g
 }
@@ -457,7 +464,7 @@ func (a *Autoscaling) updateGroup(r *request) (int, any) {
 	if status, answer := a.checkGroup(&changed); status != 0 {
 		return status, answer
 	}
-	changed.UpdatedAt = a.now()
+	changed.UpdatedAt = a.databaseNow()
 	*g = changed
 	return http.StatusOK, g
 }
@@ -525,12 +532,17 @@ func (a *Autoscaling) startInstanceRefresh(r *request) (int, any) {
 	if deref(g.MarkedForDeletion) || a.activeRefresh(g.ID) != nil {
 		return fail(http.StatusConflict, "The group is being deleted or has an active instance refresh")
 	}
+	warmup := deref(g.HealthCheckGracePeriod)
+	if asked := decode[autoscaling.InstanceRefreshCreate](r).Preferences; asked != nil && asked.InstanceWarmup != nil {
+		warmup = *asked.InstanceWarmup
+	}
 	refresh := &autoscaling.InstanceRefresh{
 		ID: uuid.New(), AutoscalingGroupID: g.ID, Status: autoscaling.InstanceRefreshStatusInProgress,
 		Preferences: autoscaling.RefreshPreferencesResponse{
 			MinHealthyPercentage: 90, MaxHealthyPercentage: 110, SkipMatching: true, ScaleInProtectedInstances: "Ignore",
+			InstanceWarmup: warmup,
 		},
-		CreatedAt: a.now(), UpdatedAt: a.now(),
+		CreatedAt: a.databaseNow(), UpdatedAt: a.databaseNow(),
 	}
 	a.refreshes = append(a.refreshes, refresh)
 	return http.StatusCreated, refresh
@@ -563,7 +575,7 @@ func (a *Autoscaling) refresh(g *autoscaling.Group) {
 		a.terminate(g, outdated)
 		return
 	}
-	active.Status, active.UpdatedAt = autoscaling.InstanceRefreshStatusSuccessful, a.now()
+	active.Status, active.UpdatedAt = autoscaling.InstanceRefreshStatusSuccessful, a.databaseNow()
 }
 
 // FailRefreshes ends the active instance refreshes.
@@ -572,7 +584,7 @@ func (a *Autoscaling) FailRefreshes(reason string) {
 	defer a.mu.Unlock()
 	for _, r := range a.refreshes {
 		if r.Status == autoscaling.InstanceRefreshStatusInProgress {
-			r.Status, r.StatusReason, r.UpdatedAt = autoscaling.InstanceRefreshStatusFailed, &reason, a.now()
+			r.Status, r.StatusReason, r.UpdatedAt = autoscaling.InstanceRefreshStatusFailed, &reason, a.databaseNow()
 		}
 	}
 }
@@ -616,7 +628,7 @@ func (a *Autoscaling) createLifecycleHook(r *request) (int, any) {
 	if err := json.Unmarshal(r.body, h); err != nil {
 		return fail(http.StatusInternalServerError, "%v", err)
 	}
-	h.ID, h.AutoscalingGroupID, h.CreatedAt, h.UpdatedAt = uuid.New(), g.ID, a.now(), a.now()
+	h.ID, h.AutoscalingGroupID, h.CreatedAt, h.UpdatedAt = uuid.New(), g.ID, a.databaseNow(), a.databaseNow()
 	a.hooks = append(a.hooks, h)
 	if h.NotificationTargetID != nil {
 		a.test(*h.NotificationTargetID, object{
@@ -672,7 +684,7 @@ func (a *Autoscaling) attachLoadBalancer(r *request) (int, any) {
 	l := &autoscaling.LoadBalancerAttachment{
 		ID: uuid.New(), AutoscalingGroupID: g.ID, PoolID: body.PoolID, ProtocolPort: body.ProtocolPort,
 		SubnetID: body.SubnetID, DeregistrationDelay: deref(body.DeregistrationDelay),
-		State: autoscaling.LoadBalancerAttachmentStateAdded, CreatedAt: a.now(), UpdatedAt: a.now(),
+		State: autoscaling.LoadBalancerAttachmentStateAdded, CreatedAt: a.databaseNow(), UpdatedAt: a.databaseNow(),
 	}
 	if balancer != nil {
 		id := uuid.MustParse(*balancer)
@@ -688,7 +700,7 @@ func (i *instance) state() string { return string(deref(i.LifecycleState)) }
 
 func (i *instance) enter(state, status string, now time.Time) {
 	s := autoscaling.InstanceLifecycleState(state)
-	i.LifecycleState, i.Status, i.UpdatedAt = &s, status, now
+	i.LifecycleState, i.Status, i.UpdatedAt = &s, status, databaseTime(now)
 }
 
 // of returns the instances of a group.
@@ -892,13 +904,16 @@ func (a *Autoscaling) dissolve(g *autoscaling.Group) {
 }
 
 func (a *Autoscaling) launch(g *autoscaling.Group) {
+	if t := a.template(g.LaunchTemplateID); t != nil && !a.engine.hasTemplate(t.versions[len(t.versions)-1].TemplateID.String()) {
+		return
+	}
 	a.launched++
 	id, now, template := uuid.New(), a.now(), g.LaunchTemplateID
 	healthy := autoscaling.InstanceHealthStatus("Healthy")
 	i := &instance{
 		Instance: autoscaling.Instance{
 			ID: uuid.New(), InstanceID: id, AutoscalingGroupID: &g.ID, LaunchTemplateID: &template,
-			HealthStatus: &healthy, CreatedAt: now,
+			HealthStatus: &healthy, CreatedAt: databaseTime(now),
 		},
 		name: fmt.Sprintf("%s-%s", g.NamingTemplate, id.String()[:8]), token: uuid.NewString(),
 		address: fmt.Sprintf("10.128.%d.%d", a.launched/250, a.launched%250+1),

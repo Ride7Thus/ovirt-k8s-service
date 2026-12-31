@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -96,6 +97,9 @@ func (u *Users) ask(ctx context.Context, token secret.Text) (string, error) {
 	return user.Name, nil
 }
 
+// noLogin is in the 401 for a user the engine knows and who has no role there at all.
+const noLogin = "is not authorized to perform login"
+
 // refusal tells what an answer of the engine means for the user. Who is no administrator may not
 // even read their own roles.
 func refusal(err error) error {
@@ -105,6 +109,9 @@ func refusal(err error) error {
 	}
 	switch answer.Status {
 	case http.StatusUnauthorized:
+		if strings.Contains(answer.Message, noLogin) {
+			return ErrRole
+		}
 		return ErrToken
 	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
 		return ErrRole

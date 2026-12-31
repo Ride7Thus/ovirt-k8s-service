@@ -102,6 +102,12 @@ func (s *Store) UpgradeCluster(ctx context.Context, id uuid.UUID, version, user 
 			}
 			return nil
 		}
+		if s.BackUpFirst && row.Status == openapi.ClusterStatusACTIVE && row.PlatformVersion != nil {
+			// with the version it still has; the controller waits for it
+			if err := addBackup(tx, row, &Backup{}, openapi.BackupReasonUpgrade, ""); err != nil {
+				return err
+			}
+		}
 		now := time.Now().UTC()
 		row.KubernetesVersion, row.PlatformVersion, row.TemplateID = version, &image.Patch, &image.TemplateID
 		row.Status, row.StatusReason, row.UpdatingSince = openapi.ClusterStatusUPDATING, nil, &now
@@ -161,4 +167,97 @@ func upgradeImage(tx *gorm.DB, row *Cluster, version string) (*KubernetesVersion
 		return nil, &SkewError{late}
 	}
 	return image, nil
+}
+
+// NewerError tells which node groups are newer than a version.
+type NewerError struct{ Groups []string }
+
+func (e *NewerError) Error() string { return "too new: " + strings.Join(e.Groups, ", ") }
+
+// ErrNoBackup tells that there is no such backup, or not yet.
+var ErrNoBackup = errors.New("there is no such backup")
+
+// RestoreCluster has the control plane start again from a backup, on a new disk; the controller replaces
+// the VM. It may be asked for in an upgrade too, or in another restore.
+func (s *Store) RestoreCluster(ctx context.Context, id, backup uuid.UUID, user string) (*Cluster, error) {
+	var row *Cluster
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		if row, err = lockCluster(tx, id); err != nil {
+			return err
+		}
+		switch {
+		case row.Status == openapi.ClusterStatusDELETING:
+			return ErrClusterClosed
+		case row.Status != openapi.ClusterStatusACTIVE && row.Status != openapi.ClusterStatusUPDATING:
+			return ErrNotActive
+		case row.ControlPlaneReplicas != 1:
+			return ErrNoDataDisk
+		}
+		var from Backup
+		err = notFound(tx.Take(&from, "cluster_id = ? AND id = ? AND status = ?", id, backup, openapi.BackupStatusAVAILABLE).Error)
+		if errors.Is(err, ErrNotFound) {
+			return ErrNoBackup
+		}
+		if err != nil {
+			return err
+		}
+		if err := restorable(tx, id, &from); err != nil {
+			return err
+		}
+		if s.BackUpFirst && row.Status == openapi.ClusterStatusACTIVE && row.PlatformVersion != nil {
+			// the way back when it was the wrong one
+			if err := addBackup(tx, row, &Backup{}, openapi.BackupReasonRestore, ""); err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&Node{}).Where("cluster_id = ? AND role = ?", id, openapi.NodeRoleControlPlane).Update("superseded", true).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&Resource{}).Where("cluster_id = ? AND kind = ?", id, ResourceDataDisk).
+			Updates(map[string]any{"external_id": nil, "tried_at": nil}).Error; err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		row.KubernetesVersion, row.PlatformVersion, row.TemplateID = from.KubernetesVersion, &from.Patch, &from.TemplateID
+		row.Status, row.StatusReason, row.UpdatingSince = openapi.ClusterStatusUPDATING, nil, &now
+		row.RestoreID, row.DataGeneration = &backup, row.DataGeneration+1
+		if err := tx.Model(row).Select("kubernetes_version", "platform_version", "template_id", "status", "status_reason", "updating_since",
+			"restore_id", "data_generation", "updated_at").Updates(*row).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&Event{
+			ClusterID: id, Type: openapi.EventTypeWarning, Reason: "ClusterRestore", UserName: &user,
+			Message: "The cluster goes back to its backup of " + from.CreatedAt.UTC().Format(backupTime),
+		}).Error; err != nil {
+			return err
+		}
+		return touch(tx, id)
+	})
+	return row, err
+}
+
+// restorable tells why the control plane cannot get the version of a backup.
+func restorable(tx *gorm.DB, id uuid.UUID, from *Backup) error {
+	var known int64
+	if err := tx.Model(&KubernetesVersion{}).Where("version = ?", from.KubernetesVersion).Count(&known).Error; err != nil {
+		return err
+	}
+	if known == 0 {
+		return &VersionError{"The version of the backup, " + from.KubernetesVersion + ", is not in the catalog any more"}
+	}
+	var groups []NodeGroup
+	if err := tx.Where("cluster_id = ?", id).Order("name").Find(&groups).Error; err != nil {
+		return err
+	}
+	var newer []string
+	for _, g := range groups {
+		if minor(g.KubernetesVersion) > minor(from.KubernetesVersion) {
+			newer = append(newer, g.Name)
+		}
+	}
+	if len(newer) > 0 {
+		return &NewerError{newer}
+	}
+	return nil
 }

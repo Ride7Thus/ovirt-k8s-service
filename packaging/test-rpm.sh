@@ -28,6 +28,19 @@ autoscaler() {
     [[ $said = *'in-cluster config'* ]] || fail "$1: cluster-autoscaler: $said"
     [ "$1" = package ] || $run test -w /tmp || fail "$1: /tmp cannot be written"
 }
+# the service can write its backups where they stay on the host, and nobody else can read them
+backups() {
+    local directory=/var/lib/$name pid
+    if [ "$1" = package ]; then
+        pid=$(systemctl show -P MainPID $name)
+        # as the service sees the file systems
+        nsenter -t "$pid" -m -S "$(id -u $name)" -G "$(id -g $name)" touch "$directory/$1" || fail "$1: $directory cannot be written"
+    else
+        podman exec $name touch "$directory/$1" || fail "$1: $directory cannot be written"
+    fi
+    [ "$(stat -c '%a %U' $directory)" = "700 $name" ] && [ "$(stat -c %U "$directory/$1")" = $name ] ||
+        fail "$1: $(ls -la $directory)"
+}
 # the service answers through the Apache, and lets nobody in without a token
 serves() {
     for _ in $(seq 60); do
@@ -36,6 +49,7 @@ serves() {
             [ "$(status -H 'X-Auth-Token: x' $api/v1/clusters)" = 502 ] || fail "$1: no engine, and no 502"
             systemctl is-enabled -q $name || [ "$1" = podman ] || fail "$1: not enabled"
             autoscaler "$1"
+            backups "$1"
             echo "$1: serves"
             return
         fi
@@ -133,6 +147,7 @@ dnf -q -y remove $name $name-common
 packages
 [ "$(systemctl is-active $name)" != active ] || fail "still runs"
 [ -e $key ] || fail "the key is gone"
+[ -e /var/lib/$name/docker ] || fail "the backups are gone"
 [ ! -e /etc/systemd/system/multi-user.target.wants/$name.service ] || fail "still enabled"
 systemctl is-active -q httpd || fail "httpd does not run"
 [ "$(status $api/healthz)" = 404 ] || fail "Apache still has the proxy"

@@ -20,6 +20,9 @@ ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
+# the backups of the clusters
+StateDirectory=ovirt-k8s-service
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target

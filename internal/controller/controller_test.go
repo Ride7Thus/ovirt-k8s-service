@@ -221,6 +221,10 @@ func (a *api) DNSReady(ctx context.Context) (ready bool, err error) {
 	return ready, a.call(ctx, func() error { ready = true; return nil })
 }
 
+func (a *api) MoveDNS(ctx context.Context, _ []kube.Node) (bool, error) {
+	return false, a.call(ctx, func() error { return nil })
+}
+
 func (a *api) RevokeToken(ctx context.Context, vm uuid.UUID) error {
 	return a.call(ctx, func() error { a.revoked = append(a.revoked, vm); return nil })
 }
@@ -427,7 +431,7 @@ func (w *world) play(ctx context.Context) error {
 				return errors.New("the first node does not get the init role")
 			}
 			// and what it does for the data
-			if w.engine.Disks()[dataDiskID(c.ID)].Status != "" && !w.engine.Attach(vm.String(), dataDiskID(c.ID)) {
+			if disk := dataDiskID(c.ID, c.DataGeneration); w.engine.Disks()[disk].Status != "" && !w.engine.Attach(vm.String(), disk) {
 				again()
 				continue
 			}

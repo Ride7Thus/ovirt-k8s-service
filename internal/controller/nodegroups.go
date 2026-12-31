@@ -136,6 +136,11 @@ func (p *pass) judge(ctx context.Context, g *store.NodeGroup, ready int, updatin
 			status = openapi.NodeGroupStatusDEGRADED
 			if reason == "" {
 				reason = fmt.Sprintf("Fewer nodes than desired are ready: %d", g.DesiredSize)
+				if _, err := p.Engine.Template(ctx, g.TemplateID.String()); clients.IsNotFound(err) {
+					reason = "The template of the group is not in the engine any more: upgrade the group to the image in the catalog"
+				} else if err != nil {
+					return err
+				}
 			}
 		} else {
 			p.busy = true
@@ -227,12 +232,15 @@ func (p *pass) replaceOutdated(ctx context.Context, m machines, group uuid.UUID,
 	if err != nil {
 		return false, "", err
 	}
-	outdated := false
+	outdated, emptied := false, false
 	for _, vm := range instances {
-		outdated = outdated || !leaving(vm) && vm.LaunchTemplateVersion != nil && !current[*vm.LaunchTemplateVersion]
+		if vm.LaunchTemplateVersion != nil && !current[*vm.LaunchTemplateVersion] {
+			outdated, emptied = outdated || !leaving(vm), emptied || leaving(vm)
+		}
 	}
 	if !outdated {
-		return false, "", nil
+		// the last of them may still be there
+		return emptied, "", nil
 	}
 	refreshes, err := p.Autoscaling.InstanceRefreshes(ctx, group)
 	if err != nil {
@@ -247,7 +255,7 @@ func (p *pass) replaceOutdated(ctx context.Context, m machines, group uuid.UUID,
 		case autoscaling.InstanceRefreshStatusSuccessful:
 			// another change came meanwhile
 		default:
-			if p.now().Sub(last.UpdatedAt) < refreshPause && !latest.CreatedAt.After(last.CreatedAt) {
+			if p.ages.of(last.ID, p.now()) < refreshPause && !latest.CreatedAt.After(last.CreatedAt.Time) {
 				reason := "The nodes with the former size or image are not replaced: the instance refresh is " + string(last.Status)
 				if last.StatusReason != nil {
 					reason += ": " + *last.StatusReason
@@ -302,15 +310,12 @@ func (p *pass) late(ctx context.Context, reachable bool, g *store.NodeGroup, vm 
 	if node != nil && node.Ready {
 		return nil
 	}
-	since := vm.CreatedAt
-	if since.Before(p.started) {
-		since = p.started
-	}
+	age := p.ages.of(vm.InstanceID, p.now())
 	switch {
 	case g.Status == openapi.NodeGroupStatusDELETING:
 	case row != nil && (row.BootstrapState == openapi.NodeBootstrapStateFailed || row.BootstrapState == openapi.NodeBootstrapStateRejected):
 		// there is an event that tells why
-	case reachable && p.now().Sub(since) > joinTimeout:
+	case reachable && age > joinTimeout:
 		id, name, reason := vm.InstanceID.String(), vm.InstanceID.String(), "it has not asked for its configuration; the network of the nodes must let it reach "+p.Settings.API.PublicURL
 		if row != nil {
 			name, reason = row.Name, "it has not become ready: "+cmp(text(row.BootstrapMessage), "it has its configuration")

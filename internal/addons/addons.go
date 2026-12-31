@@ -12,7 +12,8 @@ import (
 //go:embed cilium.yaml
 var Network []byte
 
-// System makes every node run the kube-proxy and the CoreDNS of its own image. It changes what kubeadm
+// System makes every node run the kube-proxy and the CoreDNS of its own image, and keeps CoreDNS off the
+// control plane when it can. It changes what kubeadm
 // has made: without that the API refuses it.
 //
 //go:embed system.yaml

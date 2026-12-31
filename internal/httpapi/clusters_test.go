@@ -42,7 +42,7 @@ func startService(t *testing.T) *service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Handler, err = New(Options{Logger: logging.Discard(), Clusters: s.db.Store, Neighbours: services, Authenticators: asUser()})
+	s.Handler, err = New(Options{Logger: logging.Discard(), Clusters: s.db.Store, Neighbours: services, Backups: noFiles{s.db.Store}, Authenticators: asUser()})
 	if err != nil {
 		t.Fatal(err)
 	}

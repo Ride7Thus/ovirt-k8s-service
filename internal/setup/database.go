@@ -263,8 +263,9 @@ func (s *Setup) engineDatabase(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		if _, err := store.HasSecrets(ctx, secret.New(db.url(password).String()), role); err != nil {
-			s.say("\nThe database %s is on %s. Its administrator has to run this in it, and to let %s "+
-				"in with a password (pg_hba.conf), as the user %s:\n\n%s", db.name, db.host, role, db.user, sql)
+			s.say("\nThe database %s is on %s. An administrator of that server (postgres) has to run the SQL below in this "+
+				"database, and pg_hba.conf has to let %s in with a password, like %s. The SQL has that password in it:\n\n%s",
+				db.name, db.host, role, db.user, sql)
 			return fmt.Errorf("the database is not prepared yet, run this command again after that: %w", err)
 		}
 	}

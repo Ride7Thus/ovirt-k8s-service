@@ -194,6 +194,27 @@ func TestThinClusterMax(t *testing.T) {
 	}
 }
 
+func TestBackups(t *testing.T) {
+	load := func(environ ...string) (*config.Config, error) {
+		c, _, err := config.Load(t.TempDir(), t.TempDir(), environ)
+		return c, err
+	}
+	c, err := load()
+	if want := (config.Backups{Directory: "/var/lib/ovirt-k8s-service/backups", Every: 6 * time.Hour, Keep: 12}); err != nil || c.Backups != want {
+		t.Errorf("%v %+v", err, c)
+	}
+	const prefix = "OVIRT_K8S_SERVICE__BACKUPS__"
+	c, err = load(prefix+"DIRECTORY=/backups", prefix+"EVERY=0", prefix+"KEEP=1")
+	if want := (config.Backups{Directory: "/backups", Keep: 1}); err != nil || c.Backups != want {
+		t.Errorf("%v %+v", err, c)
+	}
+	for _, wrong := range []string{"DIRECTORY=backups", "EVERY=599", "EVERY=604801", "EVERY=daily", "KEEP=0", "KEEP=1001"} {
+		if _, err := load(prefix + wrong); err == nil {
+			t.Error(wrong)
+		}
+	}
+}
+
 func account(c *config.Config) string {
 	username, password := c.ProviderAccount()
 	return username + " " + password.Reveal()

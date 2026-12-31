@@ -51,7 +51,7 @@ func (j *joining) mount(ctx context.Context, disk openapi.DataDisk) error {
 	id := disk.ID.String()
 	switch {
 	case has["TYPE"] == fileSystem && strings.EqualFold(has["UUID"], id):
-	case len(has) == 0 && disk.MayBeEmpty:
+	case len(has) == 0 && (disk.MayBeEmpty || disk.Snapshot != nil):
 		// the file system is found by the id of the disk, whatever bus it is on
 		if output, err := j.Run(ctx, "mkfs.ext4", "-q", "-U", id, device); err != nil {
 			return fmt.Errorf("%s: %w", strings.TrimSpace(output), err)
@@ -88,6 +88,11 @@ RequiredBy=kubelet.service
 	}
 	if err := os.Chmod(j.path(disk.Path), 0o700); err != nil { // #nosec G302 -- a directory, as etcd wants it
 		return err
+	}
+	if disk.Snapshot != nil {
+		if err := j.restore(ctx, disk.Path, *disk.Snapshot); err != nil {
+			return fmt.Errorf("the backup: %w", err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(j.path(disk.Path), etcdData)); err != nil && !disk.MayBeEmpty {
 		return errors.New("the disk " + id + " should have the data of the cluster and has none")

@@ -24,6 +24,7 @@ import (
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/auth"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/autoscaler"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/backups"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/bootstrap"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
@@ -105,8 +106,11 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	}
 	defer database.Close()
 	database.ThinClusterMax = cfg.Nodes.ThinClusterMax
+	database.BackUpFirst = cfg.Backups.Every > 0
+	copies := backups.New(database, cfg.Backups, logger)
 	options := httpapi.Options{
-		Logger: logger, Started: time.Now(), ControllerActive: database.ControllerActive,
+		Backups: copies,
+		Logger:  logger, Started: time.Now(), ControllerActive: database.ControllerActive,
 		Clusters: database, ThinClusterMax: cfg.Nodes.ThinClusterMax, Neighbours: services,
 		Authenticators: map[string]httpapi.Authenticator{
 			"instanceToken": httpapi.InstanceToken,
@@ -130,7 +134,9 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 		logger.Warn("nobody can use the API: [ENGINE] url is not set")
 	}
 	if services.Autoscaling != nil && services.Engine != nil {
-		options.Nodes = bootstrap.New(database, services.Autoscaling, services.Engine, logger)
+		nodes := bootstrap.New(database, services.Autoscaling, services.Engine, logger)
+		nodes.Backups = copies
+		options.Nodes = nodes
 	}
 	if services.Engine != nil {
 		options.Volumes = volumes.New(database, services.Engine, cfg.Volumes.StorageDomains)
@@ -158,8 +164,10 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 		work = append(work, (&enginelog.Sender{Store: database, Engine: services.Engine, Logger: logger}).Run)
 	}
 	if services.Autoscaling != nil && services.Engine != nil && services.OVN != nil {
-		work = append(work, controller.New(database, services.Autoscaling, services.Engine, services.OVN,
-			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes}, logger).Run,
+		clusters := controller.New(database, services.Autoscaling, services.Engine, services.OVN,
+			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes}, logger)
+		clusters.Backups = copies
+		work = append(work, clusters.Run, copies.Run,
 			autoscaler.New(database, services.Autoscaling, autoscaler.Settings(cfg.Autoscaler), logger).Run)
 	} else {
 		logger.Warn("nothing is done for the clusters: a service this one needs is not configured")

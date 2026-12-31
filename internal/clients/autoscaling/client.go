@@ -40,7 +40,7 @@ type Client struct {
 func New(address string, token *clients.Token, web *http.Client) (*Client, error) {
 	c := &Client{transport: &clients.Transport{
 		Service: Name, HTTP: web, Message: message,
-		Token: token, Refused: http.StatusUnauthorized, Authorize: engine.Authorize,
+		Token: token, Refused: []int{http.StatusUnauthorized}, Authorize: engine.Authorize,
 	}}
 	var err error
 	if c.api, err = NewClient(address, WithHTTPClient(c.transport), WithRequestEditorFn(acceptJSON)); err != nil {
@@ -186,11 +186,11 @@ func (c *Client) GroupInstances(ctx context.Context, id uuid.UUID) ([]Instance, 
 }
 
 // StartInstanceRefresh replaces the instances that are not of the launch template version the group
-// launches. "Conflict": there is an active one.
+// launches. A new one is good as soon as it is in service: its launching hook waits for the node. "Conflict":
+// there is an active refresh.
 func (c *Client) StartInstanceRefresh(ctx context.Context, group uuid.UUID) (InstanceRefresh, error) {
-	matching := true
 	return read[InstanceRefresh](c, one(c.api.StartInstanceRefresh(ctx, group,
-		InstanceRefreshCreate{Preferences: &RefreshPreferences{SkipMatching: &matching}})))
+		InstanceRefreshCreate{Preferences: &RefreshPreferences{SkipMatching: new(true), InstanceWarmup: new(0)}})))
 }
 
 // InstanceRefreshes lists the last refreshes of a group, the newest first.

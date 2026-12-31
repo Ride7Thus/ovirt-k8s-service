@@ -84,6 +84,15 @@ func (e *Engine) SetTemplateDomain(kind string) {
 	e.domains[0]["storage"] = object{"type": kind}
 }
 
+// LoseStorage forgets all disks and templates, as after the storage domain with them was destroyed.
+func (e *Engine) LoseStorage() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	clear(e.disks)
+	clear(e.attachments)
+	clear(e.templates)
+}
+
 // Attach gives a disk to a virtual machine as a request would, and tells whether it has it.
 func (e *Engine) Attach(vm, disk string) bool {
 	e.mu.Lock()
@@ -134,7 +143,8 @@ func (e *Engine) diskHandlers(handlers map[string]handler) {
 	handlers["listDiskProfiles"] = func(*request) (int, any) { return http.StatusOK, listOf("disk_profile", e.diskProfiles) }
 	handlers["listTemplateDisks"] = func(r *request) (int, any) {
 		if e.templates[r.PathValue("id")] == nil {
-			return fail(http.StatusNotFound, "Entity not found")
+			// not 404, as the engine does
+			return http.StatusOK, object{}
 		}
 		return http.StatusOK, listOf("disk_attachment", []object{{
 			"disk": object{"storage_domains": object{"storage_domain": []object{{"id": TemplateDomain}}}},

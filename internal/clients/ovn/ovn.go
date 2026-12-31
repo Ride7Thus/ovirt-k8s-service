@@ -46,8 +46,8 @@ func New(keystone, username string, password secret.Text, web *http.Client) *Cli
 	c.api = clients.Transport{
 		Service: Name, HTTP: web, Message: message,
 		Token: clients.NewToken(c.signIn),
-		// the provider does not answer 401
-		Refused: http.StatusForbidden,
+		// some of its authorization plugins answer 403
+		Refused: []int{http.StatusUnauthorized, http.StatusForbidden},
 		Authorize: func(r *http.Request, token secret.Text) {
 			r.Header.Set("X-Auth-Token", token.Reveal())
 		},
@@ -162,6 +162,11 @@ func (c *Client) Ports(ctx context.Context, filter Filter) ([]Port, error) {
 	}
 	err := c.call(ctx, http.MethodGet, networking, "/ports", filter, nil, &answer)
 	return answer.Items, err
+}
+
+// DeletePort deletes a port.
+func (c *Client) DeletePort(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodDelete, networking, "/ports/"+url.PathEscape(id), nil, nil, nil)
 }
 
 // Router reads a router.

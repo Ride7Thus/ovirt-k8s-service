@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -67,7 +69,7 @@ func New(address, username string, password secret.Text, web *http.Client) *Clie
 	c.sso = clients.Transport{Service: Name, HTTP: web, Message: message}
 	c.api = clients.Transport{
 		Service: Name, HTTP: web, Message: message,
-		Token: c.token, Refused: http.StatusUnauthorized, Authorize: Authorize,
+		Token: c.token, Refused: []int{http.StatusUnauthorized}, Authorize: Authorize,
 	}
 	return c
 }
@@ -196,6 +198,9 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	return c.api.JSON(ctx, http.MethodGet, c.base+"/api"+path, nil, out)
 }
 
+// errorPage is what the engine answers with 401, whatever format was asked for.
+var errorPage = regexp.MustCompile(`(?s)^\s*<html><head><title>Error</title></head><body>(.*)</body></html>\s*$`)
+
 // message reads the errors of the REST API and of the SSO.
 func message(body []byte) string {
 	var fault struct {
@@ -205,6 +210,9 @@ func message(body []byte) string {
 		Description string `json:"error_description"`
 	}
 	if json.Unmarshal(body, &fault) != nil {
+		if page := errorPage.FindSubmatch(body); page != nil {
+			return html.UnescapeString(string(page[1]))
+		}
 		return ""
 	}
 	return cmp.Or(fault.Detail, fault.Reason, fault.Description, fault.Error)

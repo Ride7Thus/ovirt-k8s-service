@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -411,5 +412,90 @@ func TestDataDisk(t *testing.T) {
 	if config.Action != openapi.BootstrapActionInit || config.DataDisk == nil || config.DataDisk.MayBeEmpty ||
 		w.engine.Disks()[id.String()].VM != second.String() {
 		t.Errorf("%s, %+v", config.Action, config.DataDisk)
+	}
+}
+
+type files map[uuid.UUID]string
+
+func (f files) Open(row *store.Backup) (io.ReadCloser, error) {
+	if data, has := f[row.ID]; has {
+		return io.NopCloser(strings.NewReader(data)), nil
+	}
+	return nil, errors.New("no such file")
+}
+
+// The node that takes the place of the only one after a restore gets the data, and nobody else.
+func TestSnapshot(t *testing.T) {
+	t.Parallel()
+	w := start(t)
+	backup := &store.Backup{
+		ID: uuid.New(), ClusterID: w.cluster.ID, Status: openapi.BackupStatusAVAILABLE, Reason: openapi.BackupReasonUser, KubernetesVersion: "1.37",
+		Patch: "1.37.4", TemplateID: uuid.New(), DataBytes: new(int64(4)), SHA256: []byte{0xab, 1}, CreatedAt: time.Now(),
+	}
+	w.db.Insert(t, backup)
+	w.service.Backups = files{backup.ID: "data"}
+	resource := &store.Resource{ClusterID: w.cluster.ID, Kind: store.ResourceDataDisk, Name: "data", Step: "x"}
+	w.db.Insert(t, resource)
+	_, vms := w.launch(t, "Prod-Master", 2, &store.Resource{})
+	first, second := vms[0], vms[1]
+	if _, err := w.ask(t, first); !waits(err) {
+		t.Errorf("without the disk it would start a new cluster: %v", err)
+	}
+	id := uuid.New()
+	if err := w.account.AddDisk(t.Context(), engine.NewDisk{ID: id.String(), Name: "data", Size: 1 << 30, Format: "raw"}); err != nil {
+		t.Fatal(err)
+	}
+	resource.ExternalID = new(id.String())
+	w.db.Save(t, resource)
+	get := func(vm uuid.UUID, key string) (string, error) {
+		data, size, err := w.service.Snapshot(t.Context(), vm, secret.New(key), w.tokens[vm])
+		if err != nil {
+			return "", err
+		}
+		text, err := io.ReadAll(data)
+		if int64(len(text)) != size {
+			t.Errorf("%d bytes, not %d", len(text), size)
+		}
+		return string(text), err
+	}
+	if config, err := w.ask(t, first); err != nil || config.DataDisk.Snapshot != nil {
+		t.Errorf("%v %+v", err, config)
+	}
+	key := keyOf(first).Reveal()
+	if _, err := get(first, key); !forbidden(err) {
+		t.Errorf("nothing is restored: %v", err)
+	}
+	cluster, err := w.db.Cluster(t.Context(), w.cluster.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster.RestoreID = &backup.ID
+	w.db.Save(t, cluster)
+	config, err := w.ask(t, first)
+	if want := (openapi.DataSnapshot{ID: backup.ID, SizeBytes: 4, Sha256: "ab01"}); err != nil || config.DataDisk.Snapshot == nil || *config.DataDisk.Snapshot != want {
+		t.Fatalf("%v %+v", err, config)
+	}
+	if data, err := get(first, key); err != nil || data != "data" {
+		t.Errorf("%q %v", data, err)
+	}
+	// the agent tells what it does before it asks for the data
+	if err := w.service.Report(t.Context(), openapi.NodeReport{
+		VMID: first, BootstrapKey: key, State: openapi.NodeReportStateRunning, Message: "the backup is being restored",
+	}, w.tokens[first]); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := get(first, key); err != nil || data != "data" {
+		t.Errorf("after a report: %q %v", data, err)
+	}
+	if _, err := get(first, strings.Repeat("x", 64)); !forbidden(err) {
+		t.Errorf("another key: %v", err)
+	}
+	if _, err := get(second, keyOf(second).Reveal()); !forbidden(err) {
+		t.Errorf("another node: %v", err)
+	}
+	w.service.Backups = files{}
+	var unavailable *UnavailableError
+	if _, err := get(first, key); !errors.As(err, &unavailable) {
+		t.Errorf("no file: %v", err)
 	}
 }

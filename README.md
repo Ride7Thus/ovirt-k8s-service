@@ -29,6 +29,7 @@ make test-rpm               # installs, swaps and removes them on a made-up engi
 make node-image             # the VM image of the nodes, dist/ovks-node-*.qcow2 (OS=debian-13, ubuntu-24.04, ubuntu-26.04)
 make test-node-image        # a cluster of two VMs from it, without the internet
 make test-node-upgrade      # another VM takes over the data of its control plane (FROM=1.36.8)
+make test-node-restore      # another VM starts from a backup of it
 ```
 
 The image of the nodes boots in QEMU while it is made. On a host with `/dev/kvm` that takes minutes;
@@ -138,7 +139,8 @@ Keep a copy of
 
 - **`/etc/pki/ovirt-k8s-service/keys/secret.key`**: the private keys and tokens of the clusters are
   encrypted with it (AES-256-GCM) and lost without it;
-- your own settings in `/etc/ovirt-k8s-service`. The accounts of the setup can be made again.
+- your own settings in `/etc/ovirt-k8s-service`. The accounts of the setup can be made again;
+- `/var/lib/ovirt-k8s-service/backups`, the [backups of the clusters](#backups-of-the-clusters).
 
 After a restore on a new host install the package, put the key back (mode `0600`, owned by
 `ovirt-k8s-service`) and run the setup as above. It never replaces a lost key.
@@ -181,7 +183,7 @@ memory and 50 GB of disk beside its workers. This version of the service makes n
 
 - The API of the cluster does not answer for some minutes when its VM fails or is upgraded. Pods that
   run go on; pods of a worker that fails meanwhile start elsewhere only afterwards, and no node group grows.
-- All data of the cluster is on one disk. When that is lost, so is the cluster.
+- All data of the cluster is on one disk. When that is lost, the cluster goes back to its last [backup](#backups-of-the-clusters).
 - It can have 10 workers, counted by the `max_size` of its node groups together. The administrator
   can change that: `[NODES] thin-cluster-max`. A lower limit leaves the node groups that exist as they are.
 
@@ -193,7 +195,13 @@ The data of a cluster (etcd) is on a disk of its own, `ovks-<id>-data`, 10 GiB i
 of the image of the nodes. **Do not delete or detach it:** the control plane VM can be replaced, this
 disk cannot. When ovirt-autoscaling finds the VM down, it deletes the VM and starts another one, which
 goes on with the disk. The API of the cluster does not answer for some minutes; the pods on the workers
-keep running.
+keep running. CoreDNS moves to the workers as soon as there are any, so they can also still resolve names.
+
+**Do not remove the VMs of a cluster in the engine either:** it deletes all disks of a VM with it, the
+data disk and the persistent volumes that are attached to it too. When the data disk is gone, by that or
+with its storage domain, `health` says so: [go back to a backup](#backups-of-the-clusters). The service
+makes a new disk then. If the image of the nodes was lost too, put it into the catalog again first,
+and upgrade the node groups afterwards.
 
 An upgrade is the same on purpose: `POST /v1/clusters/{id}/upgrade`, or **Upgrade** in the UI.
 
@@ -203,11 +211,39 @@ An upgrade is the same on purpose: `POST /v1/clusters/{id}/upgrade`, or **Upgrad
 - Upgrade the node groups afterwards. Their nodes may be up to three minor versions behind.
 - When no VM comes up with the new image, the cluster stays `UPDATING` and `status_reason` tells why. Put
   another image of the same version into the catalog and ask for the upgrade again.
-- **There is no way back**: the service has no backup of the data yet, and an older version may not
-  read what a newer one has written. Try a new version on another cluster first, and look for APIs
-  your applications use that it does not have any more.
+- The cluster is backed up first. When that fails, the upgrade waits and `status_reason` tells why;
+  delete that backup to go on without it. A cluster whose API does not answer is not backed up.
+- The way back is that [backup](#backups-of-the-clusters), without what was changed since: an older
+  version may not read what a newer one has written. Try a new version on another cluster first, and look
+  for APIs your applications use that it does not have any more.
 
 The local disk of the control plane VM is lost each time, with everything somebody has put there.
+
+## Backups of the clusters
+
+The service copies the data of every cluster (etcd) every 6 hours, and before an upgrade or a restore.
+It keeps the last 12 of each cluster in `/var/lib/ovirt-k8s-service/backups`, compressed and encrypted
+with `/etc/pki/ovirt-k8s-service/keys/secret.key`. The section `[BACKUPS]` changes that; have the directory
+somewhere else than the storage domain of the data disks. `POST /v1/clusters/{id}/backups` makes one now.
+
+A backup has all objects of the Kubernetes API, with the secrets in them. It does **not** have the data on
+persistent volumes. It is of use only with the cluster it was made of: when that is deleted, so are its backups.
+When a cluster cannot be backed up, its `health` has the problem `BackupFailed`.
+
+`POST /v1/clusters/{id}/restore` with a `backup_id` goes back to one, when the data disk is lost or damaged,
+or an upgrade has gone wrong:
+
+- The control plane VM is replaced, with a new data disk and the version of Kubernetes of the backup. The
+  API does not answer for some minutes. The old data disk is deleted at the end.
+- **What was changed in the cluster since the backup is lost.** The controllers make the cluster fit to the
+  old state again: they start pods that were deleted since, and stop ones that came since.
+- Workers that joined after the backup are replaced. Node groups with a newer version than the backup are
+  in the way: delete them first.
+- Disks of persistent volumes made since stay in oVirt, but the cluster does not know them. Volumes deleted
+  since are gone, though the cluster has their objects again.
+
+To keep the backups somewhere else, copy the directory. The service needs its files, its database and
+`secret.key` together.
 
 ## Snapshots of the nodes
 
@@ -233,8 +269,8 @@ origin `ovirt-k8s-service` and the VM or the oVirt cluster it is about:
 
 | Severity | Events |
 |---|---|
-| normal | a cluster or a node group is created, changed, scaled, ready, deleted; the control plane is upgraded; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
-| warning | the API of a cluster does not answer; the control plane VM is gone and another one goes on with its data; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM |
+| normal | a cluster or a node group is created, changed, scaled, ready, deleted; the control plane is upgraded; a backup is restored; a user makes or deletes a backup; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
+| warning | the API of a cluster does not answer; the control plane VM is gone and another one goes on with its data; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM; a cluster cannot be backed up; a user has asked for a restore |
 | error | the creation of a cluster has failed |
 | alert | a second machine has asked for the configuration of a node |
 
@@ -273,10 +309,22 @@ written at every start.
 | | `thin-cluster-max` | `10` | how many workers a [thin cluster](#thin-clusters) can have, 1..1000 |
 | `CLUSTER_AUTOSCALER` | `scale-down-after` | `600` | seconds a node must have been hardly used before it is removed, 60..86400 |
 | | `program` | `/usr/libexec/ovirt-k8s-service/cluster-autoscaler` | |
+| `BACKUPS` | `directory` | `/var/lib/ovirt-k8s-service/backups` | see [below](#another-directory-for-the-backups) for another one |
+| | `every` | `21600` | seconds between two backups of a cluster, 600..604800; 0: none |
+| | `keep` | `12` | how many of each cluster are kept, 1..1000 |
 | `VOLUMES` | `storage-domains` | | the storage domains of the engine for the persistent volumes of the clusters, separated by commas; without them no volumes can be made |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
 
 The service starts without its neighbours; `GET /v1/info` tells which of them it can use.
+
+#### Another directory for the backups
+
+It must belong to the user `ovirt-k8s-service` (mode `0700`), and the unit must let the service write there:
+
+- the package `ovirt-k8s-service`: `systemctl edit ovirt-k8s-service` with `ReadWritePaths=<directory>` in `[Service]`;
+- `-podman`: a file in `/etc/containers/systemd/ovirt-k8s-service.container.d/` with `Volume=<directory>:<directory>:z`
+  in `[Container]`, then `systemctl daemon-reload`;
+- `-docker`: mount the file system at `/var/lib/ovirt-k8s-service/backups` instead.
 
 ## License
 

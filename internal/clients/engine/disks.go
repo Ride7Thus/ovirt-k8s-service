@@ -204,7 +204,8 @@ func (c *Client) StorageDomains(ctx context.Context) ([]StorageDomain, error) {
 	return data, nil
 }
 
-// TemplateDomains returns the ids of the storage domains that have the disks of a template.
+// TemplateDomains returns the ids of the storage domains that have the disks of a template, none for a
+// template that is not there.
 func (c *Client) TemplateDomains(ctx context.Context, template string) ([]string, error) {
 	var answer struct {
 		List []struct {

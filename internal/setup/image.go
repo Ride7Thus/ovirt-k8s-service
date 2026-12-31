@@ -148,7 +148,7 @@ func checkImage(f *os.File, sum string) (size, virtual int64, err error) {
 func (s *Setup) catalog(ctx context.Context, address string, token *clients.Token, about *nodeImage, template uuid.UUID) error {
 	service := clients.Transport{
 		Service: "ovirt-k8s-service", HTTP: &http.Client{Timeout: clients.Timeout},
-		Token: token, Authorize: engine.Authorize, Refused: http.StatusUnauthorized,
+		Token: token, Authorize: engine.Authorize, Refused: []int{http.StatusUnauthorized},
 		Message: func(body []byte) string {
 			var answer openapi.Error
 			_ = json.Unmarshal(body, &answer)

@@ -6,7 +6,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/volumes"
 )
@@ -17,7 +20,7 @@ import (
 func (p *pass) delete(ctx context.Context) (time.Duration, error) {
 	for _, remove := range []func(context.Context) (string, error){
 		// a volume may be attached to a VM until the VMs are gone
-		p.deleteGroups, p.deleteDataDisk, p.deleteVolumes, p.deleteLaunchTemplates,
+		p.deleteGroups, p.deleteDataDisks, p.deleteVolumes, p.deleteLaunchTemplates,
 		// before the load balancer, which would only cut it off: nobody could tell whose it is, but
 		// for its description
 		p.deleteFloatingIPs, p.deleteLoadBalancers, p.deleteSecurityGroups,
@@ -35,6 +38,11 @@ func (p *pass) delete(ctx context.Context) (time.Duration, error) {
 	}
 	if kind := p.unsettled(p.resources); kind != "" {
 		return p.soon, p.blocked(ctx, "It is not known yet whether the last request to create the "+kind+" was carried out", nil)
+	}
+	if p.Backups != nil {
+		if err := p.Backups.Forget(p.cluster.ID); err != nil {
+			return 0, p.blocked(ctx, "The backups of the cluster cannot be deleted: see the log of the service", err)
+		}
 	}
 	p.log.Info("the cluster is deleted")
 	return 0, p.Store.RemoveCluster(ctx, p.cluster.ID)
@@ -156,7 +164,55 @@ func (p *pass) deleteLoadBalancers(ctx context.Context) (string, error) {
 	return left, nil
 }
 
+// strayAfter is how long the port of a VM that is gone is left to the engine: it may be about to delete it.
+const strayAfter = 2 * time.Minute
+
+// strayPorts deletes the ports of VMs of the cluster that are not in the engine any more. The engine
+// deletes a port with its VM, but not when the storage of the VM is destroyed. Such a port holds back the
+// deletion of its security groups; and the engine gives its MAC address to another VM, which then has no
+// network.
+func (p *pass) strayPorts(ctx context.Context) (string, error) {
+	groups := map[string]bool{}
+	for _, kind := range []string{store.ResourceNodesSecurityGroup, store.ResourceControlPlaneSecurityGroup} {
+		if r := p.resource(kind); r != nil && r.ExternalID != nil {
+			groups[*r.ExternalID] = true
+		}
+	}
+	if len(groups) == 0 {
+		return "", nil
+	}
+	ports, err := p.OVN.Ports(ctx, ovn.Filter{"device_owner": ovn.VMInterface})
+	if err != nil {
+		return "", err
+	}
+	left := ""
+	for _, port := range ports {
+		id, err := uuid.Parse(port.ID)
+		if err != nil || port.Status != "DOWN" || !slices.ContainsFunc(port.SecurityGroups, func(g string) bool { return groups[g] }) {
+			continue
+		}
+		if _, err := p.Engine.VM(ctx, port.DeviceID); !clients.IsNotFound(err) {
+			if err != nil {
+				return "", err
+			}
+			continue
+		}
+		left = "a port of a VM that is gone"
+		if p.ages.of(id, p.now()) < strayAfter {
+			continue
+		}
+		if err := p.OVN.DeletePort(ctx, port.ID); notFoundIsFine(err) != nil {
+			return "", err
+		}
+		p.log.WithField("port", port.ID).WithField("vm", port.DeviceID).Info("deleted the port of a VM that is gone")
+	}
+	return left, nil
+}
+
 func (p *pass) deleteSecurityGroups(ctx context.Context) (string, error) {
+	if left, err := p.strayPorts(ctx); left != "" || err != nil {
+		return left, err
+	}
 	groups, err := p.OVN.SecurityGroups(ctx, nil)
 	if err != nil {
 		return "", err

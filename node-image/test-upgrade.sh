@@ -17,18 +17,7 @@ trap 'kill $(jobs -p) 2>/dev/null || :; rm -rf "$work"' EXIT
 checked "$old"
 checked "$new"
 
-# the authorities are kept by the service: the same for every VM
-mkdir -p "$work/pki/etcd"
-for name in ca etcd/ca front-proxy-ca; do
-    openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=${name%/*}" -addext keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign \
-        -keyout "$work/pki/$name.key" -out "$work/pki/$name.crt" 2>/dev/null
-done
-openssl genrsa -out "$work/pki/sa.key" 2048 2>/dev/null
-openssl rsa -in "$work/pki/sa.key" -pubout -out "$work/pki/sa.pub" 2>/dev/null
-files='[]'
-for name in ca.crt ca.key etcd/ca.crt etcd/ca.key front-proxy-ca.crt front-proxy-ca.key sa.key sa.pub; do
-    files=$(jq --arg path "/etc/kubernetes/pki/$name" --rawfile content "$work/pki/$name" '. + [{path: $path, mode: "0600", content: $content}]' <<<"$files")
-done
+authorities
 disk=6f1c2d3e-0000-4000-8000-0123456789ab
 answer() { jq -n --argjson files "$files" --arg id "$disk" --argjson empty "$1" '{files: $files, data_disk: {id: $id, path: "/var/lib/etcd", may_be_empty: $empty}}'; }
 

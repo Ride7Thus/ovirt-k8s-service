@@ -87,6 +87,7 @@ install -D -m 0755 packaging/libexec/prepare %{buildroot}%{_libexecdir}/%{name}/
 install -D -m 0644 packaging/systemd/%{name}-prepare.service %{buildroot}%{_unitdir}/%{name}-prepare.service
 install -d -m 0750 %{buildroot}%{_sysconfdir}/%{name}/conf.d
 install -d -m 0750 %{buildroot}%{_sysconfdir}/pki/%{name}/keys
+install -d -m 0700 %{buildroot}%{_sharedstatedir}/%{name}
 install -m 0640 packaging/%{name}.conf %{buildroot}%{_sysconfdir}/%{name}/%{name}.conf
 install -m 0644 packaging/container.env %{buildroot}%{_sysconfdir}/%{name}/container.env
 install -D -m 0644 packaging/httpd/z-ovirt-k8s-service-api.conf \
@@ -180,6 +181,7 @@ fi
 %dir %attr(0750,root,%{name}) %{_sysconfdir}/%{name}/conf.d
 %dir %attr(0755,root,root) %{_sysconfdir}/pki/%{name}
 %dir %attr(0750,root,%{name}) %{_sysconfdir}/pki/%{name}/keys
+%dir %attr(0700,%{name},%{name}) %{_sharedstatedir}/%{name}
 %config(noreplace) %attr(0640,root,%{name}) %{_sysconfdir}/%{name}/%{name}.conf
 %config(noreplace) %{_sysconfdir}/%{name}/container.env
 %config(noreplace) %{_sysconfdir}/httpd/conf.d/z-ovirt-k8s-service-api.conf

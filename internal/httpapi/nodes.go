@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"time"
@@ -17,6 +18,8 @@ import (
 // Nodes answers the VMs of the clusters; *bootstrap.Service does.
 type Nodes interface {
 	Bootstrap(ctx context.Context, vm uuid.UUID, key, token secret.Text) (*openapi.BootstrapConfig, error)
+	// Snapshot is the data a control plane node is to start with, and its size
+	Snapshot(ctx context.Context, vm uuid.UUID, key, token secret.Text) (io.ReadCloser, int64, error)
 	Report(ctx context.Context, report openapi.NodeReport, token secret.Text) error
 }
 
@@ -56,6 +59,22 @@ func (h handlers) BootstrapNode(ctx context.Context, request openapi.BootstrapNo
 		return nil, h.nodeError(err)
 	}
 	return openapi.BootstrapNode200JSONResponse(*config), nil
+}
+
+// GetSnapshot gives a node the data of the backup its cluster goes back to.
+func (h handlers) GetSnapshot(ctx context.Context, request openapi.GetSnapshotRequestObject) (openapi.GetSnapshotResponseObject, error) {
+	if h.Nodes == nil {
+		return nil, errNoNodes
+	}
+	data, size, err := h.Nodes.Snapshot(ctx, request.Body.VMID, secret.New(request.Body.BootstrapKey), instanceTokenOf(ctx))
+	var tooMany *bootstrap.TooManyError
+	switch {
+	case errors.As(err, &tooMany):
+		return openapi.GetSnapshot429JSONResponse{TooManyRequestsJSONResponse: slower(tooMany)}, nil
+	case err != nil:
+		return nil, h.nodeError(err)
+	}
+	return openapi.GetSnapshot200ApplicationOctetStreamResponse{Body: data, ContentLength: size}, nil
 }
 
 // ReportNode takes how far a node is.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,6 +28,11 @@ type nodes struct {
 func (n *nodes) Bootstrap(_ context.Context, _ uuid.UUID, _, token secret.Text) (*openapi.BootstrapConfig, error) {
 	n.token = token.Reveal()
 	return &openapi.BootstrapConfig{Action: openapi.BootstrapActionJoin, NodeName: "n"}, n.err
+}
+
+func (n *nodes) Snapshot(_ context.Context, _ uuid.UUID, _, token secret.Text) (io.ReadCloser, int64, error) {
+	n.token = token.Reveal()
+	return io.NopCloser(strings.NewReader("all data")), 8, n.err
 }
 
 func (n *nodes) Report(_ context.Context, _ openapi.NodeReport, token secret.Text) error {

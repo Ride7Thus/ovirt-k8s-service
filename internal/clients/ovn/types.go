@@ -60,6 +60,8 @@ const (
 	SourceIPPort = "SOURCE_IP_PORT"
 	// RouterInterface is the device_owner of the port a router has in a subnet.
 	RouterInterface = "network:router_interface"
+	// VMInterface is the one of the port of a VM: the engine makes it.
+	VMInterface = "oVirt"
 )
 
 // Network is a logical switch.
@@ -88,7 +90,10 @@ type Port struct {
 	NetworkID   string `json:"network_id"`
 	DeviceID    string `json:"device_id"`
 	DeviceOwner string `json:"device_owner"`
-	FixedIPs    []struct {
+	// Status is DOWN while no running VM has it
+	Status         string   `json:"status"`
+	SecurityGroups []string `json:"security_groups"`
+	FixedIPs       []struct {
 		SubnetID  string `json:"subnet_id"`
 		IPAddress string `json:"ip_address"`
 	} `json:"fixed_ips"`

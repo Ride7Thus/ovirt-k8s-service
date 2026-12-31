@@ -41,11 +41,19 @@ type Kubernetes interface {
 	Apply(ctx context.Context, manifest []byte) error
 	Nodes(ctx context.Context) ([]kube.Node, error)
 	DNSReady(ctx context.Context) (bool, error)
+	// MoveDNS moves CoreDNS from the control plane to workers, if it is time to
+	MoveDNS(ctx context.Context, nodes []kube.Node) (bool, error)
 	RevokeToken(ctx context.Context, vm uuid.UUID) error
 	SetNode(ctx context.Context, node kube.Node, want kube.NodeSettings) error
 	// Drain takes one step at emptying a node and returns the pods that are left
 	Drain(ctx context.Context, node kube.Node) ([]string, error)
 	DeleteNode(ctx context.Context, name string) error
+}
+
+// Backups are the files of the backups; *backups.Service has them.
+type Backups interface {
+	// Forget deletes the ones of a cluster
+	Forget(cluster uuid.UUID) error
 }
 
 // Settings are the parts of the configuration it needs.
@@ -64,6 +72,8 @@ type Controller struct {
 	OVN         *ovn.Client
 	Settings    Settings
 	Logger      *logrus.Logger
+	// Backups has the files with the data of the clusters; nil: there are none
+	Backups Backups
 	// Connect makes the client of the API of a cluster
 	Connect func(endpoint string, authorities *pki.Bundle) (Kubernetes, error)
 
@@ -78,6 +88,8 @@ type Controller struct {
 	mu sync.Mutex
 	// target is the notification target, once it is known to be right
 	target uuid.UUID
+
+	ages ages
 }
 
 // New makes the controller.
@@ -164,6 +176,7 @@ func (c *Controller) begin() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.started, c.target = c.now(), uuid.Nil
+	c.ages.forget()
 }
 
 func (c *Controller) plan(jobs map[uuid.UUID]*job, r result) {

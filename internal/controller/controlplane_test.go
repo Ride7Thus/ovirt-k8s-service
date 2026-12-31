@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -29,10 +30,8 @@ func (w *world) offer(t *testing.T, version, patch string) uuid.UUID {
 	t.Helper()
 	template := uuid.MustParse(w.engine.AddTemplate("ovks-" + patch))
 	image := store.KubernetesVersionImage{Version: version, OS: "rocky-9", Patch: patch, TemplateID: template}
-	var err error
-	if version == "1.37" {
-		err = w.db.PutVersionImage(t.Context(), &image, admin)
-	} else {
+	err := w.db.PutVersionImage(t.Context(), &image, admin)
+	if errors.Is(err, store.ErrNotFound) {
 		err = w.db.AddVersion(t.Context(), &store.KubernetesVersion{
 			Version: version, Status: openapi.KubernetesVersionStatusAvailable, DefaultOS: "rocky-9", Images: []store.KubernetesVersionImage{image},
 		}, admin)
@@ -51,7 +50,7 @@ func (f *farm) whole(t *testing.T, before uuid.UUID) {
 		t.Error("the VM is the same")
 	}
 	disks := f.engine.Disks()
-	if len(disks) != 1 || disks[dataDiskID(f.id)].VM != now.String() {
+	if len(disks) != 1 || disks[dataDiskID(f.id, f.row(t, f.id).DataGeneration)].VM != now.String() {
 		t.Errorf("the disks: %+v", disks)
 	}
 	f.until(t, "only the new node is there", func() bool {
@@ -72,7 +71,7 @@ func TestDataDisk(t *testing.T) {
 		w.engine.SetTemplateDomain(kind)
 		id := w.cluster(t, "prod")
 		w.drive(t, id, openapi.ClusterStatusACTIVE)
-		disk := w.engine.Disks()[dataDiskID(id)]
+		disk := w.engine.Disks()[dataDiskID(id, 0)]
 		if disk.Format != "raw" || disk.Sparse != sparse || disk.Size != dataDiskSize || disk.VM != w.master(t, id).String() ||
 			!strings.Contains(disk.Description, "do not delete") {
 			t.Errorf("%s: %+v", kind, disk)
@@ -127,6 +126,18 @@ func TestUpgradeOfTheControlPlane(t *testing.T) {
 	if _, err := f.db.UpgradeNodeGroup(t.Context(), g.ID, admin); err == nil {
 		t.Error("the kubelets would be newer than the API")
 	}
+	f.mu.Lock()
+	f.api.pods[before] = []string{"kube-system/coredns-1"}
+	f.mu.Unlock()
+	f.until(t, "the node is being emptied", func() bool {
+		return strings.Contains(text(f.row(t, f.id).StatusReason), "it still has kube-system/coredns-1")
+	})
+	if !f.autoscaling.InService(before) {
+		t.Error("the VM goes with its pods")
+	}
+	f.mu.Lock()
+	delete(f.api.pods, before)
+	f.mu.Unlock()
 	f.until(t, "the reason is told", func() bool { return strings.Contains(text(f.row(t, f.id).StatusReason), "another one takes its place") })
 	if issues := f.row(t, f.id).Issues; len(issues) > 0 {
 		t.Errorf("an upgrade is no problem: %+v", issues)
@@ -151,6 +162,113 @@ func TestUpgradeOfTheControlPlane(t *testing.T) {
 	f.active(t, g.ID)
 	if now := f.now(t, g.ID); now.Patch != "1.38.1" || now.TemplateID != template {
 		t.Errorf("%+v", now)
+	}
+
+	// a pod that never leaves does not hold it back for ever
+	before = f.master(t, f.id)
+	f.mu.Lock()
+	f.api.pods[before] = []string{"default/stubborn"}
+	f.mu.Unlock()
+	f.offer(t, "1.38", "1.38.2")
+	if _, err := f.db.UpgradeCluster(t.Context(), f.id, "", admin); err != nil {
+		t.Fatal(err)
+	}
+	f.until(t, "it waits", func() bool { return strings.Contains(text(f.row(t, f.id).StatusReason), "default/stubborn") })
+	f.advance(controlPlaneDrain + time.Minute)
+	f.until(t, "it goes on", func() bool { return f.row(t, f.id).Status == openapi.ClusterStatusACTIVE })
+	f.whole(t, before)
+}
+
+// The cluster is backed up first, with the version it had.
+func TestUpgradeWaitsForTheBackup(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	before := f.master(t, f.id)
+	f.db.BackUpFirst = true
+	f.offer(t, "1.38", "1.38.1")
+	if _, err := f.db.UpgradeCluster(t.Context(), f.id, "1.38", admin); err != nil {
+		t.Fatal(err)
+	}
+	pending := func() *store.Backup {
+		t.Helper()
+		rows, err := f.db.Backups(t.Context(), f.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		return &rows[0]
+	}
+	waits := func(reason string) {
+		t.Helper()
+		f.until(t, "it waits: "+reason, func() bool { return strings.Contains(text(f.row(t, f.id).StatusReason), reason) })
+		if !f.autoscaling.Exists(before) {
+			t.Fatal("the VM is gone")
+		}
+	}
+	waits("is being backed up")
+	row := pending()
+	if row == nil || row.KubernetesVersion != "1.37" || row.Patch != "1.37.4" || row.Reason != openapi.BackupReasonUpgrade {
+		t.Fatalf("%+v", row)
+	}
+	if err := f.db.SetBackupProblem(t.Context(), row, "the disk is full"); err != nil {
+		t.Fatal(err)
+	}
+	waits("cannot be backed up: the disk is full")
+	if issues := f.row(t, f.id).Issues; len(issues) != 1 || issues[0].Code != openapi.HealthIssueCodeBackupFailed {
+		t.Errorf("%+v", issues)
+	}
+	if err := f.db.SetBackupDone(t.Context(), row, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
+	f.whole(t, before)
+
+	// without the API there is no backup, and the upgrade may be what helps
+	before = f.master(t, f.id)
+	f.offer(t, "1.38", "1.38.2")
+	f.mu.Lock()
+	f.api.down = true
+	f.mu.Unlock()
+	if _, err := f.db.UpgradeCluster(t.Context(), f.id, "", admin); err != nil {
+		t.Fatal(err)
+	}
+	f.until(t, "the VM is gone", func() bool { return !f.autoscaling.Exists(before) })
+	if row := pending(); row.Status != openapi.BackupStatusAVAILABLE {
+		t.Errorf("it would have the wrong version: %+v", row)
+	}
+	f.mu.Lock()
+	f.api.down = false
+	f.mu.Unlock()
+	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
+	f.whole(t, before)
+}
+
+type forgotten struct{ clusters []uuid.UUID }
+
+func (f *forgotten) Forget(cluster uuid.UUID) error {
+	f.clusters = append(f.clusters, cluster)
+	if len(f.clusters) == 1 {
+		return errors.New("permission denied")
+	}
+	return nil
+}
+
+func TestBackupsGoWithTheCluster(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	files := &forgotten{}
+	f.c.Backups = files
+	f.remove(t, f.id)
+	f.until(t, "it is told", func() bool {
+		return strings.Contains(text(f.row(t, f.id).StatusReason), "backups of the cluster cannot be deleted")
+	})
+	if _, err := f.c.Pass(t.Context(), f.id); err != nil || !slices.Equal(files.clusters, []uuid.UUID{f.id, f.id}) {
+		t.Errorf("%v %v", err, files.clusters)
+	}
+	if _, err := f.db.Cluster(t.Context(), f.id); !errors.Is(err, store.ErrNotFound) {
+		t.Error(err)
 	}
 }
 
@@ -218,10 +336,210 @@ func TestKilledWhileUpgrading(t *testing.T) {
 				w.engine.ExpireTokens()
 				survived := w.driveMortal(t, id, openapi.ClusterStatusACTIVE, n)
 				now := w.master(t, id)
-				if disk := w.engine.Disks()[dataDiskID(id)]; now == before || disk.VM != now.String() {
+				if disk := w.engine.Disks()[dataDiskID(id, 0)]; now == before || disk.VM != now.String() {
 					t.Fatalf("call %d: the VM %s, the disk is at %s", n, now, disk.VM)
 				}
 				w.expect(t, id, false)
+				if survived {
+					if n < 20 {
+						t.Errorf("only %d calls", n)
+					}
+					return
+				}
+			}
+		})
+	}
+}
+
+// backup is one of the cluster as it is now, made some time ago.
+func (w *world) backup(t *testing.T, id uuid.UUID) uuid.UUID {
+	t.Helper()
+	c, size, now := w.row(t, id), int64(1), time.Now()
+	b := &store.Backup{
+		ID: uuid.New(), ClusterID: id, Status: openapi.BackupStatusAVAILABLE, Reason: openapi.BackupReasonSchedule, KubernetesVersion: c.KubernetesVersion,
+		Patch: *c.PlatformVersion, TemplateID: *c.TemplateID, DataBytes: &size, SHA256: []byte{1}, SizeBytes: &size, CreatedAt: now, FinishedAt: &now,
+	}
+	w.db.Insert(t, b)
+	return b.ID
+}
+
+func TestRestore(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	backup, image := f.backup(t, f.id), f.row(t, f.id).TemplateID
+	f.offer(t, "1.38", "1.38.1")
+	if _, err := f.db.UpgradeCluster(t.Context(), f.id, "1.38", admin); err != nil {
+		t.Fatal(err)
+	}
+	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
+
+	before, late := f.master(t, f.id), f.any(t, "default")
+	if _, err := f.db.RestoreCluster(t.Context(), f.id, backup, admin); err != nil {
+		t.Fatal(err)
+	}
+	// one of the workers has joined after the backup
+	f.until(t, "the VM is gone", func() bool { return !f.autoscaling.Exists(before) })
+	f.mu.Lock()
+	delete(f.api.workers, late)
+	f.mu.Unlock()
+	if len(f.engine.Disks()) != 2 {
+		t.Errorf("the old data goes too early: %+v", f.engine.Disks())
+	}
+	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
+	f.whole(t, before)
+	row := f.row(t, f.id)
+	if row.KubernetesVersion != "1.37" || *row.PlatformVersion != "1.37.4" || *row.TemplateID != *image || row.RestoreID != nil || row.DataGeneration != 1 {
+		t.Errorf("%+v", row)
+	}
+	if message := f.event(t, "ClusterRestored"); !strings.Contains(message, "1.37.4") {
+		t.Error(message)
+	}
+	f.active(t, g.ID)
+	f.until(t, "another worker is there", func() bool {
+		serve := f.serve("default")
+		return len(serve) == 2 && serve[late] == "" && len(f.workers()) == 2
+	})
+	f.quiet(t, f.id)
+
+	// the VM is lost later: the same data goes on
+	before = f.master(t, f.id)
+	f.autoscaling.SetUnhealthy(before)
+	f.autoscaling.Pass()
+	f.until(t, "another one is there", func() bool {
+		return !f.autoscaling.Exists(before) && len(f.autoscaling.In("ovks-"+f.short+"-control-plane", "InService")) == 1
+	})
+	f.whole(t, before)
+	f.remove(t, f.id)
+	f.drive(t, f.id, "")
+	f.empty(t)
+}
+
+// The storage is lost with the VMs, their disks and the template: only the backup is left.
+func TestRestoreWithoutTheStorage(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 1)
+	f.active(t, g.ID)
+	backup, before, worker := f.backup(t, f.id), f.master(t, f.id), f.any(t, "default")
+	f.engine.LoseStorage()
+	f.ovn.StrandPorts(true)
+	f.autoscaling.Lose(before)
+	f.autoscaling.Lose(worker)
+	f.ovn.StrandPorts(false)
+	f.mu.Lock()
+	clear(f.api.masters)
+	clear(f.api.workers)
+	f.mu.Unlock()
+	f.until(t, "it is told", func() bool {
+		return slices.ContainsFunc(f.row(t, f.id).Issues, func(i openapi.HealthIssue) bool {
+			return i.Code == openapi.HealthIssueCodeControlPlaneUnhealthy && strings.Contains(i.Message, "restore the cluster from a backup")
+		})
+	})
+	if n := f.ovn.Stranded(); n != 2 {
+		t.Errorf("%d ports: they go too early, the engine may be about to delete them", n)
+	}
+	f.advance(strayAfter + time.Second)
+	f.until(t, "the ports are gone", func() bool { return f.ovn.Stranded() == 0 })
+	if _, err := f.db.RestoreCluster(t.Context(), f.id, backup, admin); err != nil {
+		t.Fatal(err)
+	}
+	f.until(t, "it waits for an image", func() bool {
+		return strings.Contains(text(f.row(t, f.id).StatusReason), "with Kubernetes 1.37.4 and rocky-9, is not in the engine any more. Put an image with Kubernetes 1.37 and rocky-9")
+	})
+	image := f.offer(t, "1.37", "1.37.5")
+	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
+	f.whole(t, before)
+	if row := f.row(t, f.id); *row.TemplateID != image || *row.PlatformVersion != "1.37.5" || row.StatusReason != nil {
+		t.Errorf("%+v", row)
+	}
+
+	f.until(t, "the group misses a node", func() bool { return f.now(t, g.ID).ShortSince != nil })
+	f.advance(shortTimeout + time.Minute)
+	f.until(t, "it is told", func() bool {
+		return strings.Contains(text(f.now(t, g.ID).StatusReason), "upgrade the group to the image in the catalog")
+	})
+	if _, err := f.db.UpgradeNodeGroup(t.Context(), g.ID, admin); err != nil {
+		t.Fatal(err)
+	}
+	f.active(t, g.ID)
+}
+
+// The ports the engine has left behind do not hold back the deletion of a cluster.
+func TestDeletionWithoutTheStorage(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	f.engine.LoseStorage()
+	f.ovn.StrandPorts(true)
+	f.autoscaling.Lose(f.master(t, f.id))
+	f.remove(t, f.id)
+	f.until(t, "it waits for the port", func() bool { return strings.Contains(text(f.row(t, f.id).StatusReason), "a port of a VM that is gone") })
+	f.advance(strayAfter + time.Second)
+	f.until(t, "the cluster is gone", func() bool { return f.row(t, f.id) == nil })
+	f.empty(t)
+}
+
+// Nothing comes up with the new version: the cluster goes back.
+func TestRestoreEndsAnUpgrade(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	before, backup := f.master(t, f.id), f.backup(t, f.id)
+	f.offer(t, "1.38", "1.38.1")
+	if _, err := f.db.UpgradeCluster(t.Context(), f.id, "1.38", admin); err != nil {
+		t.Fatal(err)
+	}
+	f.breaks = 1000
+	f.until(t, "two VMs have failed", func() bool { return f.breaks <= 998 })
+	f.db.BackUpFirst = true
+	if _, err := f.db.RestoreCluster(t.Context(), f.id, backup, admin); err != nil {
+		t.Fatal(err)
+	}
+	f.breaks = 0
+	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
+	f.whole(t, before)
+	if row := f.row(t, f.id); row.KubernetesVersion != "1.37" {
+		t.Errorf("%+v", row)
+	}
+
+	// what works is backed up first
+	before = f.master(t, f.id)
+	if _, err := f.db.RestoreCluster(t.Context(), f.id, backup, admin); err != nil {
+		t.Fatal(err)
+	}
+	f.until(t, "it waits", func() bool { return strings.Contains(text(f.row(t, f.id).StatusReason), "being backed up") })
+	rows, err := f.db.Backups(t.Context(), f.id)
+	if err != nil || len(rows) != 2 || rows[0].Reason != openapi.BackupReasonRestore || !f.autoscaling.Exists(before) {
+		t.Fatalf("%v %+v", err, rows)
+	}
+	if err := f.db.SetBackupDone(t.Context(), &rows[0], time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
+	f.whole(t, before)
+}
+
+// The service may die at any call of a restore.
+func TestKilledWhileRestoring(t *testing.T) {
+	for _, after := range []bool{true, false} {
+		t.Run(fmt.Sprint(after), func(t *testing.T) {
+			t.Parallel()
+			w := start(t)
+			id := w.cluster(t, "prod")
+			w.drive(t, id, openapi.ClusterStatusACTIVE)
+			backup := w.backup(t, id)
+			w.death.after = after
+			for n := 1; ; n++ {
+				before := w.master(t, id)
+				if _, err := w.db.RestoreCluster(t.Context(), id, backup, admin); err != nil {
+					t.Fatal(err)
+				}
+				w.engine.ExpireTokens()
+				survived := w.driveMortal(t, id, openapi.ClusterStatusACTIVE, n)
+				now, disks := w.master(t, id), w.engine.Disks()
+				if disk := disks[dataDiskID(id, w.row(t, id).DataGeneration)]; now == before || disk.VM != now.String() || len(disks) != 1 {
+					t.Fatalf("call %d: the VM %s, the disks %+v", n, now, disks)
+				}
 				if survived {
 					if n < 20 {
 						t.Errorf("only %d calls", n)

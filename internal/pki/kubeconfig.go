@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -34,6 +35,25 @@ type Client struct {
 // ClientCertificate issues a certificate for a user of the API and its groups. It cannot be
 // revoked: keep the time short.
 func (b *Bundle) ClientCertificate(user string, groups []string, ttl time.Duration) (Client, error) {
+	return b.cluster.client(user, groups, ttl)
+}
+
+// EtcdClient is a client of the etcd of the cluster, which has all rights there, and trusts nobody else.
+func (b *Bundle) EtcdClient(ttl time.Duration) (*tls.Config, error) {
+	client, err := b.etcd.client("ovirt-k8s-service", nil, ttl)
+	if err != nil {
+		return nil, err
+	}
+	certificate, err := tls.X509KeyPair([]byte(client.Certificate), []byte(client.Key.Reveal()))
+	if err != nil {
+		return nil, err
+	}
+	authorities := x509.NewCertPool()
+	authorities.AddCert(b.etcd.certificate)
+	return &tls.Config{Certificates: []tls.Certificate{certificate}, RootCAs: authorities, MinVersion: tls.VersionTLS12}, nil
+}
+
+func (a authority) client(user string, groups []string, ttl time.Duration) (Client, error) {
 	if user == "" || ttl <= 0 {
 		return Client{}, errors.New("a client certificate needs a user and a lifetime")
 	}
@@ -47,7 +67,7 @@ func (b *Bundle) ClientCertificate(user string, groups []string, ttl time.Durati
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	expires := now.Add(ttl)
-	if last := b.cluster.certificate.NotAfter; expires.After(last) {
+	if last := a.certificate.NotAfter; expires.After(last) {
 		expires = last
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
@@ -58,7 +78,7 @@ func (b *Bundle) ClientCertificate(user string, groups []string, ttl time.Durati
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
-	}, b.cluster.certificate, key.Public(), b.cluster.key)
+	}, a.certificate, key.Public(), a.key)
 	if err != nil {
 		return Client{}, err
 	}

@@ -10,12 +10,55 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
+
+// Defines values for BackupReason.
+const (
+	BackupReasonRestore  BackupReason = "restore"
+	BackupReasonSchedule BackupReason = "schedule"
+	BackupReasonUpgrade  BackupReason = "upgrade"
+	BackupReasonUser     BackupReason = "user"
+)
+
+// Valid indicates whether the value is a known member of the BackupReason enum.
+func (e BackupReason) Valid() bool {
+	switch e {
+	case BackupReasonRestore:
+		return true
+	case BackupReasonSchedule:
+		return true
+	case BackupReasonUpgrade:
+		return true
+	case BackupReasonUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupStatus.
+const (
+	BackupStatusAVAILABLE BackupStatus = "AVAILABLE"
+	BackupStatusCREATING  BackupStatus = "CREATING"
+)
+
+// Valid indicates whether the value is a known member of the BackupStatus enum.
+func (e BackupStatus) Valid() bool {
+	switch e {
+	case BackupStatusAVAILABLE:
+		return true
+	case BackupStatusCREATING:
+		return true
+	default:
+		return false
+	}
+}
 
 // Defines values for BootstrapAction.
 const (
@@ -198,6 +241,7 @@ func (e EventType) Valid() bool {
 const (
 	HealthIssueCodeAPIUnreachable         HealthIssueCode = "ApiUnreachable"
 	HealthIssueCodeAutoscalingUnavailable HealthIssueCode = "AutoscalingUnavailable"
+	HealthIssueCodeBackupFailed           HealthIssueCode = "BackupFailed"
 	HealthIssueCodeCertificateExpiring    HealthIssueCode = "CertificateExpiring"
 	HealthIssueCodeControlPlaneUnhealthy  HealthIssueCode = "ControlPlaneUnhealthy"
 	HealthIssueCodeEtcdMemberUnhealthy    HealthIssueCode = "EtcdMemberUnhealthy"
@@ -213,6 +257,8 @@ func (e HealthIssueCode) Valid() bool {
 	case HealthIssueCodeAPIUnreachable:
 		return true
 	case HealthIssueCodeAutoscalingUnavailable:
+		return true
+	case HealthIssueCodeBackupFailed:
 		return true
 	case HealthIssueCodeCertificateExpiring:
 		return true
@@ -434,6 +480,42 @@ type AutoscalingMessage struct {
 	VMName              *string `json:"VmName"`
 }
 
+// Backup defines model for Backup.
+type Backup struct {
+	CreatedAt  time.Time          `json:"created_at"`
+	FinishedAt *time.Time         `json:"finished_at"`
+	ID         openapi_types.UUID `json:"id"`
+
+	// KubernetesVersion A minor version of Kubernetes
+	//
+	// Example: 1.37
+	KubernetesVersion MinorVersion `json:"kubernetes_version"`
+
+	// PlatformVersion The release the control plane had
+	//
+	// Example: 1.37.4
+	PlatformVersion string `json:"platform_version"`
+
+	// Reason What it was made for
+	Reason BackupReason `json:"reason"`
+
+	// SizeBytes The size of the file with it
+	SizeBytes *int64       `json:"size_bytes"`
+	Status    BackupStatus `json:"status"`
+
+	// StatusReason Why it could not be made the last time; it is tried again
+	StatusReason *string `json:"status_reason"`
+
+	// User Who has asked for it
+	User *string `json:"user"`
+}
+
+// BackupReason What it was made for
+type BackupReason string
+
+// BackupStatus defines model for Backup.status.
+type BackupStatus string
+
 // BootstrapConfig defines model for BootstrapConfig.
 type BootstrapConfig struct {
 	Action BootstrapAction `json:"action"`
@@ -613,6 +695,11 @@ type ClusterResources struct {
 	LoadBalancerID *string `json:"load_balancer_id"`
 }
 
+// ClusterRestore defines model for ClusterRestore.
+type ClusterRestore struct {
+	BackupID openapi_types.UUID `json:"backup_id"`
+}
+
 // ClusterStatus - `CREATING`: `progress` tells the step
 // - `ACTIVE`: the Kubernetes API works; for partial problems see `health`
 // - `UPDATING`: the version or the settings are changing
@@ -705,6 +792,18 @@ type DataDisk struct {
 	//
 	// Example: /var/lib/etcd
 	Path string `json:"path"`
+
+	// Snapshot What the data on the disk is made from, once. A disk that has it already is used as it is.
+	Snapshot *DataSnapshot `json:"snapshot,omitempty"`
+}
+
+// DataSnapshot What the data on the disk is made from, once. A disk that has it already is used as it is.
+type DataSnapshot struct {
+	ID openapi_types.UUID `json:"id"`
+
+	// Sha256 Of the whole file, in hexadecimal digits
+	Sha256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
 }
 
 // Dependency defines model for Dependency.
@@ -1226,6 +1325,9 @@ type BootstrapNodeJSONRequestBody = BootstrapRequest
 // ReportNodeJSONRequestBody defines body for ReportNode for application/json ContentType.
 type ReportNodeJSONRequestBody = NodeReport
 
+// GetSnapshotJSONRequestBody defines body for GetSnapshot for application/json ContentType.
+type GetSnapshotJSONRequestBody = BootstrapRequest
+
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = ClusterCreate
 
@@ -1237,6 +1339,9 @@ type CreateKubeconfigJSONRequestBody = KubeconfigRequest
 
 // CreateNodeGroupJSONRequestBody defines body for CreateNodeGroup for application/json ContentType.
 type CreateNodeGroupJSONRequestBody = NodeGroupCreate
+
+// RestoreClusterJSONRequestBody defines body for RestoreCluster for application/json ContentType.
+type RestoreClusterJSONRequestBody = ClusterRestore
 
 // UpgradeClusterJSONRequestBody defines body for UpgradeCluster for application/json ContentType.
 type UpgradeClusterJSONRequestBody = ClusterUpgrade
@@ -1288,6 +1393,9 @@ type ServerInterface interface {
 	// ReportNode How far the node is
 	// (POST /node/v1/report)
 	ReportNode(w http.ResponseWriter, r *http.Request)
+	// GetSnapshot The data for the disk of a control plane node, as `etcdutl snapshot restore` takes it
+	// (POST /node/v1/snapshot)
+	GetSnapshot(w http.ResponseWriter, r *http.Request)
 	// ListClusters All clusters
 	// (GET /v1/clusters)
 	ListClusters(w http.ResponseWriter, r *http.Request)
@@ -1303,6 +1411,15 @@ type ServerInterface interface {
 	// UpdateCluster Change a cluster
 	// (PATCH /v1/clusters/{cluster_id})
 	UpdateCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// ListBackups The backups of a cluster, the newest first
+	// (GET /v1/clusters/{cluster_id}/backups)
+	ListBackups(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// CreateBackup Back up a cluster now
+	// (POST /v1/clusters/{cluster_id}/backups)
+	CreateBackup(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// DeleteBackup Delete a backup
+	// (DELETE /v1/clusters/{cluster_id}/backups/{backup_id})
+	DeleteBackup(w http.ResponseWriter, r *http.Request, clusterID ClusterID, backupID openapi_types.UUID)
 	// ListEvents The events of a cluster, the newest first
 	// (GET /v1/clusters/{cluster_id}/events)
 	ListEvents(w http.ResponseWriter, r *http.Request, clusterID ClusterID, params ListEventsParams)
@@ -1318,6 +1435,9 @@ type ServerInterface interface {
 	// ListNodes The nodes of a cluster, control plane and workers
 	// (GET /v1/clusters/{cluster_id}/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// RestoreCluster Go back to a backup
+	// (POST /v1/clusters/{cluster_id}/restore)
+	RestoreCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// UpgradeCluster Upgrade the control plane of a cluster
 	// (POST /v1/clusters/{cluster_id}/upgrade)
 	UpgradeCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
@@ -1658,6 +1778,20 @@ func (siw *ServerInterfaceWrapper) ReportNode(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// GetSnapshot operation middleware
+func (siw *ServerInterfaceWrapper) GetSnapshot(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSnapshot(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListClusters operation middleware
 func (siw *ServerInterfaceWrapper) ListClusters(w http.ResponseWriter, r *http.Request) {
 
@@ -1771,6 +1905,93 @@ func (siw *ServerInterfaceWrapper) UpdateCluster(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateCluster(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListBackups operation middleware
+func (siw *ServerInterfaceWrapper) ListBackups(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListBackups(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateBackup operation middleware
+func (siw *ServerInterfaceWrapper) CreateBackup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateBackup(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteBackup operation middleware
+func (siw *ServerInterfaceWrapper) DeleteBackup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "backup_id" -------------
+	var backupID openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "backup_id", r.PathValue("backup_id"), &backupID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "backup_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteBackup(w, r, clusterID, backupID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1917,6 +2138,32 @@ func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListNodes(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RestoreCluster operation middleware
+func (siw *ServerInterfaceWrapper) RestoreCluster(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RestoreCluster(w, r, clusterID)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2412,6 +2659,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/v1/clusters/{cluster_id}", wrapper.UpdateCluster)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/upgrade", wrapper.UpgradeCluster)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/kubeconfig", wrapper.CreateKubeconfig)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/backups", wrapper.ListBackups)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/backups", wrapper.CreateBackup)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/clusters/{cluster_id}/backups/{backup_id}", wrapper.DeleteBackup)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/restore", wrapper.RestoreCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/events", wrapper.ListEvents)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/node-groups", wrapper.ListNodeGroups)
@@ -2421,6 +2672,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/v1/node-groups/{node_group_id}", wrapper.UpdateNodeGroup)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/node-groups/{node_group_id}/upgrade", wrapper.UpgradeNodeGroup)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/node/v1/bootstrap", wrapper.BootstrapNode)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/node/v1/snapshot", wrapper.GetSnapshot)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/node/v1/report", wrapper.ReportNode)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/hooks/v1/autoscaling", wrapper.ReceiveAutoscalingMessage)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/csi/v1/clusters/{cluster_id}", wrapper.GetVolumeService)
@@ -3486,6 +3738,128 @@ func (response ReportNodedefaultJSONResponse) VisitReportNodeResponse(w http.Res
 	return err
 }
 
+type GetSnapshotRequestObject struct {
+	Body *GetSnapshotJSONRequestBody
+}
+
+type GetSnapshotResponseObject interface {
+	VisitGetSnapshotResponse(w http.ResponseWriter) error
+}
+
+type GetSnapshot200ApplicationOctetStreamResponse struct {
+	Body          io.Reader
+	ContentLength int64
+}
+
+func (response GetSnapshot200ApplicationOctetStreamResponse) VisitGetSnapshotResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type GetSnapshot401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSnapshot401JSONResponse) VisitGetSnapshotResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSnapshot403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response GetSnapshot403JSONResponse) VisitGetSnapshotResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSnapshot422JSONResponse struct{ InvalidJSONResponse }
+
+func (response GetSnapshot422JSONResponse) VisitGetSnapshotResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSnapshot429JSONResponse struct{ TooManyRequestsJSONResponse }
+
+func (response GetSnapshot429JSONResponse) VisitGetSnapshotResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	{
+		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: "int32"})
+		if err != nil {
+			return fmt.Errorf("error styling response header Retry-After: %w", err)
+		}
+		w.Header().Set("Retry-After", v)
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSnapshot502JSONResponse struct{ BadGatewayJSONResponse }
+
+func (response GetSnapshot502JSONResponse) VisitGetSnapshotResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadGatewayJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSnapshotdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response GetSnapshotdefaultJSONResponse) VisitGetSnapshotResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListClustersRequestObject struct {
 }
 
@@ -3965,6 +4339,314 @@ type UpdateClusterdefaultJSONResponse struct {
 }
 
 func (response UpdateClusterdefaultJSONResponse) VisitUpdateClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackupsRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+}
+
+type ListBackupsResponseObject interface {
+	VisitListBackupsResponse(w http.ResponseWriter) error
+}
+
+type ListBackups200JSONResponse []Backup
+
+func (response ListBackups200JSONResponse) VisitListBackupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackups401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListBackups401JSONResponse) VisitListBackupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackups403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ListBackups403JSONResponse) VisitListBackupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackups404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListBackups404JSONResponse) VisitListBackupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackups422JSONResponse struct{ InvalidJSONResponse }
+
+func (response ListBackups422JSONResponse) VisitListBackupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackupsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListBackupsdefaultJSONResponse) VisitListBackupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBackupRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+}
+
+type CreateBackupResponseObject interface {
+	VisitCreateBackupResponse(w http.ResponseWriter) error
+}
+
+type CreateBackup202JSONResponse Backup
+
+func (response CreateBackup202JSONResponse) VisitCreateBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBackup401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response CreateBackup401JSONResponse) VisitCreateBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBackup403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response CreateBackup403JSONResponse) VisitCreateBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBackup404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CreateBackup404JSONResponse) VisitCreateBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBackup409JSONResponse struct{ ConflictJSONResponse }
+
+func (response CreateBackup409JSONResponse) VisitCreateBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBackup422JSONResponse struct{ InvalidJSONResponse }
+
+func (response CreateBackup422JSONResponse) VisitCreateBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBackupdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response CreateBackupdefaultJSONResponse) VisitCreateBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBackupRequestObject struct {
+	ClusterID ClusterID          `json:"cluster_id"`
+	BackupID  openapi_types.UUID `json:"backup_id"`
+}
+
+type DeleteBackupResponseObject interface {
+	VisitDeleteBackupResponse(w http.ResponseWriter) error
+}
+
+type DeleteBackup204Response struct {
+}
+
+func (response DeleteBackup204Response) VisitDeleteBackupResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteBackup401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DeleteBackup401JSONResponse) VisitDeleteBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBackup403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response DeleteBackup403JSONResponse) VisitDeleteBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBackup404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response DeleteBackup404JSONResponse) VisitDeleteBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBackup409JSONResponse struct{ ConflictJSONResponse }
+
+func (response DeleteBackup409JSONResponse) VisitDeleteBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBackup422JSONResponse struct{ InvalidJSONResponse }
+
+func (response DeleteBackup422JSONResponse) VisitDeleteBackupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBackupdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DeleteBackupdefaultJSONResponse) VisitDeleteBackupResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -4485,6 +5167,116 @@ type ListNodesdefaultJSONResponse struct {
 }
 
 func (response ListNodesdefaultJSONResponse) VisitListNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreClusterRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+	Body      *RestoreClusterJSONRequestBody
+}
+
+type RestoreClusterResponseObject interface {
+	VisitRestoreClusterResponse(w http.ResponseWriter) error
+}
+
+type RestoreCluster200JSONResponse Cluster
+
+func (response RestoreCluster200JSONResponse) VisitRestoreClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreCluster401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response RestoreCluster401JSONResponse) VisitRestoreClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreCluster403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response RestoreCluster403JSONResponse) VisitRestoreClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreCluster404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RestoreCluster404JSONResponse) VisitRestoreClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreCluster409JSONResponse struct{ ConflictJSONResponse }
+
+func (response RestoreCluster409JSONResponse) VisitRestoreClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreCluster422JSONResponse struct{ InvalidJSONResponse }
+
+func (response RestoreCluster422JSONResponse) VisitRestoreClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreClusterdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response RestoreClusterdefaultJSONResponse) VisitRestoreClusterResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -5921,6 +6713,9 @@ type StrictServerInterface interface {
 	// ReportNode How far the node is
 	// (POST /node/v1/report)
 	ReportNode(ctx context.Context, request ReportNodeRequestObject) (ReportNodeResponseObject, error)
+	// GetSnapshot The data for the disk of a control plane node, as `etcdutl snapshot restore` takes it
+	// (POST /node/v1/snapshot)
+	GetSnapshot(ctx context.Context, request GetSnapshotRequestObject) (GetSnapshotResponseObject, error)
 	// ListClusters All clusters
 	// (GET /v1/clusters)
 	ListClusters(ctx context.Context, request ListClustersRequestObject) (ListClustersResponseObject, error)
@@ -5936,6 +6731,15 @@ type StrictServerInterface interface {
 	// UpdateCluster Change a cluster
 	// (PATCH /v1/clusters/{cluster_id})
 	UpdateCluster(ctx context.Context, request UpdateClusterRequestObject) (UpdateClusterResponseObject, error)
+	// ListBackups The backups of a cluster, the newest first
+	// (GET /v1/clusters/{cluster_id}/backups)
+	ListBackups(ctx context.Context, request ListBackupsRequestObject) (ListBackupsResponseObject, error)
+	// CreateBackup Back up a cluster now
+	// (POST /v1/clusters/{cluster_id}/backups)
+	CreateBackup(ctx context.Context, request CreateBackupRequestObject) (CreateBackupResponseObject, error)
+	// DeleteBackup Delete a backup
+	// (DELETE /v1/clusters/{cluster_id}/backups/{backup_id})
+	DeleteBackup(ctx context.Context, request DeleteBackupRequestObject) (DeleteBackupResponseObject, error)
 	// ListEvents The events of a cluster, the newest first
 	// (GET /v1/clusters/{cluster_id}/events)
 	ListEvents(ctx context.Context, request ListEventsRequestObject) (ListEventsResponseObject, error)
@@ -5951,6 +6755,9 @@ type StrictServerInterface interface {
 	// ListNodes The nodes of a cluster, control plane and workers
 	// (GET /v1/clusters/{cluster_id}/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
+	// RestoreCluster Go back to a backup
+	// (POST /v1/clusters/{cluster_id}/restore)
+	RestoreCluster(ctx context.Context, request RestoreClusterRequestObject) (RestoreClusterResponseObject, error)
 	// UpgradeCluster Upgrade the control plane of a cluster
 	// (POST /v1/clusters/{cluster_id}/upgrade)
 	UpgradeCluster(ctx context.Context, request UpgradeClusterRequestObject) (UpgradeClusterResponseObject, error)
@@ -6333,6 +7140,37 @@ func (sh *strictHandler) ReportNode(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// GetSnapshot operation middleware
+func (sh *strictHandler) GetSnapshot(w http.ResponseWriter, r *http.Request) {
+	var request GetSnapshotRequestObject
+
+	var body GetSnapshotJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSnapshot(ctx, request.(GetSnapshotRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSnapshot")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSnapshotResponseObject); ok {
+		if err := validResponse.VisitGetSnapshotResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListClusters operation middleware
 func (sh *strictHandler) ListClusters(w http.ResponseWriter, r *http.Request) {
 	var request ListClustersRequestObject
@@ -6467,6 +7305,85 @@ func (sh *strictHandler) UpdateCluster(w http.ResponseWriter, r *http.Request, c
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateClusterResponseObject); ok {
 		if err := validResponse.VisitUpdateClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListBackups operation middleware
+func (sh *strictHandler) ListBackups(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request ListBackupsRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListBackups(ctx, request.(ListBackupsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListBackups")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListBackupsResponseObject); ok {
+		if err := validResponse.VisitListBackupsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateBackup operation middleware
+func (sh *strictHandler) CreateBackup(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request CreateBackupRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateBackup(ctx, request.(CreateBackupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateBackup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateBackupResponseObject); ok {
+		if err := validResponse.VisitCreateBackupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteBackup operation middleware
+func (sh *strictHandler) DeleteBackup(w http.ResponseWriter, r *http.Request, clusterID ClusterID, backupID openapi_types.UUID) {
+	var request DeleteBackupRequestObject
+
+	request.ClusterID = clusterID
+	request.BackupID = backupID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteBackup(ctx, request.(DeleteBackupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteBackup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteBackupResponseObject); ok {
+		if err := validResponse.VisitDeleteBackupResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -6612,6 +7529,39 @@ func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request, clust
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListNodesResponseObject); ok {
 		if err := validResponse.VisitListNodesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RestoreCluster operation middleware
+func (sh *strictHandler) RestoreCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request RestoreClusterRequestObject
+
+	request.ClusterID = clusterID
+
+	var body RestoreClusterJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RestoreCluster(ctx, request.(RestoreClusterRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RestoreCluster")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RestoreClusterResponseObject); ok {
+		if err := validResponse.VisitRestoreClusterResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

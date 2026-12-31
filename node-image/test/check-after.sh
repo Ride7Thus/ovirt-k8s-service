@@ -5,10 +5,6 @@
 restarted=/var/lib/test-restarted
 
 take_address
-same() {
-    [ "$(uid node/worker)" = "$(state worker)" ] || fail "the worker is another object"
-    [ "$(pods_of_worker)" = "$(state pods)" ] || fail "other pods: $(pods_of_worker), not $(state pods)"
-}
 if [ -e "$restarted" ]; then
     within 900 kubectl get --raw /readyz || fail "the API does not come back"
     findmnt "$data" >/dev/null || fail "the data is not on its disk"

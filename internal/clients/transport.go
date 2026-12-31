@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,8 +66,8 @@ type Transport struct {
 	Token *Token
 	// Authorize puts the token into a request.
 	Authorize func(r *http.Request, token secret.Text)
-	// Refused is the status for a token that is not good any more.
-	Refused int
+	// Refused are the statuses for a token that is not good any more.
+	Refused []int
 	// Message finds the text in the body of an error; "" when it has none.
 	Message func(body []byte) string
 }
@@ -85,7 +86,7 @@ func (t *Transport) Do(r *http.Request) (*http.Response, error) {
 	}
 	t.Authorize(r, token)
 	response, err := t.send(r)
-	if !hasStatus(err, t.Refused) {
+	if !slices.ContainsFunc(t.Refused, func(status int) bool { return hasStatus(err, status) }) {
 		return response, err
 	}
 	refusal := err

@@ -305,10 +305,36 @@ func TestUpgradeOfAGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.until(t, "updating", func() bool { return f.now(t, g.ID).Status == openapi.NodeGroupStatusUPDATING })
+	// the last of them has a pod that stays for a while
+	for vm := range before {
+		f.api.pods[vm] = []string{"shop/db-0"}
+	}
+	f.until(t, "all but one gone", func() bool {
+		var left []uuid.UUID
+		for vm := range before {
+			if f.autoscaling.Exists(vm) {
+				left = append(left, vm)
+			}
+		}
+		if len(left) == 2 {
+			for _, vm := range left {
+				if f.api.drained[vm] {
+					delete(f.api.pods, vm)
+				}
+			}
+			return false
+		}
+		return len(left) == 1 && f.api.drained[left[0]]
+	})
+	f.round(t)
+	if status := f.now(t, g.ID).Status; status != openapi.NodeGroupStatusUPDATING {
+		t.Errorf("%s while a former node is being emptied", status)
+	}
+	clear(f.api.pods)
 	f.active(t, g.ID)
-	for vm := range f.serve("default") {
-		if _, old := before[vm]; old {
-			t.Errorf("%s was not replaced", vm)
+	for vm := range before {
+		if f.autoscaling.Exists(vm) {
+			t.Errorf("%s is still there", vm)
 		}
 	}
 	if n := len(f.api.drained); n != 2 {
@@ -316,6 +342,17 @@ func TestUpgradeOfAGroup(t *testing.T) {
 	}
 	if !maps.Equal(masters, f.autoscaling.In("ovks-"+f.short+"-control-plane", "InService")) {
 		t.Error("the control plane was replaced")
+	}
+	// a node is Ready before it is in service: nothing is left to wait for
+	groups, err := f.groups.Groups(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range groups {
+		refreshes, err := f.groups.InstanceRefreshes(t.Context(), group.ID)
+		if err != nil || strings.HasSuffix(group.Name, "-ng-default") != (len(refreshes) == 1) || len(refreshes) > 0 && refreshes[0].Preferences.InstanceWarmup != 0 {
+			t.Errorf("%s: %+v %v", group.Name, refreshes, err)
+		}
 	}
 	templates, err := f.groups.LaunchTemplates(t.Context())
 	if err != nil {
@@ -424,6 +461,8 @@ func TestWorkerDoesNotJoin(t *testing.T) {
 	name := "ovks-" + f.short + "-ng-default"
 	f.until(t, "a VM waits", func() bool { return len(f.autoscaling.Waiting(name)) == 1 })
 	first := slices.Collect(maps.Keys(f.autoscaling.Waiting(name)))[0]
+	// the time counts from when the service sees it: created_at has the time zone of another database
+	f.round(t)
 	f.advance(joinTimeout - time.Minute)
 	f.round(t)
 	if !f.autoscaling.Exists(first) || f.event(t, "NodeBootstrapTimeout") != "" {

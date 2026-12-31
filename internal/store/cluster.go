@@ -205,7 +205,8 @@ func (s *Store) SetClusterIssues(ctx context.Context, row *Cluster, issues []ope
 				return err
 			}
 		}
-		if len(issues) > 0 || len(before) == 0 {
+		// an upgrade tells itself how it ends
+		if len(issues) > 0 || len(before) == 0 || row.Status == openapi.ClusterStatusUPDATING {
 			return nil
 		}
 		return tx.Create(&Event{

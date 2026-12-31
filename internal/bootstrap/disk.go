@@ -2,12 +2,18 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
 	"slices"
 
 	"github.com/google/uuid"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 )
 
@@ -22,9 +28,13 @@ func (s *Service) dataDisk(ctx context.Context, cluster *store.Cluster, vm uuid.
 	if err != nil {
 		return nil, err
 	}
-	i := slices.IndexFunc(resources, func(r store.Resource) bool { return r.Kind == store.ResourceDataDisk && r.ExternalID != nil })
+	i := slices.IndexFunc(resources, func(r store.Resource) bool { return r.Kind == store.ResourceDataDisk })
 	if i < 0 {
 		return nil, nil
+	}
+	if resources[i].ExternalID == nil {
+		// a restore makes a new one
+		return nil, s.waits(ctx, cluster, vm, "the data disk is not there yet")
 	}
 	id, err := uuid.Parse(*resources[i].ExternalID)
 	if err != nil {
@@ -43,11 +53,50 @@ func (s *Service) dataDisk(ctx context.Context, cluster *store.Cluster, vm uuid.
 	case !attachment.Active:
 		reason = "the data disk is attached, but not active"
 	default:
-		return &openapi.DataDisk{ID: id, Path: etcdDirectory, MayBeEmpty: cluster.APISeenAt == nil}, nil
+		disk := &openapi.DataDisk{ID: id, Path: etcdDirectory, MayBeEmpty: cluster.APISeenAt == nil}
+		if cluster.RestoreID != nil {
+			from, err := s.Store.Backup(ctx, cluster.ID, *cluster.RestoreID)
+			if err != nil {
+				return nil, fmt.Errorf("the backup %s: %w", cluster.RestoreID, err)
+			}
+			disk.Snapshot = &openapi.DataSnapshot{ID: from.ID, SizeBytes: *from.DataBytes, Sha256: hex.EncodeToString(from.SHA256)}
+		}
+		return disk, nil
 	}
+	return nil, s.waits(ctx, cluster, vm, reason)
+}
+
+func (s *Service) waits(ctx context.Context, cluster *store.Cluster, vm uuid.UUID, reason string) error {
 	if err := s.Store.SetNodeWaits(ctx, vm, reason); err != nil {
-		return nil, err
+		return err
 	}
 	s.Logger.WithField("cluster", cluster.ID).WithField("vm", vm).Info(reason)
-	return nil, &WaitError{waitFor}
+	return &WaitError{waitFor}
+}
+
+// Snapshot returns the data a control plane node is to start with, and its size. It has all secrets of the
+// cluster: only the node with the init role gets it, with its key, as the private keys of the cluster.
+func (s *Service) Snapshot(ctx context.Context, vm uuid.UUID, key, token secret.Text) (io.ReadCloser, int64, error) {
+	if _, err := s.identify(ctx, vm, token); err != nil {
+		return nil, 0, err
+	}
+	node, cluster, err := s.Store.InitNode(ctx, vm)
+	// a node that has told how far it is, is Running
+	if errors.Is(err, store.ErrNotFound) || err == nil && (node.BootstrapState != openapi.NodeBootstrapStateIssued &&
+		node.BootstrapState != openapi.NodeBootstrapStateRunning ||
+		subtle.ConstantTimeCompare(node.BootstrapKeyHash, hash(key)) != 1 || cluster.RestoreID == nil) {
+		return nil, 0, &ForbiddenError{"There is no snapshot for this node"}
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	from, err := s.Store.Backup(ctx, cluster.ID, *cluster.RestoreID)
+	if err != nil {
+		return nil, 0, err
+	}
+	data, err := s.Backups.Open(from)
+	if err != nil {
+		return nil, 0, &UnavailableError{"the file of the backup", err}
+	}
+	return data, *from.DataBytes, nil
 }

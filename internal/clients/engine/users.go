@@ -26,18 +26,10 @@ type Role struct {
 // As makes the client of whoever has a token. It is for the user of one request: a token the engine
 // refuses stays refused.
 func (c *Client) As(token secret.Text) *Client {
-	given := false
 	as := &Client{base: c.base, sso: c.sso}
-	as.token = clients.NewToken(func(context.Context) (secret.Text, error) {
-		if given {
-			return secret.Text{}, &clients.Error{Service: Name, Status: http.StatusUnauthorized, Message: "the token is not valid"}
-		}
-		given = true
-		return token, nil
-	})
-	as.api = clients.Transport{
-		Service: Name, HTTP: c.sso.HTTP, Message: message, Token: as.token, Refused: http.StatusUnauthorized, Authorize: Authorize,
-	}
+	as.token = clients.NewToken(func(context.Context) (secret.Text, error) { return token, nil })
+	// without Refused there is no other token to try
+	as.api = clients.Transport{Service: Name, HTTP: c.sso.HTTP, Message: message, Token: as.token, Authorize: Authorize}
 	return as
 }
 

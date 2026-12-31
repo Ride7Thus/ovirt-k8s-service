@@ -41,8 +41,8 @@ func TestRead(t *testing.T) {
 	if ids, err := client.TemplateDomains(t.Context(), id); err != nil || len(ids) != 1 || ids[0] != domains[0].ID {
 		t.Errorf("the disks of the template are in %v, %v", ids, err)
 	}
-	if _, err := client.TemplateDomains(t.Context(), uuid.NewString()); !clients.IsNotFound(err) {
-		t.Errorf("the disks of no template: %v", err)
+	if ids, err := client.TemplateDomains(t.Context(), uuid.NewString()); err != nil || len(ids) > 0 {
+		t.Errorf("the disks of no template: %v, %v", ids, err)
 	}
 	id = server.AddVnicProfile("nodes", "k8s")
 	profile, err := client.VnicProfile(t.Context(), id)
@@ -83,6 +83,16 @@ func TestErrorText(t *testing.T) {
 	server.Fail("getApi", fake.Status(http.StatusInternalServerError))
 	_, err := client.Version(t.Context())
 	if err == nil || err.Error() != "engine answered 500: made to fail" {
+		t.Errorf("got %v", err)
+	}
+	// a page in HTML, as for all requests without a good token
+	server.AddAccount("a'b@internal", "pw")
+	token, _, err := client.SignIn(t.Context(), "a'b@internal", secret.New("pw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "engine answered 401: The user a'b@internal-authz with profile [internal] is not authorized to perform login"
+	if _, err := client.As(token).Self(t.Context()); err == nil || err.Error() != want {
 		t.Errorf("got %v", err)
 	}
 }

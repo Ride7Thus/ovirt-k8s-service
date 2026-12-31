@@ -22,6 +22,10 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
+	if e.Foreign && e.Status >= http.StatusBadGateway && e.Status <= http.StatusGatewayTimeout {
+		// the web server before it, while the service is stopped
+		return fmt.Sprintf("%s does not answer: %d %s", e.Service, e.Status, http.StatusText(e.Status))
+	}
 	if e.Foreign {
 		return fmt.Sprintf("%s: %d %s, not in the format of the service: is its address right?",
 			e.Service, e.Status, http.StatusText(e.Status))

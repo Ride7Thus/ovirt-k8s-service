@@ -465,8 +465,13 @@ func (p *pass) attach(ctx context.Context, group uuid.UUID) error {
 			return nil
 		}
 	}
+	// new connections would have nowhere to go: the only control plane node leaves without a delay
+	var delay *int
+	if p.cluster.ControlPlaneReplicas == 1 {
+		delay = new(0)
+	}
 	_, err = p.Autoscaling.AttachLoadBalancer(ctx, group, autoscaling.LoadBalancerAttachmentCreate{
-		PoolID: pool, ProtocolPort: apiPort, SubnetID: &p.cluster.SubnetID,
+		PoolID: pool, ProtocolPort: apiPort, SubnetID: &p.cluster.SubnetID, DeregistrationDelay: delay,
 	})
 	if clients.IsConflict(err) {
 		return nil

@@ -16,3 +16,10 @@ actions:
   - target: $.components.schemas.NotificationTargetUpdate.properties.*
     update:
       x-omitempty: true
+  # these two come without a time zone, whatever the contract says about date-time
+  - target: $.components.schemas.*.properties.created_at
+    update:
+      x-go-type: Time
+  - target: $.components.schemas.*.properties.updated_at
+    update:
+      x-go-type: Time

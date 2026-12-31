@@ -11,6 +11,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/node/v1/bootstrap":
             with open(sys.argv[1], "rb") as f:
                 self.answer(200, f.read())
+        elif self.path == "/node/v1/snapshot":
+            with open("/run/seed/snapshot.db", "rb") as f:
+                self.answer(200, f.read())
         else:
             print("report:", body["state"], body["step"], body.get("message", "")[-1500:], flush=True)
             self.answer(204)

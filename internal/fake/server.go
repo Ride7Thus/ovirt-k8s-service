@@ -70,6 +70,9 @@ type failure struct {
 	message string
 }
 
+// page is an answer in HTML.
+type page string
+
 // handler carries a request out, with the lock of the fake. The answer is a value for JSON, nil
 // for none, or a failure.
 type handler func(r *request) (status int, answer any)
@@ -98,6 +101,8 @@ type server struct {
 type api struct {
 	prefix   string
 	contract []byte
+	// zoneless are the properties the service sends without the time zone its contract promises
+	zoneless []string
 	// signedIn checks the token of a request; it returns 0 when it is good
 	signedIn func(operation string, r *http.Request) (status int, message string)
 	handlers map[string]handler
@@ -111,7 +116,7 @@ var loaded = struct {
 	docs map[*byte]*openapi3.T
 }{docs: map[*byte]*openapi3.T{}}
 
-func load(contract []byte) (*openapi3.T, error) {
+func load(contract []byte, zoneless []string) (*openapi3.T, error) {
 	loaded.Lock()
 	defer loaded.Unlock()
 	if doc := loaded.docs[&contract[0]]; doc != nil {
@@ -119,6 +124,13 @@ func load(contract []byte) (*openapi3.T, error) {
 	}
 	doc, err := openapi3.NewLoader().LoadFromData(contract)
 	if err == nil {
+		for _, schema := range doc.Components.Schemas {
+			for _, name := range zoneless {
+				if p := schema.Value.Properties[name]; p != nil {
+					p.Value.Format = ""
+				}
+			}
+		}
 		loaded.docs[&contract[0]] = doc
 	}
 	return doc, err
@@ -132,7 +144,7 @@ func (s *server) start(t testing.TB, name string, apis ...api) {
 		http.NotFound(w, r)
 	})
 	for _, a := range apis {
-		doc, err := load(a.contract)
+		doc, err := load(a.contract, a.zoneless)
 		if err != nil {
 			t.Fatalf("fake %s: the contract: %v", name, err)
 		}
@@ -340,8 +352,8 @@ func (s *server) write(w http.ResponseWriter, input *openapi3filter.RequestValid
 		RequestValidationInput: input, Status: status, Header: w.Header(), Options: input.Options,
 	}
 	output.SetBodyBytes(body)
-	if len(body) == 0 {
-		// an error of the engine may have none
+	if _, html := answer.(page); html || len(body) == 0 {
+		// an error of the engine may have none, or a page
 		output.Options = &openapi3filter.Options{ExcludeResponseBody: true, IncludeResponseStatus: true}
 	}
 	if err := openapi3filter.ValidateResponse(context.Background(), output); err != nil {
@@ -353,6 +365,12 @@ func (s *server) send(w http.ResponseWriter, status int, answer any) []byte {
 	if answer == nil {
 		w.WriteHeader(status)
 		return nil
+	}
+	if html, ok := answer.(page); ok {
+		w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(html)) // #nosec G705 -- only tests read it
+		return []byte(html)
 	}
 	body, err := json.Marshal(answer)
 	if err != nil {

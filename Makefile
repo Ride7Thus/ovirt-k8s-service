@@ -51,7 +51,7 @@ run = $(ENGINE) run --rm $(TTY) $(USER_FLAGS) -v $(CURDIR):/work:z -v $(CACHE):/
 	-e GOFLAGS=-buildvcs=false $(if $(GOARCH),-e GOARCH=$(GOARCH)) $(1)
 
 .DEFAULT_GOAL := help
-.PHONY: help check lint generate contracts-sync addons test-kubernetes fmt test test-db test-rpm build image image-tar rpm node-image test-node-image test-node-upgrade shell clean
+.PHONY: help check lint generate contracts-sync addons test-kubernetes fmt test test-db test-rpm build image image-tar rpm node-image test-node-image test-node-upgrade test-node-restore shell clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
@@ -98,9 +98,9 @@ dist/cluster-autoscaler-$(AUTOSCALER_VERSION)-%/cluster-autoscaler:
 
 test-kubernetes: dist/cluster-autoscaler-$(AUTOSCALER_VERSION)-$(HOST_ARCH)/cluster-autoscaler ## Tests with a real kubeadm, Kubernetes API and cluster-autoscaler
 	$(call run,-e OVKS_TEST_AUTOSCALER=/work/$< -e OVKS_TEST_KUBERNETES=/cache/kubernetes-1.37.4 $(GO_IMAGE)) sh -euc \
-		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki ./internal/bootstrap ./internal/addons ./internal/kube ./internal/autoscaler'
+		'hack/kubernetes-binaries.sh /cache/kubernetes-1.37.4; go test -race -count=1 -run TestKubernetes ./internal/pki ./internal/bootstrap ./internal/addons ./internal/kube ./internal/etcd ./internal/autoscaler'
 
-TEST_DB ?= ./internal/store ./internal/bootstrap ./internal/controller ./internal/enginelog ./internal/httpapi ./internal/setup ./internal/volumes
+TEST_DB ?= ./internal/backups ./internal/store ./internal/bootstrap ./internal/controller ./internal/enginelog ./internal/httpapi ./internal/setup ./internal/volumes
 test-db: $(PG_VERSIONS:%=test-db-%) ## Tests of the database, with PostgreSQL $(PG_VERSIONS)
 
 # the tests share the network of a PostgreSQL that lives as long as they run
@@ -151,6 +151,12 @@ test-node-upgrade: ## Another VM takes over the data of a control plane: from th
 	$(ENGINE) build -q -t $(QEMU_IMAGE) -f node-image/Containerfile node-image
 	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) \
 		$(QEMU_IMAGE) node-image/test-upgrade.sh $(OS) $(FROM)
+
+test-node-restore: ## A control plane is lost with its disk, and another one starts from a backup (OS=)
+	$(call run,-e GOARCH=amd64 $(GO_IMAGE)) sh -euc 'mkdir -p dist; CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/snapshot ./hack/snapshot'
+	$(ENGINE) build -q -t $(QEMU_IMAGE) -f node-image/Containerfile node-image
+	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) \
+		$(QEMU_IMAGE) node-image/test-restore.sh $(OS)
 
 # systemd and podman run in the container: it needs --privileged, and a volume for the images
 test-rpm: ## The RPMs of `make image-tar rpm` on a made-up engine host

@@ -50,6 +50,7 @@ type Config struct {
 	Nodes       Nodes
 	Volumes     Volumes
 	Autoscaler  Autoscaler
+	Backups     Backups
 	Logging     Logging
 }
 
@@ -168,6 +169,15 @@ type Autoscaler struct {
 	Program string
 	// ScaleDownAfter is how long a node is hardly used before it goes
 	ScaleDownAfter time.Duration
+}
+
+// Backups are the ones of the data of the clusters.
+type Backups struct {
+	Directory string
+	// Every is the time between two of a cluster; 0: none are made
+	Every time.Duration
+	// Keep is how many a cluster has
+	Keep int
 }
 
 // Logging is the log of the service.
@@ -324,6 +334,29 @@ var settings = map[string]setter{
 		c.Autoscaler.ScaleDownAfter = time.Duration(seconds) * time.Second
 		return nil
 	},
+	"backups/directory": func(c *Config, v string) error {
+		if !filepath.IsAbs(v) {
+			return errors.New("must be an absolute path")
+		}
+		c.Backups.Directory = v
+		return nil
+	},
+	"backups/every": func(c *Config, v string) error {
+		seconds, err := strconv.Atoi(v)
+		if err != nil || seconds != 0 && (seconds < 600 || seconds > 604800) {
+			return errors.New("must be a number of seconds, 600..604800, or 0 for no backups")
+		}
+		c.Backups.Every = time.Duration(seconds) * time.Second
+		return nil
+	},
+	"backups/keep": func(c *Config, v string) error {
+		number, err := strconv.Atoi(v)
+		if err != nil || number < 1 || number > 1000 {
+			return errors.New("must be a number of backups, 1..1000")
+		}
+		c.Backups.Keep = number
+		return nil
+	},
 	"logging/level": func(c *Config, v string) error {
 		c.Logging.Level = v
 		return nil
@@ -355,6 +388,7 @@ func defaults() *Config {
 		Logging:     Logging{Level: "info"},
 		Nodes:       Nodes{DrainTimeout: 15 * time.Minute, ThinClusterMax: 10},
 		Autoscaler:  Autoscaler{Program: "/usr/libexec/ovirt-k8s-service/cluster-autoscaler", ScaleDownAfter: 10 * time.Minute},
+		Backups:     Backups{Directory: "/var/lib/ovirt-k8s-service/backups", Every: 6 * time.Hour, Keep: 12},
 	}
 }
 

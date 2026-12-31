@@ -21,7 +21,28 @@ metadata:
 spec:
   template:
     spec:
+      # nobody answers for a control plane node while its VM is replaced
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: DoesNotExist
       containers:
         - name: coredns
           image: ovks.internal/coredns:node
           imagePullPolicy: Never
+---
+# Both could run on the same node: without this they would leave it together.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: coredns
+  namespace: kube-system
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      k8s-app: kube-dns

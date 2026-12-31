@@ -41,11 +41,28 @@ $timeouts
 EOT
 }
 
+# authorities: the ones the service keeps, the same for every VM. $files is what the nodes get of them, JSON
+authorities() {
+    local name
+    mkdir -p "$work/pki/etcd"
+    for name in ca etcd/ca front-proxy-ca; do
+        openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=${name%/*}" -addext keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign \
+            -keyout "$work/pki/$name.key" -out "$work/pki/$name.crt" 2>/dev/null
+    done
+    openssl genrsa -out "$work/pki/sa.key" 2048 2>/dev/null
+    openssl rsa -in "$work/pki/sa.key" -pubout -out "$work/pki/sa.pub" 2>/dev/null
+    files='[]'
+    for name in ca.crt ca.key etcd/ca.crt etcd/ca.key front-proxy-ca.crt front-proxy-ca.key sa.key sa.pub; do
+        files=$(jq --arg path "/etc/kubernetes/pki/$name" --rawfile content "$work/pki/$name" '. + [{path: $path, mode: "0600", content: $content}]' <<<"$files")
+    done
+}
+
 # seed <name> <action> <address> <MAC> <image> <address of the API> <script of test/, or ""> [more of the answer, JSON]
 seed() {
     local dir=$work/$1 more=${8:-'{}'}
     mkdir "$dir"
     cp $here/test/* internal/addons/{cilium,system}.yaml "$work"/tls.* "$dir"
+    [ ! -d "$work/extra" ] || cp "$work"/extra/* "$dir"
     jq -n --arg action "$2" --arg name "$1" --rawfile config "$work/$1.yaml" --arg api "$6" --argjson more "$more" '{action: $action, node_name: $name,
         provider_id: "ovirt://test", files: [], kubeadm_config: $config, hosts: [{ip: $api, names: ["api.ovks.internal"]}],
         hosts_after: []} + $more' > "$dir/bootstrap.json"

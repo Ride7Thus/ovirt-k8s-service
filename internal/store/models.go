@@ -82,7 +82,13 @@ type Cluster struct {
 	TemplateID *uuid.UUID
 	// UpdatingSince is when the last upgrade was asked for
 	UpdatingSince *time.Time
-	Issues        []openapi.HealthIssue `gorm:"serializer:json;default:'[]'"`
+	// RestoreID is the backup the control plane is to start from, until it has
+	RestoreID *uuid.UUID
+	// DataGeneration counts the restores: each has a data disk of its own
+	DataGeneration int32
+	// DataOldest is the first generation whose disk may be there
+	DataOldest int32
+	Issues     []openapi.HealthIssue `gorm:"serializer:json;default:'[]'"`
 	// APISeenAt is the first answer of the Kubernetes API; from then on the init role moves only with the
 	// data disk
 	APISeenAt *time.Time `gorm:"column:api_seen_at"`
@@ -165,8 +171,10 @@ type Node struct {
 	// BootstrapKeyHash is the SHA-256 of the bootstrap key
 	BootstrapKeyHash []byte
 	// BootstrappedAt is when kubeadm was done on it; the node may not be ready yet
-	BootstrappedAt  *time.Time
-	LifecycleState  *string
+	BootstrappedAt *time.Time
+	LifecycleState *string
+	// Superseded: a control plane VM with the data of before a restore
+	Superseded      bool
 	KubernetesReady bool
 	KubeletVersion  *string
 	InternalIP      *string `gorm:"column:internal_ip"`
@@ -213,6 +221,28 @@ type Volume struct {
 	Problem   *string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// Backup is a copy of the data of a cluster, in a file of the service.
+type Backup struct {
+	ID        uuid.UUID `gorm:"primaryKey"`
+	ClusterID uuid.UUID
+	// Status: a row is there before its file. A cluster has one CREATING
+	Status openapi.BackupStatus
+	// StatusReason is why it could not be made the last time
+	StatusReason *string
+	Reason       openapi.BackupReason
+	// KubernetesVersion, Patch and TemplateID are what the control plane had
+	KubernetesVersion string
+	Patch             string
+	TemplateID        uuid.UUID
+	// DataBytes is the size of the data, SHA256 its checksum; SizeBytes is the size of the file
+	DataBytes  *int64
+	SHA256     []byte `gorm:"column:sha256"`
+	SizeBytes  *int64
+	UserName   *string
+	CreatedAt  time.Time
+	FinishedAt *time.Time
 }
 
 // Event is something that happened to a cluster.

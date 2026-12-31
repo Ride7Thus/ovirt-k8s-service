@@ -2,6 +2,7 @@ package fake
 
 import (
 	_ "embed"
+	"html"
 	"maps"
 	"net/http"
 	"slices"
@@ -96,8 +97,11 @@ func NewEngine(t testing.TB) *Engine {
 		if operation == "signIn" {
 			return object{"error": "access_denied", "error_code": "access_denied", "error_description": message}
 		}
-		if status == http.StatusNotFound {
+		switch status {
+		case http.StatusNotFound:
 			return nil
+		case http.StatusUnauthorized:
+			return page("<html><head><title>Error</title></head><body>" + html.EscapeString(message) + "</body></html>")
 		}
 		return object{"reason": "Operation Failed", "detail": message}
 	}
@@ -150,10 +154,18 @@ func (e *Engine) signIn(r *request) (int, any) {
 }
 
 func (e *Engine) signedIn(operation string, r *http.Request) (int, string) {
-	if operation == "signIn" || operation == "putImage" || operation == "imageOptions" || e.accepts(r) {
+	if operation == "signIn" || operation == "putImage" || operation == "imageOptions" {
 		return 0, ""
 	}
-	return http.StatusUnauthorized, "The access token is not valid"
+	if e.accepts(r) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if a := e.caller(r); a != nil && len(a.system)+len(a.others) == 0 {
+			return http.StatusUnauthorized, "The user " + a.name + " with profile [internal] is not authorized to perform login"
+		}
+		return 0, ""
+	}
+	return http.StatusUnauthorized, "invalid_grant: The provided authorization grant for the auth code has expired."
 }
 
 // accepts tells whether a request has a token of the engine.

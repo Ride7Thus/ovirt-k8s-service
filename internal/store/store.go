@@ -49,6 +49,8 @@ type Store struct {
 	// ThinClusterMax is how many workers a cluster with one control plane node can have; 0: any number.
 	// To be set before the first use
 	ThinClusterMax int32
+	// BackUpFirst: a cluster is backed up before an upgrade. To be set before the first use
+	BackUpFirst bool
 }
 
 // Open connects to the database. The tables are in a schema of their own, so that the database

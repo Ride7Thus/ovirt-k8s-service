@@ -3,10 +3,13 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -54,10 +57,13 @@ type machine struct {
 	// kubeadmFails so many times
 	kubeadmFails int
 	// disk has the data of etcd; onDisk is what blkid tells about it, data is what etcd has there
-	disk                  *openapi.DataDisk
-	onDisk                string
-	data                  bool
-	used, joined          bool
+	disk         *openapi.DataDisk
+	onDisk       string
+	data         bool
+	used, joined bool
+	// snapshot is what the service gives; restores counts how often it was used
+	snapshot              string
+	restores              int
 	runs, resets, disable int
 	sleeps                []time.Duration
 
@@ -186,6 +192,20 @@ func (m *machine) Bootstrap(_ context.Context, vm uuid.UUID, key, token secret.T
 	return config, m.event(func() error { return nil })
 }
 
+func (m *machine) Snapshot(_ context.Context, vm uuid.UUID, key, token secret.Text) (io.ReadCloser, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if vm != m.vm || token.Reveal() != instanceToken || key.Reveal() != m.key {
+		m.t.Error("the snapshot is asked for by another one")
+	}
+	if len(m.answers) > 0 {
+		err := m.answers[0]
+		m.answers = m.answers[1:]
+		return nil, 0, err
+	}
+	return io.NopCloser(strings.NewReader(m.snapshot)), int64(len(m.snapshot)), m.event(func() error { return nil })
+}
+
 func (m *machine) Report(_ context.Context, report openapi.NodeReport, _ secret.Text) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -221,6 +241,8 @@ func (m *machine) program(ctx context.Context, name string, args ...string) (str
 		switch line := name + " " + strings.Join(args, " "); {
 		case line == "systemctl disable ovks-node.service":
 			m.disable++
+		case name == "ctr":
+			output, err = m.ctr(line)
 		case m.disk != nil && (name == "blkid" || name == "mkfs.ext4" || slices.Contains([]string{"daemon-reload", "enable"}, args[0])):
 			output, err = m.useDisk(name, args)
 		case line == "kubeadm reset --force --cri-socket unix:///run/containerd/containerd.sock" && m.disk == nil,
@@ -251,6 +273,31 @@ func (m *machine) addDisk(data bool) {
 	m.put("/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_"+m.disk.ID.String(), "")
 }
 
+// addSnapshot has the disk start with the data of a backup.
+func (m *machine) addSnapshot() {
+	m.snapshot = "all data of the cluster"
+	sum := sha256.Sum256([]byte(m.snapshot))
+	m.disk.Snapshot = &openapi.DataSnapshot{ID: uuid.New(), SizeBytes: int64(len(m.snapshot)), Sha256: hex.EncodeToString(sum[:])}
+}
+
+func (m *machine) ctr(line string) (string, error) {
+	const etcd = "registry.k8s.io/etcd:3.7.0-0"
+	switch line {
+	case "ctr -n k8s.io images list -q":
+		return "registry.k8s.io/pause:3.10\n" + etcd + "\n", nil
+	case "ctr -n k8s.io run --rm --mount type=bind,src=/var/lib/etcd,dst=/data,options=rbind:rw " + etcd + " ovks-restore etcdutl snapshot restore " +
+		"/data/ovks-snapshot.db --data-dir /data/ovks-restoring --bump-revision 1000000000 --mark-compacted":
+		if m.read("/var/lib/etcd/ovks-snapshot.db") != m.snapshot || m.exists("/var/lib/etcd/member") || m.exists("/var/lib/etcd/ovks-restoring") {
+			m.t.Error("this is not what etcdutl needs")
+		}
+		m.restores++
+		m.put("/var/lib/etcd/ovks-restoring/member/snap/db", "restored")
+	default:
+		m.t.Errorf("%s was run", line)
+	}
+	return "", nil
+}
+
 const mountUnit = unitsPath + "/var-lib-etcd.mount"
 
 func (m *machine) useDisk(name string, args []string) (string, error) {
@@ -273,7 +320,7 @@ func (m *machine) useDisk(name string, args []string) (string, error) {
 			m.t.Errorf("mounted %q by\n%s", m.onDisk, m.read(mountUnit))
 		}
 		m.put("/var/lib/etcd/lost+found", "")
-		if m.data {
+		if m.data && !m.exists("/var/lib/etcd/member") {
 			m.put("/var/lib/etcd/member", "")
 		}
 	default:
@@ -398,14 +445,55 @@ func TestDataDisk(t *testing.T) {
 	}
 }
 
+func (m *machine) checkRestored() {
+	m.t.Helper()
+	if m.read("/var/lib/etcd/member/snap/db") != "restored" || strings.TrimSpace(m.read("/var/lib/etcd/ovks-restored")) != m.disk.Snapshot.ID.String() ||
+		m.exists("/var/lib/etcd/ovks-snapshot.db") || m.exists("/var/lib/etcd/ovks-restoring") {
+		m.t.Error("the data on the disk is not that of the backup, or something is left")
+	}
+}
+
+func TestSnapshot(t *testing.T) {
+	// a new disk, and one with half of a restore
+	for _, data := range []bool{false, true} {
+		m := newMachine(t, openapi.BootstrapActionInit)
+		m.addDisk(data)
+		m.disk.MayBeEmpty = false
+		m.addSnapshot()
+		m.kubeadmFails = 1 // what is restored outlives the reset
+		if err := m.start(); err != nil {
+			t.Fatal(err)
+		}
+		m.checkDone()
+		m.checkRestored()
+		if m.restores != 1 {
+			t.Errorf("%d restores: what was written since is lost", m.restores)
+		}
+	}
+
+	// it comes damaged for ever: no node, but no wrong data either
+	m := newMachine(t, openapi.BootstrapActionInit)
+	m.addDisk(false)
+	m.addSnapshot()
+	m.snapshot = "other data of the cluster"[:len(m.snapshot)]
+	m.cutAt = 20
+	if err := m.start(); err == nil || m.restores > 0 || m.runs > 0 {
+		t.Errorf("%v, %d restores, %d runs of kubeadm", err, m.restores, m.runs)
+	}
+}
+
 // The power goes once, at every moment that something outside of the agent happens.
 func TestRebootAnywhere(t *testing.T) {
-	for i, action := range append(actions, openapi.BootstrapActionInit, openapi.BootstrapActionInit) {
+	for i, action := range append(actions, openapi.BootstrapActionInit, openapi.BootstrapActionInit, openapi.BootstrapActionInit) {
 		for _, after := range []bool{false, true} {
 			for at := 0; ; at++ {
 				m := newMachine(t, action)
 				if i >= len(actions) {
-					m.addDisk(i > len(actions))
+					m.addDisk(i == len(actions)+1)
+				}
+				restores := i == len(actions)+2
+				if restores {
+					m.addSnapshot()
 				}
 				m.cutAt, m.after = at, after
 				first := m.start()
@@ -434,6 +522,9 @@ func TestRebootAnywhere(t *testing.T) {
 						t.Fatalf("not done: %v", first)
 					}
 					m.checkDone()
+					if restores {
+						m.checkRestored()
+					}
 				})
 			}
 		}

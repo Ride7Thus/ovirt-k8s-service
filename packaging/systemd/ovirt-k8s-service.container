@@ -18,6 +18,8 @@ Network=host
 Volume=/etc/ovirt-k8s-service:/etc/ovirt-k8s-service:ro,z
 Volume=/etc/pki/ovirt-k8s-service:/etc/pki/ovirt-k8s-service:ro,z
 Volume=/run/ovirt-k8s-service:/run/ovirt-k8s-service:ro,z
+# the backups of the clusters
+Volume=/var/lib/ovirt-k8s-service:/var/lib/ovirt-k8s-service:z
 # the service user of the host (unit.env): it may read the files above
 User=${SERVICE_UID}
 Group=${SERVICE_GID}

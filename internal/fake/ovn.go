@@ -25,7 +25,9 @@ type OVN struct {
 	server
 	tokens map[string]bool
 
-	networks, subnets, ports, routers, floatingIPs  collection
+	networks, subnets, ports, routers, floatingIPs collection
+	// strands: the ports of virtual machines that are gone stay
+	strands                                         bool
 	loadBalancers, listeners, pools, healthMonitors collection
 	securityGroups                                  collection
 }
@@ -78,6 +80,7 @@ func NewOVN(t testing.TB) *OVN {
 			"showNetwork":      show("network", "network_id", &o.networks),
 			"showSubnet":       show("subnet", "subnet_id", &o.subnets),
 			"listPorts":        list("ports", &o.ports),
+			"deletePort":       o.deletePort,
 			"showRouter":       show("router", "router_id", &o.routers),
 			"listFloatingIps":  list("floatingips", &o.floatingIPs),
 			"createFloatingIp": o.createFloatingIP,
@@ -135,7 +138,7 @@ func (o *OVN) signedIn(_ string, r *http.Request) (int, string) {
 	if o.tokens[r.Header.Get("X-Auth-Token")] {
 		return 0, ""
 	}
-	return http.StatusForbidden, "Invalid token"
+	return http.StatusUnauthorized, "Error during SSO authentication invalid_grant : The provided authorization grant for the auth code has expired."
 }
 
 func (o *OVN) signIn(r *request) (int, any) {
@@ -554,7 +557,43 @@ func (o *OVN) plug(vm, network string, groups []uuid.UUID) {
 func (o *OVN) unplug(vm string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.ports.items = slices.DeleteFunc(o.ports.items, func(p object) bool { return p["device_id"] == vm })
+	o.ports.items = slices.DeleteFunc(o.ports.items, func(p object) bool {
+		if p["device_id"] == vm {
+			p["status"] = "DOWN"
+			return !o.strands
+		}
+		return false
+	})
+}
+
+// StrandPorts makes the ports of virtual machines stay when these are gone, as after their storage was
+// destroyed.
+func (o *OVN) StrandPorts(strands bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.strands = strands
+}
+
+// Stranded counts the ports without a virtual machine.
+func (o *OVN) Stranded() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for _, p := range o.ports.items {
+		if p["device_owner"] == "oVirt" && p["status"] == "DOWN" {
+			n++
+		}
+	}
+	return n
+}
+
+func (o *OVN) deletePort(r *request) (int, any) {
+	id := r.PathValue("port_id")
+	if o.ports.get(id) == nil {
+		return fail(http.StatusNotFound, "Port %s does not exist", id)
+	}
+	o.ports.remove(id)
+	return http.StatusNoContent, nil
 }
 
 // Objects names what clients have created and not deleted.
