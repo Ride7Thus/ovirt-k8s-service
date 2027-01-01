@@ -345,6 +345,24 @@ func (e NodeRole) Valid() bool {
 	}
 }
 
+// Defines values for NodeArchitecture.
+const (
+	NodeArchitectureAmd64 NodeArchitecture = "amd64"
+	NodeArchitectureArm64 NodeArchitecture = "arm64"
+)
+
+// Valid indicates whether the value is a known member of the NodeArchitecture enum.
+func (e NodeArchitecture) Valid() bool {
+	switch e {
+	case NodeArchitectureAmd64:
+		return true
+	case NodeArchitectureArm64:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeGroupStatus.
 const (
 	NodeGroupStatusACTIVE   NodeGroupStatus = "ACTIVE"
@@ -907,7 +925,7 @@ type KubernetesVersion struct {
 	// Example: debian-13
 	DefaultOs NodeOs `json:"default_os"`
 
-	// Images One of each operating system
+	// Images One of each operating system and architecture, the two together tell them apart
 	Images []NodeImage `json:"images"`
 
 	// Patch A release of Kubernetes
@@ -995,6 +1013,9 @@ type NodeBootstrapState string
 
 // NodeRole defines model for Node.role.
 type NodeRole string
+
+// NodeArchitecture The processors of the nodes, named as in the label `kubernetes.io/arch`. This version of the service has only images for `amd64`.
+type NodeArchitecture string
 
 // NodeGroup defines model for NodeGroup.
 type NodeGroup struct {
@@ -1103,6 +1124,9 @@ type NodeGroupUpdate struct {
 
 // NodeImage defines model for NodeImage.
 type NodeImage struct {
+	// Architecture The processors of the nodes, named as in the label `kubernetes.io/arch`. This version of the service has only images for `amd64`.
+	Architecture NodeArchitecture `json:"architecture"`
+
 	// Os The operating system of the nodes
 	//
 	// Example: debian-13

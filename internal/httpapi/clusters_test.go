@@ -133,7 +133,7 @@ func TestVersions(t *testing.T) {
 	s.send(t, 200, patch, versions+"/1.37", `{"default_os":"rocky-9"}`)
 	s.send(t, 204, remove, versions+"/1.37/images/debian-13", "")
 	contains(t, s.send(t, 404, remove, versions+"/1.37/images/debian-13", ""), "no such image")
-	contains(t, s.send(t, 200, get, versions+"/1.37", ""), `"images":[{"os":"rocky-9"`)
+	contains(t, s.send(t, 200, get, versions+"/1.37", ""), `"images":[{"architecture":"amd64","os":"rocky-9"`)
 	s.engine.Fail("getTemplate", fake.Status(http.StatusServiceUnavailable))
 	contains(t, s.send(t, 502, post, versions, body("1.36", template)), "answered 503")
 
