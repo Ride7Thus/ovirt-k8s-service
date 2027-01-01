@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,5 +144,48 @@ func TestSignInErrors(t *testing.T) {
 		if clients.IsNotFound(err) || clients.IsConflict(err) || clients.OutcomeUnknown(err) || clients.IsForbidden(err) {
 			t.Errorf("%d of the sign-in is taken for the one of the request", status)
 		}
+	}
+}
+
+// Requests over the limit wait for their turn, or until nobody waits for them any more.
+func TestTurns(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		now  atomic.Int32
+		most int32
+	)
+	free := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		n := now.Add(1)
+		defer now.Add(-1)
+		mu.Lock()
+		most = max(most, n)
+		mu.Unlock()
+		<-free
+	}))
+	defer server.Close()
+	transport := &clients.Transport{
+		Service: "x", HTTP: server.Client(), Turns: make(chan struct{}, 3), Message: func([]byte) string { return "" },
+	}
+	var all sync.WaitGroup
+	for range 12 {
+		all.Go(func() {
+			if err := transport.JSON(t.Context(), http.MethodGet, server.URL, nil, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	for now.Load() < 3 {
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := transport.JSON(ctx, http.MethodGet, server.URL, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("no turn in time: %v", err)
+	}
+	close(free)
+	all.Wait()
+	if n := most; n != 3 {
+		t.Errorf("%d at once", n)
 	}
 }

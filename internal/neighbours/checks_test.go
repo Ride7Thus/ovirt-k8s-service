@@ -10,6 +10,7 @@ import (
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
 )
@@ -103,5 +104,44 @@ func TestCheckTemplate(t *testing.T) {
 	}
 	if err := w.CheckTemplate(t.Context(), uuid.MustParse(w.engine.AddTemplate("ovks-1.37"))); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestCheckDisk(t *testing.T) {
+	w := start(t, nil)
+	template := uuid.MustParse(w.engine.AddTemplate("ovks-1.37"))
+	least := int32(fake.TemplateDisk >> 30)
+	var fields validation.Errors
+	if err := w.CheckDisk(t.Context(), "disk_size_gb", template, least-1); !errors.As(err, &fields) || fields[0].Field != "disk_size_gb" {
+		t.Errorf("a disk smaller than the image: %v", err)
+	}
+	if err := w.CheckDisk(t.Context(), "disk_size_gb", template, least); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCheckRoom(t *testing.T) {
+	w := start(t, nil)
+	w.autoscaling.CPUMax, w.autoscaling.RAMMax = 16, 32
+	fields := neighbours.MachineFields{CPU: "cpu", Memory: "memory_gb", Number: "scaling.max_size"}
+	for _, c := range []struct {
+		cpu, gigabytes, number int32
+		field, message         string
+	}{
+		{4, 8, 4, "", ""},
+		{17, 8, 1, "cpu", "at most 16"},
+		{4, 33, 1, "memory_gb", "at most 32"},
+		{4, 8, 5, "scaling.max_size", "at most 4"},
+		{2, 16, 3, "scaling.max_size", "at most 2"},
+	} {
+		err := w.CheckRoom(t.Context(), fields, c.cpu, c.gigabytes, c.number)
+		var errs validation.Errors
+		if c.field == "" {
+			if err != nil {
+				t.Errorf("%+v: %v", c, err)
+			}
+		} else if !errors.As(err, &errs) || errs[0].Field != c.field || !strings.Contains(errs[0].Message, c.message) {
+			t.Errorf("%+v: %v", c, err)
+		}
 	}
 }

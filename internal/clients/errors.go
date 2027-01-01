@@ -5,6 +5,7 @@ package clients
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 )
 
@@ -84,6 +85,29 @@ func IsRefused(err error) bool {
 		return false
 	}
 	return true
+}
+
+// errNoTurn tells that a request has not left this service.
+var errNoTurn = errors.New("too many requests are on their way")
+
+// NotCarriedOut tells whether the service has surely not got the request, or not looked at it. Without an
+// answer it may still carry it out later.
+func NotCarriedOut(err error) bool {
+	var (
+		signIn *SignInError
+		dial   *net.OpError
+		answer *Error
+	)
+	switch {
+	case errors.As(err, &signIn), errors.Is(err, errNoTurn):
+		return true
+	case errors.As(err, &dial):
+		return dial.Op == "dial"
+	case errors.As(err, &answer):
+		// 503 is also of the web server in front, when the service does not run
+		return answer.Status == http.StatusUnauthorized || answer.Status == http.StatusServiceUnavailable
+	}
+	return false
 }
 
 func hasStatus(err error, status int) bool {

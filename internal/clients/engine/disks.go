@@ -204,12 +204,20 @@ func (c *Client) StorageDomains(ctx context.Context) ([]StorageDomain, error) {
 	return data, nil
 }
 
-// TemplateDomains returns the ids of the storage domains that have the disks of a template, none for a
-// template that is not there.
-func (c *Client) TemplateDomains(ctx context.Context, template string) ([]string, error) {
+// TemplateDisks is what a template has of disks.
+type TemplateDisks struct {
+	// Largest is the size of the largest one in bytes
+	Largest int64
+	// Domains are the ids of the storage domains with them
+	Domains []string
+}
+
+// TemplateDisks reads the disks of a template: nothing for a template that is not there.
+func (c *Client) TemplateDisks(ctx context.Context, template string) (TemplateDisks, error) {
 	var answer struct {
 		List []struct {
 			Disk struct {
+				Size    int64 `json:"provisioned_size,string"`
 				Domains struct {
 					List []link `json:"storage_domain"`
 				} `json:"storage_domains"`
@@ -217,15 +225,16 @@ func (c *Client) TemplateDomains(ctx context.Context, template string) ([]string
 		} `json:"disk_attachment"`
 	}
 	if err := c.get(ctx, "/templates/"+url.PathEscape(template)+"/diskattachments?follow=disk", &answer); err != nil {
-		return nil, err
+		return TemplateDisks{}, err
 	}
-	var domains []string
+	var disks TemplateDisks
 	for _, a := range answer.List {
+		disks.Largest = max(disks.Largest, a.Disk.Size)
 		for _, d := range a.Disk.Domains.List {
-			domains = append(domains, d.ID)
+			disks.Domains = append(disks.Domains, d.ID)
 		}
 	}
-	return domains, nil
+	return disks, nil
 }
 
 // DiskProfiles returns the disk profiles of all storage domains.

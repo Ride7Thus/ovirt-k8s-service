@@ -84,6 +84,9 @@ func New(database Store, machines Machines, settings Settings, logger *logrus.Lo
 			if err != nil {
 				return err
 			}
+			if err := api.Ready(ctx); err != nil {
+				return &awayError{err}
+			}
 			return api.Apply(ctx, addons.Autoscaler)
 		},
 	}
@@ -197,6 +200,9 @@ type process struct {
 	address   string
 }
 
+// awayError tells that the API of the cluster does not answer.
+type awayError struct{ error }
+
 // keep starts it again whenever it ends, until ctx is done.
 func (r *Runner) keep(ctx context.Context, p *process) {
 	log := r.Logger.WithFields(logrus.Fields{"cluster": p.cluster.ID, "name": p.cluster.Name})
@@ -211,6 +217,16 @@ func (r *Runner) keep(ctx context.Context, p *process) {
 		}
 		if err == nil {
 			continue // with new certificates
+		}
+		var away *awayError
+		if errors.As(err, &away) {
+			// the cluster itself tells that; an upgrade is no failure
+			log.WithError(err).Info("the cluster-autoscaler waits for the API of the cluster")
+			select {
+			case <-ctx.Done():
+			case <-time.After(r.firstPause):
+			}
+			continue
 		}
 		if time.Since(started) > steady {
 			failures, pause = 0, r.firstPause

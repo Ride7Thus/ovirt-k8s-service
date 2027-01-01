@@ -11,6 +11,7 @@ output-options:
   # what the service calls, see client.go
   include-operation-ids:
     - get_info
+    - get_cluster_profile
     - list_launch_templates
     - create_launch_template
     - delete_launch_template
@@ -26,6 +27,7 @@ output-options:
     - delete_group
     - set_desired_capacity
     - list_group_instances
+    - list_activities
     - start_instance_refresh
     - list_instance_refreshes
     - list_lifecycle_hooks

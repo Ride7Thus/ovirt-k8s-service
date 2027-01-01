@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/metrics"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 )
 
@@ -70,6 +71,8 @@ type Transport struct {
 	Refused []int
 	// Message finds the text in the body of an error; "" when it has none.
 	Message func(body []byte) string
+	// Turns has room for as many requests as may be on their way at once, the others wait; nil: no limit.
+	Turns chan struct{}
 }
 
 // Do sends a request. When the token is refused, the service has not carried the request out: it
@@ -107,6 +110,16 @@ func (t *Transport) Do(r *http.Request) (*http.Response, error) {
 }
 
 func (t *Transport) send(r *http.Request) (*http.Response, error) {
+	if t.Turns != nil {
+		select {
+		case t.Turns <- struct{}{}:
+			defer func() { <-t.Turns }()
+		case <-r.Context().Done():
+			return nil, &UnansweredError{Service: t.Service, Err: errors.Join(errNoTurn, r.Context().Err())}
+		}
+	}
+	start, status := time.Now(), 0
+	defer func() { metrics.Request(t.Service, status, time.Since(start)) }()
 	response, err := t.HTTP.Do(r) // #nosec G704 -- the addresses are the ones of the configuration
 	if err != nil {
 		// without the URL around it: the operation is known to who asked
@@ -121,6 +134,7 @@ func (t *Transport) send(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, &UnansweredError{Service: t.Service, Err: err}
 	}
+	status = response.StatusCode
 	if len(body) > maxAnswer {
 		return nil, &UnansweredError{Service: t.Service, Err: errors.New("the answer is too long")}
 	}

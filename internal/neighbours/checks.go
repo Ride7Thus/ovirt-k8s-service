@@ -38,6 +38,43 @@ func (n *Neighbours) CheckTemplate(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// CheckDisk looks whether a VM made from a template can have a disk of that size: validation.Errors
+// for the field when not. A disk only grows.
+func (n *Neighbours) CheckDisk(ctx context.Context, field string, template uuid.UUID, gigabytes int32) error {
+	const gibibyte = 1 << 30
+	disks, err := n.Engine.TemplateDisks(ctx, template.String())
+	if err != nil {
+		return err
+	}
+	if least := (disks.Largest + gibibyte - 1) / gibibyte; int64(gigabytes) < least {
+		return invalid(field, "must be at least %d: the disk of the image is that large", least)
+	}
+	return nil
+}
+
+// MachineFields are the fields of a request with the size of VMs and their number.
+type MachineFields struct{ CPU, Memory, Number string }
+
+// CheckRoom looks whether a group can have that many VMs of a size: validation.Errors when not.
+// ovirt-autoscaling would only make fewer, and tell nobody why.
+func (n *Neighbours) CheckRoom(ctx context.Context, fields MachineFields, cpu, gigabytes, number int32) error {
+	const source = "the cluster configuration profile of ovirt-autoscaling allows no more"
+	profile, err := n.Autoscaling.ClusterProfile(ctx, n.cfg.Autoscaling.Profile)
+	if err != nil {
+		return err
+	}
+	switch room := profile.Room(cpu, gigabytes); {
+	case room >= number:
+		return nil
+	case int(cpu) > profile.CPUMax:
+		return invalid(fields.CPU, "must be at most %d: %s", profile.CPUMax, source)
+	case int(gigabytes) > profile.RAMMax:
+		return invalid(fields.Memory, "must be at most %d: %s", profile.RAMMax, source)
+	default:
+		return invalid(fields.Number, "must be at most %d: %s, %d vCPUs and %d GiB for a group", room, source, profile.CPUMax, profile.RAMMax)
+	}
+}
+
 // CheckCluster looks whether the API of a cluster would be reachable in the networks it names:
 // validation.Errors when not. What is wrong here would only show after minutes, as a timeout.
 func (n *Neighbours) CheckCluster(ctx context.Context, c *store.Cluster) error {

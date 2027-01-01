@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
 )
@@ -206,7 +207,8 @@ func (h handlers) CreateCluster(ctx context.Context, request openapi.CreateClust
 	if body.Os != nil {
 		os = *body.Os
 	}
-	if version.Image(os) == nil {
+	image := version.Image(os)
+	if image == nil {
 		return nil, noImage(version)
 	}
 	row := &store.Cluster{
@@ -218,6 +220,14 @@ func (h handlers) CreateCluster(ctx context.Context, request openapi.CreateClust
 		DeletionProtection: body.DeletionProtection,
 	}
 	settings(row, body.SSHAuthorizedKeys, body.Tags)
+	if err := h.Neighbours.CheckDisk(ctx, "control_plane.disk_size_gb", image.TemplateID, row.ControlPlaneDiskSizeGB); err != nil {
+		return nil, err
+	}
+	if err := h.Neighbours.CheckRoom(ctx, neighbours.MachineFields{
+		CPU: "control_plane.cpu", Memory: "control_plane.memory_gb", Number: "control_plane.replicas",
+	}, row.ControlPlaneCPU, row.ControlPlaneMemoryGB, row.ControlPlaneReplicas); err != nil {
+		return nil, err
+	}
 	if err := h.Neighbours.CheckCluster(ctx, row); err != nil {
 		return nil, err
 	}

@@ -142,12 +142,19 @@ type api struct {
 	// hangs until the context is done
 	hangs   bool
 	applied []string
+	// volumes are the manifests of the driver of the volumes, every time it was installed
+	volumes []string
 	revoked []uuid.UUID
 	// workers are the names of the objects of the nodes: they stay when the VM is gone
 	workers map[uuid.UUID]string
 	// pods do not leave the node of a VM
 	pods    map[uuid.UUID][]string
 	drained map[uuid.UUID]bool
+	// holds are the dead nodes that still have volumes, asked the ones to be removed
+	holds map[string]bool
+	// silent are the VMs whose kubelet does not report
+	silent map[uuid.UUID]bool
+	asked  []string
 	// masters are the control plane nodes there have been, by their VMs
 	masters  map[uuid.UUID]string
 	settings map[uuid.UUID]kube.NodeSettings
@@ -190,6 +197,15 @@ func (a *api) Apply(ctx context.Context, manifest []byte) error {
 	})
 }
 
+func (a *api) InstallVolumes(ctx context.Context, manifest []byte) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		a.volumes = append(a.volumes, string(manifest))
+		return nil
+	})
+}
+
 func (a *api) Nodes(ctx context.Context) (nodes []kube.Node, err error) {
 	return nodes, a.call(ctx, func() error {
 		running, err := a.world.serving(ctx, a.endpoint)
@@ -211,7 +227,7 @@ func (a *api) Nodes(ctx context.Context) (nodes []kube.Node, err error) {
 			}
 		}
 		for vm, name := range a.workers {
-			nodes = append(nodes, kube.Node{Name: name, VM: vm, KubeletVersion: "v1.37.4", InternalIP: "10.0.0.30", Ready: true})
+			nodes = append(nodes, kube.Node{Name: name, VM: vm, KubeletVersion: "v1.37.4", InternalIP: "10.0.0.30", Ready: !a.silent[vm]})
 		}
 		return err
 	})
@@ -247,6 +263,17 @@ func (a *api) Drain(ctx context.Context, node kube.Node) (left []string, err err
 	})
 }
 
+func (a *api) RemoveDeadNode(ctx context.Context, name string) (bool, error) {
+	a.world.mu.Lock()
+	holds := a.holds[name]
+	a.asked = append(a.asked, name)
+	a.world.mu.Unlock()
+	if holds {
+		return false, a.call(ctx, func() error { return nil })
+	}
+	return true, a.DeleteNode(ctx, name)
+}
+
 func (a *api) DeleteNode(ctx context.Context, name string) error {
 	return a.call(ctx, func() error {
 		a.world.mu.Lock()
@@ -279,7 +306,7 @@ func (w *world) api(endpoint string) *api {
 	if w.apis[endpoint] == nil {
 		w.apis[endpoint] = &api{
 			world: w, endpoint: endpoint, workers: map[uuid.UUID]string{}, pods: map[uuid.UUID][]string{},
-			drained: map[uuid.UUID]bool{}, masters: map[uuid.UUID]string{}, settings: map[uuid.UUID]kube.NodeSettings{},
+			drained: map[uuid.UUID]bool{}, holds: map[string]bool{}, silent: map[uuid.UUID]bool{}, masters: map[uuid.UUID]string{}, settings: map[uuid.UUID]kube.NodeSettings{},
 		}
 	}
 	return w.apis[endpoint]

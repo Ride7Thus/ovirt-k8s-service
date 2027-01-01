@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/addons"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 )
 
@@ -263,6 +264,19 @@ func TestStorageDomains(t *testing.T) {
 		if err != nil || !slices.Equal(c.Volumes.StorageDomains, want) {
 			t.Errorf("%q: %v, %v", value, c, err)
 		}
+	}
+}
+
+func TestDriverImage(t *testing.T) {
+	const name = "OVIRT_K8S_SERVICE__VOLUMES__DRIVER_IMAGE="
+	for value, right := range map[string]bool{"registry.example.com:5000/csi@sha256:0a": true, "": false, "a b": false} {
+		c, _, err := config.Load(t.TempDir(), t.TempDir(), []string{name + value})
+		if (err == nil) != right || right && c.Volumes.DriverImage != value {
+			t.Errorf("%q: %v, %v", value, c, err)
+		}
+	}
+	if c, _, err := config.Load(t.TempDir(), t.TempDir(), nil); err != nil || c.Volumes.DriverImage != addons.DriverImage {
+		t.Errorf("%v, %v", c, err)
 	}
 }
 

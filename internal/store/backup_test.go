@@ -137,3 +137,32 @@ func TestRestoreCluster(t *testing.T) {
 		t.Errorf("once more: %v", err)
 	}
 }
+
+func TestStorageTotals(t *testing.T) {
+	t.Parallel()
+	s := migrated(t)
+	ctx, id := t.Context(), s.addCluster(t, "prod")
+	s.addCluster(t, "empty")
+	if totals, err := s.StorageTotals(ctx); err != nil || len(totals) != 0 {
+		t.Fatalf("%v %+v", err, totals)
+	}
+	for name, state := range map[string]string{"a": VolumeReady, "b": VolumeReady, "c": VolumeCreating} {
+		s.insert(t, &Volume{ID: uuid.New(), ClusterID: id, Name: name, SizeBytes: 5 << 40, StorageDomainID: uuid.New(), Format: "cow", Sparse: true, State: state})
+	}
+	last := time.Now().UTC().Truncate(time.Microsecond)
+	for _, finished := range []*time.Time{new(last.Add(-time.Hour)), &last, nil} {
+		status := openapi.BackupStatusAVAILABLE
+		if finished == nil {
+			status = openapi.BackupStatusCREATING
+		}
+		s.insert(t, &Backup{
+			ID: uuid.New(), ClusterID: id, Status: status, Reason: openapi.BackupReasonUser,
+			KubernetesVersion: "1.37", Patch: "1.37.5", TemplateID: uuid.New(), FinishedAt: finished,
+		})
+	}
+	totals, err := s.StorageTotals(ctx)
+	if total := totals[id]; err != nil || len(totals) != 1 || total.Volumes != 2 || total.VolumeBytes != 10<<40 ||
+		total.LastBackup == nil || !total.LastBackup.Equal(last) {
+		t.Errorf("%v %+v", err, totals)
+	}
+}

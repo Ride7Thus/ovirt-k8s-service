@@ -79,7 +79,9 @@ func (p plan) config() (*openapi.BootstrapConfig, error) {
 	var text bytes.Buffer
 	encoder := yaml.NewEncoder(&text)
 	for _, document := range documents {
-		document["apiVersion"] = "kubeadm.k8s.io/v1beta4"
+		if document["apiVersion"] == nil {
+			document["apiVersion"] = "kubeadm.k8s.io/v1beta4"
+		}
 		if err := encoder.Encode(document); err != nil {
 			return nil, err
 		}
@@ -112,6 +114,8 @@ func (p plan) initialize() ([]object, error) {
 		// others do not have: see addons.System
 		initialize["skipPhases"] = []string{"addon"}
 	}
+	// nobody looks at the profiles of the control plane, and they tell about its inside
+	hardened := []object{{"name": "profiling", "value": "false"}}
 	return []object{initialize, {
 		"kind":                 "ClusterConfiguration",
 		"kubernetesVersion":    "v" + strings.TrimPrefix(*c.PlatformVersion, "v"),
@@ -119,7 +123,14 @@ func (p plan) initialize() ([]object, error) {
 		"controlPlaneEndpoint": net.JoinHostPort(apiName(c), apiPort),
 		"networking":           object{"podSubnet": c.PodCIDR, "serviceSubnet": c.ServiceCIDR},
 		// the certificate of every control plane node is made from it
-		"apiServer": object{"certSANs": []string{public.Hostname(), *c.VIPAddress, apiName(c), localhost}},
+		"apiServer":         object{"certSANs": []string{public.Hostname(), *c.VIPAddress, apiName(c), localhost}, "extraArgs": hardened},
+		"controllerManager": object{"extraArgs": hardened},
+		"scheduler":         object{"extraArgs": hardened},
+	}, {
+		// for all nodes, kubeadm keeps it in the cluster. By default the kubelet pulls one image after the
+		// other, and one that hangs keeps all others from the node
+		"apiVersion": "kubelet.config.k8s.io/v1beta1", "kind": "KubeletConfiguration",
+		"serializeImagePulls": false, "maxParallelImagePulls": 3,
 	}}, nil
 }
 

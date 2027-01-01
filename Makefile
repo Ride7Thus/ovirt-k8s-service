@@ -105,7 +105,7 @@ test-db: $(PG_VERSIONS:%=test-db-%) ## Tests of the database, with PostgreSQL $(
 
 # the tests share the network of a PostgreSQL that lives as long as they run
 test-db-%:
-	@pg=$$($(ENGINE) run -d --rm -e POSTGRES_HOST_AUTH_METHOD=trust docker.io/library/postgres:$* -c fsync=off) && \
+	@pg=$$($(ENGINE) run -d --rm -e POSTGRES_HOST_AUTH_METHOD=trust docker.io/library/postgres:$* -c fsync=off -c max_connections=500) && \
 	trap "$(ENGINE) rm -f -v $$pg > /dev/null" EXIT && \
 	i=0; until $(ENGINE) exec $$pg pg_isready -q -h 127.0.0.1; do \
 		i=$$((i + 1)); [ $$i -lt 60 ] || { $(ENGINE) logs $$pg; exit 1; }; sleep 0.5; done; \

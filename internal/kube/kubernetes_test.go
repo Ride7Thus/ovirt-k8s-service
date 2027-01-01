@@ -123,6 +123,37 @@ func TestKubernetes(t *testing.T) {
 	root("delete", "pod", "db", "--force", "--grace-period=0")
 	drain()
 
+	// the VM of another one has died with a volume
+	remove := func(want bool) {
+		t.Helper()
+		if removed, err := cluster.RemoveDeadNode(ctx, "dead"); err != nil || removed != want {
+			t.Fatalf("%v, removed: %t", err, removed)
+		}
+	}
+	taints := func() string {
+		return root("get", "node", "dead", "-o", "jsonpath={range .spec.taints[*]}{.key}={.value}:{.effect} {end}")
+	}
+	dead := func() {
+		create(`{apiVersion: v1, kind: Node, metadata: {name: dead}, spec: {taints: [{key: foreign, effect: NoSchedule}]}}`)
+		create(`{apiVersion: storage.k8s.io/v1, kind: VolumeAttachment, metadata: {name: data}, spec: {attacher: x, nodeName: dead, source: {persistentVolumeName: data}}}`)
+	}
+	dead()
+	remove(false)
+	remove(false)
+	if got := taints(); !strings.Contains(got, "foreign=:NoSchedule") || strings.Count(got, "node.kubernetes.io/out-of-service=nodeshutdown:NoExecute") != 1 {
+		t.Errorf("taints: %s", got)
+	}
+	root("delete", "volumeattachment", "data")
+	remove(true)
+	remove(true)
+	dead()
+	root("patch", "node", "dead", "--type=merge", "-p",
+		`{"spec":{"taints":[{"key":"node.kubernetes.io/out-of-service","effect":"NoExecute","timeAdded":"2026-01-01T00:00:00Z"}]}}`)
+	remove(true)
+	if nodes, err := cluster.Nodes(ctx); err != nil || len(nodes) != 1 {
+		t.Errorf("a volume that is stuck holds the node for ever: %v %+v", err, nodes)
+	}
+
 	for range 2 {
 		if err := cluster.DeleteNode(ctx, "worker"); err != nil {
 			t.Error(err)

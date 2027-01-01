@@ -2,6 +2,7 @@ package volumes
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -239,36 +240,63 @@ func TestRefusedCreation(t *testing.T) {
 	}
 }
 
-// A refusal after a request without an answer is not final: Kubernetes would forget the volume then.
-func TestRefusalWhileADiskMayAppear(t *testing.T) {
+// Two requests at the same time for one disk would lock it for good: after one without an answer the next
+// one waits until the disk cannot appear any more.
+func TestNoSecondRequestWhileADiskMayAppear(t *testing.T) {
 	w := start(t)
 	ctx, cluster := t.Context(), w.cluster.ID
-	refusedNow := func() bool {
-		t.Helper()
-		w.fake.Fail("addDisk", fake.Status(http.StatusConflict))
-		_, err := w.Create(ctx, cluster, request("a", gib))
-		if err == nil {
-			t.Fatal("no error")
-		}
-		var conflict *ConflictError
-		return errors.As(err, &conflict)
-	}
 	w.fake.Fail("addDisk", fake.Status(http.StatusGatewayTimeout))
 	if _, err := w.Create(ctx, cluster, request("a", gib)); err == nil {
 		t.Fatal("no error")
 	}
-	if refusedNow() {
-		t.Error("told as final")
-	}
-	if _, err := w.db.VolumeNamed(ctx, cluster, "a"); err != nil {
-		t.Errorf("the volume is forgotten: %v", err)
+	w.step(openapi.VolumeStatusCreating, request("a", gib))
+	if n := len(w.fake.Disks()); n != 0 {
+		t.Errorf("%d disks", n)
 	}
 	w.clock = w.clock.Add(settle)
-	if !refusedNow() {
-		t.Error("not told as final")
-	}
+	w.fake.Fail("addDisk", fake.Status(http.StatusConflict))
+	_, err := w.Create(ctx, cluster, request("a", gib))
+	w.conflict(err, "")
 	if _, err := w.db.VolumeNamed(ctx, cluster, "a"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("the volume is not forgotten: %v", err)
+	}
+	w.ready("a", gib)
+}
+
+// A volume that was never told to be ready, and that nobody asks for any more, goes with its disk.
+func TestAbandonedVolumes(t *testing.T) {
+	w := start(t)
+	ctx, cluster := t.Context(), w.cluster.ID
+	sweep := func(want bool) {
+		t.Helper()
+		if more, err := w.Sweep(ctx, cluster); err != nil || more != want {
+			t.Fatalf("more %t: %v", more, err)
+		}
+	}
+	ready := w.ready("ready", gib)
+	waited := w.step(openapi.VolumeStatusCreating, request("a00", gib)).ID.String()
+	for i := range sweepAtOnce + 2 {
+		w.step(openapi.VolumeStatusCreating, request(fmt.Sprintf("b%02d", i), gib))
+	}
+	w.clock = w.clock.Add(abandoned - time.Minute)
+	sweep(false)
+	w.fake.SetDisk(waited, "locked")
+	w.step(openapi.VolumeStatusCreating, request("a00", gib))
+	w.clock = w.clock.Add(2 * time.Minute)
+	sweep(true)
+	for range 8 {
+		w.clock = w.clock.Add(asked + time.Minute)
+		if _, err := w.Sweep(ctx, cluster); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := w.db.Volumes(ctx, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := w.fake.Disks()
+	if _, there := left[ready]; !there || len(left) != 2 || len(rows) != 2 || rows[0].Name != "a00" {
+		t.Errorf("left: %v, %d rows", left, len(rows))
 	}
 }
 

@@ -13,6 +13,8 @@ const (
 	DataCenter = "00000000-0000-0000-0000-00000000dc01"
 	// TemplateDomain is the id of the storage domain with the disks of the templates.
 	TemplateDomain = "00000000-0000-0000-0000-00000000d0c1"
+	// TemplateDisk is the size of the disk of every template in bytes.
+	TemplateDisk = 10 << 30
 )
 
 // attachment is a disk of a VM.
@@ -147,7 +149,7 @@ func (e *Engine) diskHandlers(handlers map[string]handler) {
 			return http.StatusOK, object{}
 		}
 		return http.StatusOK, listOf("disk_attachment", []object{{
-			"disk": object{"storage_domains": object{"storage_domain": []object{{"id": TemplateDomain}}}},
+			"disk": object{"provisioned_size": strconv.Itoa(TemplateDisk), "storage_domains": object{"storage_domain": []object{{"id": TemplateDomain}}}},
 		}})
 	}
 	handlers["addDisk"] = e.addDisk
@@ -164,6 +166,13 @@ func (e *Engine) diskHandlers(handlers map[string]handler) {
 		}
 		return http.StatusOK, listOf("disk_attachment", list)
 	}
+	handlers["listSnapshots"] = func(r *request) (int, any) {
+		list := []object{{"id": uuid.NewString(), "snapshot_type": "active", "description": "Active VM"}}
+		if e.held(r.PathValue("id")) {
+			list = append(list, object{"id": uuid.NewString(), "snapshot_type": "regular", "description": "by hand"})
+		}
+		return http.StatusOK, listOf("snapshot", list)
+	}
 	handlers["getDiskAttachment"] = func(r *request) (int, any) {
 		disk := r.PathValue("disk")
 		if a, ok := e.attachments[disk]; ok && a.vm == r.PathValue("id") && e.vms[a.vm] != nil {
@@ -172,6 +181,16 @@ func (e *Engine) diskHandlers(handlers map[string]handler) {
 		return fail(http.StatusNotFound, "Entity not found")
 	}
 	handlers["deleteDiskAttachment"] = e.deleteDiskAttachment
+}
+
+// held tells whether a disk of a VM is in a snapshot.
+func (e *Engine) held(vm string) bool {
+	for disk, a := range e.attachments {
+		if a.vm == vm && e.snapshots[disk] {
+			return true
+		}
+	}
+	return false
 }
 
 // full tells whether a storage domain has no space for a disk. The engine lets the sparse ones promise

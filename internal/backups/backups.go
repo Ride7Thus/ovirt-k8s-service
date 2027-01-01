@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -159,7 +160,14 @@ func (s *Service) next(ctx context.Context, cluster *store.Cluster) (*store.Back
 // take makes a backup and stores how that went. It returns when it has failed, zero when it has not.
 func (s *Service) take(ctx context.Context, cluster *store.Cluster, row *store.Backup) time.Time {
 	log := s.Logger.WithFields(logrus.Fields{"cluster": cluster.ID, "name": cluster.Name, "backup": row.ID})
-	err := s.make(ctx, cluster, row)
+	// the row was read before it was taken: made once more meanwhile, a finished backup would lose its file
+	row, err := s.Store.Backup(ctx, cluster.ID, row.ID)
+	if err == nil && row.Status != openapi.BackupStatusCREATING {
+		err = store.ErrNotFound
+	}
+	if err == nil {
+		err = s.make(ctx, cluster, row)
+	}
 	if err == nil {
 		log.WithField("bytes", *row.SizeBytes).Info("the cluster is backed up")
 		if err := s.prune(ctx, cluster.ID); err != nil {
@@ -172,6 +180,9 @@ func (s *Service) take(ctx context.Context, cluster *store.Cluster, row *store.B
 	}
 	failed := s.now()
 	log.WithError(err).Warn("the cluster cannot be backed up")
+	if row == nil {
+		return failed
+	}
 	if err := s.Store.SetBackupProblem(ctx, row, describe(err)); err != nil && ctx.Err() == nil {
 		log.WithError(err).Warn("the problem of a backup cannot be stored")
 	}
@@ -240,6 +251,9 @@ func place(cluster, id uuid.UUID) []string { return []string{"backup", cluster.S
 // write puts the whole file there at once, or nothing.
 func (s *Service) write(ctx context.Context, path string, api Source, row *store.Backup) (err error) {
 	broken := func(err error) error {
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+			return &Problem{"there is no space left in " + s.Settings.Directory, err}
+		}
 		return &Problem{"the file cannot be written in " + s.Settings.Directory + ". The log of the service tells why", err}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

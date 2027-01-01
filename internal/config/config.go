@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/addons"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 )
 
@@ -63,6 +64,8 @@ type API struct {
 	PublicURL string
 	// PublicCAFile has the certificate authorities of PublicURL: a node trusts no others
 	PublicCAFile string
+	// MetricsToken is asked for by GET /metrics; not set: that is open
+	MetricsToken secret.Text
 }
 
 // Authorities returns the certificates of PublicCAFile and nothing else of it: they go into the VMs.
@@ -162,6 +165,8 @@ type Nodes struct {
 type Volumes struct {
 	// StorageDomains are the names of the ones they may be in; none: there are no volumes
 	StorageDomains []string
+	// DriverImage is the ovirt-csi-driver of the clusters
+	DriverImage string
 }
 
 // Autoscaler is the cluster-autoscaler, one process for each cluster that needs it.
@@ -210,6 +215,10 @@ var settings = map[string]setter{
 	},
 	"api/public-ca-file": func(c *Config, v string) error {
 		c.API.PublicCAFile = v
+		return nil
+	},
+	"api/metrics-token": func(c *Config, v string) error {
+		c.API.MetricsToken = secret.New(v)
 		return nil
 	},
 	"auth/admin-role-id": func(c *Config, v string) error {
@@ -319,6 +328,13 @@ var settings = map[string]setter{
 		}
 		return nil
 	},
+	"volumes/driver-image": func(c *Config, v string) error {
+		if v == "" || strings.ContainsAny(v, " \t\"") {
+			return errors.New("must be the name of a container image")
+		}
+		c.Volumes.DriverImage = v
+		return nil
+	},
 	"cluster_autoscaler/program": func(c *Config, v string) error {
 		if !filepath.IsAbs(v) {
 			return errors.New("must be an absolute path")
@@ -387,6 +403,7 @@ func defaults() *Config {
 		Database:    Database{Schema: "ovirt_k8s_service", SecretKeyFile: filepath.Join(DefaultPKIDir, "keys", "secret.key")},
 		Logging:     Logging{Level: "info"},
 		Nodes:       Nodes{DrainTimeout: 15 * time.Minute, ThinClusterMax: 10},
+		Volumes:     Volumes{DriverImage: addons.DriverImage},
 		Autoscaler:  Autoscaler{Program: "/usr/libexec/ovirt-k8s-service/cluster-autoscaler", ScaleDownAfter: 10 * time.Minute},
 		Backups:     Backups{Directory: "/var/lib/ovirt-k8s-service/backups", Every: 6 * time.Hour, Keep: 12},
 	}

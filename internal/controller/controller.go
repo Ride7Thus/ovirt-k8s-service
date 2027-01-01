@@ -19,6 +19,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/metrics"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 )
@@ -48,6 +49,10 @@ type Kubernetes interface {
 	// Drain takes one step at emptying a node and returns the pods that are left
 	Drain(ctx context.Context, node kube.Node) ([]string, error)
 	DeleteNode(ctx context.Context, name string) error
+	// RemoveDeadNode does so once the volumes of a node without its VM are free, and tells whether it has
+	RemoveDeadNode(ctx context.Context, name string) (bool, error)
+	// InstallVolumes creates or changes the driver of the persistent volumes
+	InstallVolumes(ctx context.Context, manifest []byte) error
 }
 
 // Backups are the files of the backups; *backups.Service has them.
@@ -61,6 +66,7 @@ type Settings struct {
 	API         config.API
 	Autoscaling config.Autoscaling
 	Nodes       config.Nodes
+	Volumes     config.Volumes
 }
 
 // Controller works on all clusters, on each by itself: one that does not answer is no matter for
@@ -88,6 +94,8 @@ type Controller struct {
 	mu sync.Mutex
 	// target is the notification target, once it is known to be right
 	target uuid.UUID
+	// drivers are the manifests of the volumes the clusters have got since this instance started
+	drivers map[uuid.UUID]string
 
 	ages ages
 }
@@ -101,7 +109,8 @@ func New(database *store.Store, groups *autoscaling.Client, machines *engine.Cli
 		Connect: func(endpoint string, authorities *pki.Bundle) (Kubernetes, error) {
 			return kube.Connect(endpoint, authorities)
 		},
-		now: time.Now, settle: settle, every: 2 * time.Second, soon: 5 * time.Second, started: time.Now(),
+		drivers: map[uuid.UUID]string{},
+		now:     time.Now, settle: settle, every: 2 * time.Second, soon: 5 * time.Second, started: time.Now(),
 	}
 }
 
@@ -154,7 +163,9 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 			j.running = true
 			passes.Go(func() {
+				start := time.Now()
 				after, err := c.Pass(ctx, row.ID)
+				metrics.Pass(time.Since(start), err)
 				select {
 				case results <- result{row.ID, after, err}:
 				case <-ctx.Done():
@@ -175,7 +186,7 @@ func (c *Controller) Run(ctx context.Context) {
 func (c *Controller) begin() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.started, c.target = c.now(), uuid.Nil
+	c.started, c.target, c.drivers = c.now(), uuid.Nil, map[uuid.UUID]string{}
 	c.ages.forget()
 }
 

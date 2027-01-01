@@ -25,8 +25,15 @@ import (
 
 const (
 	mib = 1 << 20
-	// settle is how long a disk may still appear whose creation got no answer
-	settle = 2 * clients.Timeout
+	// settle is how long a disk may still appear whose creation got no answer: an engine with too much to
+	// do was seen to make one after two minutes
+	settle = 5 * time.Minute
+	// asked is how old the last trace of a request may be for a volume that is being made
+	asked = 5 * time.Minute
+	// abandoned is after how long without a request nobody waits for a new volume any more
+	abandoned = time.Hour
+	// sweepAtOnce is how many volumes one pass deletes at most
+	sweepAtOnce = 10
 )
 
 var (
@@ -205,6 +212,12 @@ func roundUp(size int64) int64 { return max(1, (size+mib-1)/mib) * mib }
 
 // look tells how a volume is, and goes on with one that is being made.
 func (s *Service) look(ctx context.Context, v *store.Volume) (*openapi.Volume, error) {
+	if v.State == store.VolumeCreating && s.now().Sub(v.UpdatedAt) > asked {
+		// for Sweep
+		if err := s.Store.TouchVolume(ctx, v, s.now()); err != nil {
+			return nil, changed(err)
+		}
+	}
 	disk, err := s.Engine.Disk(ctx, v.ID.String())
 	switch {
 	case clients.IsNotFound(err) && v.State == store.VolumeReady:
@@ -262,13 +275,17 @@ func changed(err error) error {
 // unsuited are the characters the name of a disk should not have.
 var unsuited = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
-// make asks the engine for the disk of a volume. It may have been asked before without an answer.
+// make asks the engine for the disk of a volume. It may have been asked before without an answer. The
+// engine does not see that two requests at the same time are for one disk: it makes a disk of both, which
+// stays locked for good. So the next one has to wait.
 func (s *Service) make(ctx context.Context, v *store.Volume) (*openapi.Volume, error) {
+	if s.unsettled(v) {
+		return told(v, 0, openapi.VolumeStatusCreating, ""), nil
+	}
 	cluster, err := s.Store.Cluster(ctx, v.ClusterID)
 	if err != nil {
 		return nil, err
 	}
-	uncertain := s.unsettled(v)
 	if err := s.Store.TryVolume(ctx, v, s.now()); err != nil {
 		return nil, changed(err)
 	}
@@ -288,16 +305,16 @@ func (s *Service) make(ctx context.Context, v *store.Volume) (*openapi.Volume, e
 			err = nil
 		case !clients.IsNotFound(missing):
 			return nil, missing
-		case uncertain:
-			// not a refusal: the disk of the request before may still appear, and after a refusal
-			// Kubernetes would not ask for the deletion of the volume
-			return nil, err
 		default:
 			// the next request may choose another storage domain
 			if err := s.Store.ForgetVolume(ctx, v); err != nil {
 				return nil, err
 			}
 		}
+	}
+	if clients.NotCarriedOut(err) {
+		// whoever asked may not wait any longer
+		return nil, errors.Join(err, changed(s.Store.UntryVolume(context.WithoutCancel(ctx), v)))
 	}
 	if err != nil {
 		return nil, refused(err)
@@ -406,6 +423,32 @@ func (s *Service) Clean(ctx context.Context, cluster uuid.UUID) (string, error) 
 		}
 	}
 	return left, nil
+}
+
+// Sweep takes a step at deleting the volumes nobody waits for, and tells whether there are more of them.
+// The driver forgets a volume that was not made yet when it starts again, and nobody asks for its deletion
+// when its claim is deleted then. Kubernetes has never got such a volume: there is no data on it.
+func (s *Service) Sweep(ctx context.Context, cluster uuid.UUID) (bool, error) {
+	volumes, err := s.Store.Volumes(ctx, cluster)
+	if err != nil {
+		return false, err
+	}
+	var errs []error
+	n := 0
+	for i := range volumes {
+		v := &volumes[i]
+		age := s.now().Sub(v.UpdatedAt)
+		if v.State == store.VolumeReady || v.State == store.VolumeCreating && age < abandoned || v.State == store.VolumeDeleting && age < asked {
+			continue
+		}
+		if n++; n > sweepAtOnce {
+			return true, errors.Join(errs...)
+		}
+		if _, err := s.remove(ctx, v); err != nil {
+			errs = append(errs, fmt.Errorf("the volume %s nobody waits for: %w", v.Name, err))
+		}
+	}
+	return false, errors.Join(errs...)
 }
 
 // Attach gives a volume to a node.

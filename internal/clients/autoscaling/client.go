@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -107,6 +108,17 @@ func less(a, b [3]int) bool {
 	return false
 }
 
+// ClusterProfile reads a cluster configuration profile.
+func (c *Client) ClusterProfile(ctx context.Context, id uuid.UUID) (ClusterProfile, error) {
+	return read[ClusterProfile](c, one(c.api.GetClusterProfile(ctx, id)))
+}
+
+// Room is how many VMs of a size one group with this profile can have. The service lowers the desired
+// capacity of a group to that, without an error.
+func (p ClusterProfile) Room(cpu, gigabytes int32) int32 {
+	return int32(min(p.CPUMax/int(cpu), p.RAMMax/int(gigabytes), math.MaxInt32)) // #nosec G115 -- cut off
+}
+
 // LaunchTemplates lists the launch templates. Their names are unique.
 func (c *Client) LaunchTemplates(ctx context.Context) ([]LaunchTemplate, error) {
 	return read[[]LaunchTemplate](c, one(c.api.ListLaunchTemplates(ctx)))
@@ -183,6 +195,11 @@ func (c *Client) SetDesiredCapacity(ctx context.Context, id uuid.UUID, size int)
 // GroupInstances lists the instances of a group.
 func (c *Client) GroupInstances(ctx context.Context, id uuid.UUID) ([]Instance, error) {
 	return read[[]Instance](c, one(c.api.ListGroupInstances(ctx, id)))
+}
+
+// Activities lists the last changes of a group, the newest first.
+func (c *Client) Activities(ctx context.Context, id uuid.UUID, limit int) ([]Activity, error) {
+	return read[[]Activity](c, one(c.api.ListActivities(ctx, id, &ListActivitiesParams{Limit: &limit})))
 }
 
 // StartInstanceRefresh replaces the instances that are not of the launch template version the group

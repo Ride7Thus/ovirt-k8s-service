@@ -148,6 +148,13 @@ func (p *pass) ensureMachines(ctx context.Context, m machines) (uuid.UUID, error
 	return group, p.resize(ctx, group, m)
 }
 
+// roomError tells that a group has a smaller size than it should: its VMs are looked after nevertheless.
+type roomError struct{ reason string }
+
+func (e *roomError) Error() string { return e.reason }
+
+// resize gives a group its size. The cluster configuration profile may allow fewer VMs: then
+// ovirt-autoscaling would lower the size again and again.
 func (p *pass) resize(ctx context.Context, group uuid.UUID, m machines) error {
 	now, err := p.Autoscaling.Group(ctx, group)
 	if clients.IsNotFound(err) {
@@ -164,10 +171,24 @@ func (p *pass) resize(ctx context.Context, group uuid.UUID, m machines) error {
 	if now.MinSize == int(m.minimum) && now.DesiredCapacity == int(m.desired) && now.MaxSize == int(m.maximum) {
 		return nil
 	}
-	_, err = p.Autoscaling.UpdateGroup(ctx, group, autoscaling.GroupUpdate{
-		MinSize: new(int(m.minimum)), DesiredCapacity: new(int(m.desired)), MaxSize: new(int(m.maximum)),
-	})
-	return err
+	profile, err := p.Autoscaling.ClusterProfile(ctx, p.Settings.Autoscaling.Profile)
+	if err != nil {
+		return err
+	}
+	room := profile.Room(m.cpu, m.memory)
+	minimum, desired := int(min(m.minimum, room)), int(min(m.desired, room))
+	if now.MinSize != minimum || now.DesiredCapacity != desired || now.MaxSize != int(m.maximum) {
+		if _, err := p.Autoscaling.UpdateGroup(ctx, group, autoscaling.GroupUpdate{
+			MinSize: &minimum, DesiredCapacity: &desired, MaxSize: new(int(m.maximum)),
+		}); err != nil {
+			return err
+		}
+	}
+	if room >= m.desired {
+		return nil
+	}
+	return &roomError{fmt.Sprintf("The cluster configuration profile of ovirt-autoscaling allows a group %d vCPUs and %d GiB: "+
+		"%d VMs of this size, and %d are wanted", profile.CPUMax, profile.RAMMax, room, m.desired)}
 }
 
 func (p *pass) tags(m machines) *map[string]string {

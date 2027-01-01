@@ -87,7 +87,7 @@ func (p *pass) dataDomain(ctx context.Context) (engine.StorageDomain, error) {
 	if p.cluster.TemplateID == nil {
 		return best, errors.New("the control plane has no image yet")
 	}
-	ids, err := p.Engine.TemplateDomains(ctx, p.cluster.TemplateID.String())
+	disks, err := p.Engine.TemplateDisks(ctx, p.cluster.TemplateID.String())
 	if err != nil {
 		return best, err
 	}
@@ -95,7 +95,7 @@ func (p *pass) dataDomain(ctx context.Context) (engine.StorageDomain, error) {
 	if err != nil {
 		return best, err
 	}
-	domains = slices.DeleteFunc(domains, func(d engine.StorageDomain) bool { return !slices.Contains(ids, d.ID) })
+	domains = slices.DeleteFunc(domains, func(d engine.StorageDomain) bool { return !slices.Contains(disks.Domains, d.ID) })
 	if len(domains) == 0 {
 		return best, &finalError{"The image of the control plane has no disk in a storage domain"}
 	}

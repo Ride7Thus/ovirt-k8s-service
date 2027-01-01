@@ -9,9 +9,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
 )
+
+var groupFields = neighbours.MachineFields{CPU: "cpu", Memory: "memory_gb", Number: "scaling.max_size"}
 
 func nodeGroupError(err error) error {
 	var limit *store.LimitError
@@ -135,15 +138,23 @@ func (h handlers) CreateNodeGroup(ctx context.Context, request openapi.CreateNod
 	if body.Autoscaling != nil {
 		row.Autoscaling = *body.Autoscaling
 	}
+	row.OS = cluster.OS
 	if body.Os != nil {
 		row.OS = *body.Os
-		version, err := h.Clusters.Version(ctx, cluster.KubernetesVersion)
-		if err != nil {
-			return nil, err
-		}
-		if version.Image(row.OS) == nil {
-			return nil, noImage(version)
-		}
+	}
+	version, err := h.Clusters.Version(ctx, cluster.KubernetesVersion)
+	if err != nil {
+		return nil, err
+	}
+	image := version.Image(row.OS)
+	if image == nil {
+		return nil, noImage(version)
+	}
+	if err := h.Neighbours.CheckDisk(ctx, "disk_size_gb", image.TemplateID, row.DiskSizeGB); err != nil {
+		return nil, err
+	}
+	if err := h.Neighbours.CheckRoom(ctx, groupFields, row.CPU, row.MemoryGB, row.MaxSize); err != nil {
+		return nil, err
 	}
 	nodeSettings(row, body.Labels, body.Taints)
 	if err := h.Neighbours.CheckNodeGroup(ctx, cluster, row); err != nil {
@@ -180,6 +191,9 @@ func (h handlers) UpdateNodeGroup(ctx context.Context, request openapi.UpdateNod
 	if err != nil {
 		return nil, err
 	}
+	if err := h.checkMachines(ctx, request.NodeGroupID, request.Body); err != nil {
+		return nil, err
+	}
 	row, err := h.Clusters.ChangeNodeGroup(ctx, request.NodeGroupID, user, func(row *store.NodeGroup) error {
 		body := request.Body
 		follows := row.Autoscaling
@@ -213,6 +227,35 @@ func (h handlers) UpdateNodeGroup(ctx context.Context, request openapi.UpdateNod
 	}
 	g, err := h.oneGroup(ctx, row)
 	return openapi.UpdateNodeGroup200JSONResponse(g), err
+}
+
+// checkMachines asks the other services about the new size of a node group, before the transaction: they
+// may take their time.
+func (h handlers) checkMachines(ctx context.Context, id uuid.UUID, body *openapi.NodeGroupUpdate) error {
+	scaling := openapi.ScalingUpdate{}
+	if body.Scaling != nil {
+		scaling = *body.Scaling
+	}
+	sized := body.CPU != nil || body.MemoryGb != nil || scaling.MaxSize != nil
+	if !sized && body.DiskSizeGb == nil {
+		return nil
+	}
+	row, err := h.Clusters.NodeGroup(ctx, id)
+	if err != nil {
+		return nodeGroupError(err)
+	}
+	if body.DiskSizeGb != nil {
+		if err := h.Neighbours.CheckDisk(ctx, "disk_size_gb", row.TemplateID, *body.DiskSizeGb); err != nil {
+			return err
+		}
+	}
+	if !sized {
+		return nil
+	}
+	assign(&row.CPU, body.CPU)
+	assign(&row.MemoryGB, body.MemoryGb)
+	assign(&row.MaxSize, scaling.MaxSize)
+	return h.Neighbours.CheckRoom(ctx, groupFields, row.CPU, row.MemoryGB, row.MaxSize)
 }
 
 // UpgradeNodeGroup gives a node group the current image of the catalog; the controller replaces the nodes.

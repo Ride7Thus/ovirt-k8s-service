@@ -223,6 +223,32 @@ func TestDirectoryIsNoDirectory(t *testing.T) {
 	})
 }
 
+// The loop may have read a backup just before it was finished.
+func TestFinishedMeanwhile(t *testing.T) {
+	t.Parallel()
+	w := start(t, 5)
+	w.Settings.Every = 0
+	row, err := w.db.AddBackup(t.Context(), w.cluster.ID, openapi.BackupReasonUser, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := *row
+	for range 2 {
+		again := old
+		if failed := w.take(t.Context(), w.cluster, &again); !failed.IsZero() {
+			t.Error("failed")
+		}
+	}
+	data, err := w.Open(&w.made(t, 1)[0])
+	if err != nil {
+		t.Fatalf("the file is gone: %v", err)
+	}
+	_ = data.Close()
+	if files := w.files(t); len(files) != 1 {
+		t.Error(files)
+	}
+}
+
 func TestUsers(t *testing.T) {
 	t.Parallel()
 	w := start(t, 5)

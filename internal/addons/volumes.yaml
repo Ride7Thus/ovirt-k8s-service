@@ -1,0 +1,233 @@
+# The persistent volumes: ovirt-csi-driver, which asks ovirt-k8s-service for the disks and has no account
+# of oVirt. It is a template, see Volumes. The images are in the node image too.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: ovks-csi-controller, namespace: kube-system}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: ovks-csi-node, namespace: kube-system}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ovks-csi-ca, namespace: kube-system}
+data:
+  ca.pem: {{ json .CA }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: "ovks:csi-controller"}
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, update]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [nodes, pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list, watch, create, update, patch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses, csinodes, volumeattributesclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [volumeattachments]
+    verbs: [get, list, watch, patch]
+  - apiGroups: [storage.k8s.io]
+    resources: [volumeattachments/status]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: "ovks:csi-controller"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "ovks:csi-controller"}
+subjects:
+  - {kind: ServiceAccount, name: ovks-csi-controller, namespace: kube-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: "ovks:csi-controller", namespace: kube-system}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: "ovks:csi-controller", namespace: kube-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: "ovks:csi-controller"}
+subjects:
+  - {kind: ServiceAccount, name: ovks-csi-controller, namespace: kube-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: "ovks:csi-node"}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: "ovks:csi-node"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "ovks:csi-node"}
+subjects:
+  - {kind: ServiceAccount, name: ovks-csi-node, namespace: kube-system}
+---
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata: {name: csi.ovirt.org}
+spec:
+  attachRequired: true
+  podInfoOnMount: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ovks-csi-controller
+  namespace: kube-system
+  labels: {app: ovks-csi-controller}
+spec:
+  replicas: 1
+  # the sidecars would only wait for the lease of the ones before
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: ovks-csi-controller}
+  template:
+    metadata:
+      labels: {app: ovks-csi-controller}
+      annotations:
+        # the driver reads the certificates when it starts
+        ovirt-k8s-service/ca: {{ json .CAHash }}
+    spec:
+      serviceAccountName: ovks-csi-controller
+      priorityClassName: system-cluster-critical
+      # beside the API: on a worker it would keep the autoscaler from removing that
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+        - {key: CriticalAddonsOnly, operator: Exists}
+      # the resolver of the node: the service is outside of the cluster
+      dnsPolicy: Default
+      containers:
+        - name: driver
+          image: {{ json .Driver }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --endpoint=unix:/csi/csi.sock
+            - {{ json (print "--ovks-url=" .URL) }}
+            - --ovks-ca-file=/etc/ovks/ca.pem
+            - --ovks-token-file=/var/run/secrets/ovks/token
+          livenessProbe:
+            httpGet: {path: /livez, port: 9808}
+            initialDelaySeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+            - {name: ca, mountPath: /etc/ovks, readOnly: true}
+            - {name: token, mountPath: /var/run/secrets/ovks, readOnly: true}
+        - name: provisioner
+          image: "registry.k8s.io/sig-storage/csi-provisioner:v6.4.1@sha256:9e76a2c599ffd7a66f08feeb62ddec61e3545eaa442f8f8f6a495569c0b06829"
+          imagePullPolicy: IfNotPresent
+          # a hundred at once would be too many for the engine
+          args: [--csi-address=/csi/csi.sock, --timeout=60s, --default-fstype=ext4, --leader-election, --retry-interval-max=30s, --worker-threads=10]
+          resources:
+            requests: {cpu: 5m, memory: 24Mi}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+        - name: attacher
+          image: "registry.k8s.io/sig-storage/csi-attacher:v4.13.1@sha256:b398d0f5a30202b5261412023b24057bc5a493d8b2b5dad25ebf5c89966e1559"
+          imagePullPolicy: IfNotPresent
+          # a disk may be held by a VM that is just leaving: not up to 5 minutes until the next try
+          args: [--csi-address=/csi/csi.sock, --timeout=60s, --leader-election, --retry-interval-max=30s]
+          resources:
+            requests: {cpu: 5m, memory: 24Mi}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+        - name: resizer
+          image: "registry.k8s.io/sig-storage/csi-resizer:v2.3.1@sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc"
+          imagePullPolicy: IfNotPresent
+          args: [--csi-address=/csi/csi.sock, --timeout=60s, --leader-election]
+          resources:
+            requests: {cpu: 5m, memory: 24Mi}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+      volumes:
+        - name: socket
+          emptyDir: {}
+        - name: ca
+          configMap: {name: ovks-csi-ca}
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken: {audience: ovks-csi, expirationSeconds: 3600, path: token}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ovks-csi-node
+  namespace: kube-system
+  labels: {app: ovks-csi-node}
+spec:
+  selector:
+    matchLabels: {app: ovks-csi-node}
+  updateStrategy:
+    rollingUpdate: {maxUnavailable: 10%}
+  template:
+    metadata:
+      labels: {app: ovks-csi-node}
+    spec:
+      serviceAccountName: ovks-csi-node
+      priorityClassName: system-node-critical
+      tolerations:
+        - {operator: Exists}
+      containers:
+        - name: driver
+          image: {{ json .Driver }}
+          imagePullPolicy: IfNotPresent
+          args: [--endpoint=unix:/csi/csi.sock, --node-name=$(NODE_NAME), --max-volumes-per-node=128]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
+          # it mounts for the others
+          securityContext: {privileged: true}
+          livenessProbe:
+            httpGet: {path: /livez, port: 9808}
+            initialDelaySeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 5m, memory: 24Mi}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+            - {name: kubelet, mountPath: /var/lib/kubelet, mountPropagation: Bidirectional}
+            - {name: dev, mountPath: /dev}
+            - {name: udev, mountPath: /run/udev}
+        - name: registrar
+          image: "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1@sha256:f847fb218cdf1d0f0fa79772ca6f46e11d25635eb49c06efb5dccd00b5245ef5"
+          imagePullPolicy: IfNotPresent
+          args: [--csi-address=/csi/csi.sock, --kubelet-registration-path=/var/lib/kubelet/plugins/csi.ovirt.org/csi.sock]
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+            - {name: registration, mountPath: /registration}
+      volumes:
+        - name: socket
+          hostPath: {path: /var/lib/kubelet/plugins/csi.ovirt.org, type: DirectoryOrCreate}
+        - name: registration
+          hostPath: {path: /var/lib/kubelet/plugins_registry, type: Directory}
+        - name: kubelet
+          hostPath: {path: /var/lib/kubelet, type: Directory}
+        - name: dev
+          hostPath: {path: /dev}
+        - name: udev
+          hostPath: {path: /run/udev}

@@ -70,6 +70,22 @@ func (s *Store) TryVolume(ctx context.Context, row *Volume, now time.Time) error
 	return s.changeVolume(ctx, row, "tried_at")
 }
 
+// UntryVolume stores that the engine has not got the last request for the disk.
+func (s *Store) UntryVolume(ctx context.Context, row *Volume) error {
+	row.TriedAt = nil
+	return s.changeVolume(ctx, row, "tried_at")
+}
+
+// TouchVolume stores that somebody waits for a volume that is being made.
+func (s *Store) TouchVolume(ctx context.Context, row *Volume, now time.Time) error {
+	row.UpdatedAt = now
+	result := s.db.WithContext(ctx).Model(row).Where("state = ?", VolumeCreating).UpdateColumn("updated_at", now)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return result.Error
+}
+
 // SetVolumeMade stores that the engine has the disk.
 func (s *Store) SetVolumeMade(ctx context.Context, row *Volume) error {
 	row.Made = true

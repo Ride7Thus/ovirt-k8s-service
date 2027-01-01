@@ -59,6 +59,10 @@ type VnicProfile struct {
 	DataCenterID string
 }
 
+// parallel is how many requests the engine gets at once. It opens a connection to its database for each, up
+// to a hundred, and each of them needs memory: more requests make a small engine slower, not faster.
+const parallel = 10
+
 // New makes the client. address is the one of the engine, https://<host>/ovirt-engine.
 func New(address, username string, password secret.Text, web *http.Client) *Client {
 	c := &Client{base: strings.TrimRight(address, "/")}
@@ -70,6 +74,7 @@ func New(address, username string, password secret.Text, web *http.Client) *Clie
 	c.api = clients.Transport{
 		Service: Name, HTTP: web, Message: message,
 		Token: c.token, Refused: []int{http.StatusUnauthorized}, Authorize: Authorize,
+		Turns: make(chan struct{}, parallel),
 	}
 	return c
 }
@@ -194,6 +199,25 @@ func (c *Client) VM(ctx context.Context, id string) (VM, error) {
 	return vm, err
 }
 
+// HasSnapshots tells whether a VM has snapshots. The engine lets no disk go that is in one of them.
+func (c *Client) HasSnapshots(ctx context.Context, vm string) (bool, error) {
+	var answer struct {
+		List []struct {
+			// Type is "active" for the VM as it is
+			Type string `json:"snapshot_type"`
+		} `json:"snapshot"`
+	}
+	if err := c.get(ctx, "/vms/"+url.PathEscape(vm)+"/snapshots", &answer); err != nil {
+		return false, err
+	}
+	for _, s := range answer.List {
+		if s.Type != "active" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (c *Client) get(ctx context.Context, path string, out any) error {
 	return c.api.JSON(ctx, http.MethodGet, c.base+"/api"+path, nil, out)
 }
@@ -211,7 +235,11 @@ func message(body []byte) string {
 	}
 	if json.Unmarshal(body, &fault) != nil {
 		if page := errorPage.FindSubmatch(body); page != nil {
-			return html.UnescapeString(string(page[1]))
+			// its web server answers everything with 404 before the engine itself has started; the engine
+			// has no page for that, so this must not pass for an object that is gone
+			if text := html.UnescapeString(string(page[1])); !strings.HasPrefix(text, "404") {
+				return text
+			}
 		}
 		return ""
 	}

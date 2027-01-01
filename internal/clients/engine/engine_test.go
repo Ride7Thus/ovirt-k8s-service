@@ -1,7 +1,9 @@
 package engine_test
 
 import (
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -38,11 +40,12 @@ func TestRead(t *testing.T) {
 	if err != nil || len(domains) != 1 {
 		t.Fatalf("%+v, %v", domains, err)
 	}
-	if ids, err := client.TemplateDomains(t.Context(), id); err != nil || len(ids) != 1 || ids[0] != domains[0].ID {
-		t.Errorf("the disks of the template are in %v, %v", ids, err)
+	if disks, err := client.TemplateDisks(t.Context(), id); err != nil || len(disks.Domains) != 1 || disks.Domains[0] != domains[0].ID ||
+		disks.Largest != fake.TemplateDisk {
+		t.Errorf("the disks of the template: %+v, %v", disks, err)
 	}
-	if ids, err := client.TemplateDomains(t.Context(), uuid.NewString()); err != nil || len(ids) > 0 {
-		t.Errorf("the disks of no template: %v, %v", ids, err)
+	if disks, err := client.TemplateDisks(t.Context(), uuid.NewString()); err != nil || len(disks.Domains) > 0 || disks.Largest != 0 {
+		t.Errorf("the disks of no template: %+v, %v", disks, err)
 	}
 	id = server.AddVnicProfile("nodes", "k8s")
 	profile, err := client.VnicProfile(t.Context(), id)
@@ -51,6 +54,25 @@ func TestRead(t *testing.T) {
 	}
 	if _, err := client.Template(t.Context(), uuid.NewString()); !clients.IsNotFound(err) {
 		t.Errorf("no template: %v", err)
+	}
+}
+
+// The web server of the engine is there some seconds before the engine: nothing is gone then.
+func TestStartingEngine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/sso/") {
+			_, _ = w.Write([]byte(`{"access_token":"x"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("<html><head><title>Error</title></head><body>404 - Not Found</body></html>"))
+	}))
+	t.Cleanup(server.Close)
+	client := engine.New(server.URL, fake.Username, fake.Password, server.Client())
+	_, err := client.Disk(t.Context(), uuid.NewString())
+	var refusal *clients.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound || clients.IsNotFound(err) || clients.IsRefused(err) {
+		t.Errorf("%v", err)
 	}
 }
 

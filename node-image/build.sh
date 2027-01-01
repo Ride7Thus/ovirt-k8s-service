@@ -48,8 +48,11 @@ Description: Node agent of ovirt-k8s-service, for the image of the cluster VMs
 EOF
         dpkg-deb --root-owner-group -Zxz -b "$deb" "$work/seed/ovks-node.deb" >/dev/null ;;
 esac
-# the images of the CNI, by digest as in its manifests
-sed -n 's/^ *image: "\(.*\)"$/\1/p' internal/addons/cilium.yaml | sort -u > "$work/seed/images"
+# the images of the CNI and of the volumes, by digest as in their manifests
+{
+    sed -n 's/^ *image: "\(.*\)"$/\1/p' internal/addons/cilium.yaml internal/addons/volumes.yaml
+    sed -n 's/^const DriverImage = "\(.*\)"$/\1/p' internal/addons/volumes.go
+} | sort -u > "$work/seed/images"
 echo "instance-id: build" > "$work/seed/meta-data"
 cat > "$work/seed/user-data" <<'EOF'
 #cloud-config

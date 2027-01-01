@@ -1,0 +1,91 @@
+# Prometheus alert rules for ovirt-k8s-service, explained in docs/monitoring.md.
+# They expect the scrape job to be named "ovirt-k8s-service".
+groups:
+  - name: ovirt-k8s-service
+    rules:
+      - alert: OvirtKubernetesServiceDown
+        expr: up{job="ovirt-k8s-service"} == 0 or ovirt_k8s_service_database_up == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ovirt-k8s-service on {{ $labels.instance }} does not work"
+          description: "The service or its database does not answer. The clusters go on, but new nodes cannot join, and nothing is repaired or changed."
+
+      - alert: OvirtKubernetesServiceNoController
+        expr: max by (job) (ovirt_k8s_service_controller_active) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No ovirt-k8s-service works on the clusters"
+          description: "The API answers, but no instance holds the lease of the controller."
+
+      - alert: OvirtKubernetesServiceRequestErrors
+        expr: >-
+          sum by (job, instance, service)
+          (rate(ovirt_k8s_service_request_errors_total{reason=~"unanswered|401|403|5.."}[10m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Requests of ovirt-k8s-service to {{ $labels.service }} keep failing"
+          description: "See ovirt_k8s_service_request_errors_total by reason, and the log of the service."
+
+  - name: ovirt-k8s-service-clusters
+    rules:
+      - alert: OvirtKubernetesClusterFailed
+        expr: max by (cluster) (ovirt_k8s_service_cluster_status{status="FAILED"}) == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Kubernetes cluster {{ $labels.cluster }} could not be created"
+          description: "Its status in the UI, or GET /v1/clusters/<id>, tells why. Delete it and create it again."
+
+      - alert: OvirtKubernetesClusterUnhealthy
+        expr: max by (cluster) (ovirt_k8s_service_cluster_health_issues) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Kubernetes cluster {{ $labels.cluster }} has {{ $value }} issues"
+          description: "The health of the cluster in the UI, or GET /v1/clusters/<id>, tells which."
+
+      - alert: OvirtKubernetesUpdateSlow
+        expr: time() - max by (cluster) (ovirt_k8s_service_cluster_updating_since_timestamp_seconds) > 3600
+        labels:
+          severity: warning
+        annotations:
+          summary: "The control plane of {{ $labels.cluster }} has been changing for more than an hour"
+          description: "An upgrade or a restore normally takes some minutes. See the events of the cluster."
+
+      - alert: OvirtKubernetesNodesMissing
+        expr: >-
+          max by (cluster, node_group) (ovirt_k8s_service_node_group_nodes_ready)
+          < max by (cluster, node_group) (ovirt_k8s_service_node_group_nodes_desired)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The node group {{ $labels.node_group }} of {{ $labels.cluster }} has {{ $value }} ready nodes, too few"
+          description: "New nodes do not start or do not join. See the events of the cluster and the capacity of the oVirt cluster."
+
+      - alert: OvirtKubernetesBackupOld
+        expr: time() - max by (cluster) (ovirt_k8s_service_cluster_last_backup_timestamp_seconds) > 46800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The last backup of the cluster {{ $labels.cluster }} is {{ $value | humanizeDuration }} old"
+          description: "Two backups in a row are missing. The events of the cluster tell why."
+
+      - alert: OvirtKubernetesNoBackup
+        expr: >-
+          max by (cluster) (ovirt_k8s_service_cluster_info)
+          unless max by (cluster) (ovirt_k8s_service_cluster_last_backup_timestamp_seconds)
+        for: 13h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The cluster {{ $labels.cluster }} has never been backed up"
+          description: "The events of the cluster tell why."

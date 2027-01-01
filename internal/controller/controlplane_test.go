@@ -112,6 +112,31 @@ func TestControlPlaneIsReplaced(t *testing.T) {
 	f.empty(t)
 }
 
+// A control plane VM that is deleted before it starts Kubernetes must not stay among the nodes.
+func TestControlPlaneThatNeverStarted(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	master := f.master(t, f.id)
+	lost := &store.Node{
+		VMID: uuid.New(), ClusterID: f.id, Name: "prod-cp-lost", Role: openapi.NodeRoleControlPlane,
+		BootstrapState: openapi.NodeBootstrapStateIssued, BootstrapKeyHash: []byte("key"),
+	}
+	f.db.Insert(t, lost)
+	f.until(t, "it is forgotten", func() bool {
+		nodes, err := f.db.Nodes(t.Context(), f.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !slices.ContainsFunc(nodes, func(n store.Node) bool { return n.VMID == lost.VMID })
+	})
+	if message := f.event(t, "NodeDeleted"); !strings.Contains(message, lost.Name) {
+		t.Error(message)
+	}
+	if now := f.master(t, f.id); now != master {
+		t.Errorf("the control plane is %s, and was %s", now, master)
+	}
+}
+
 func TestUpgradeOfTheControlPlane(t *testing.T) {
 	t.Parallel()
 	f := startFarm(t)
@@ -142,6 +167,10 @@ func TestUpgradeOfTheControlPlane(t *testing.T) {
 	if issues := f.row(t, f.id).Issues; len(issues) > 0 {
 		t.Errorf("an upgrade is no problem: %+v", issues)
 	}
+	data := dataDiskID(f.id, f.row(t, f.id).DataGeneration)
+	f.engine.Snapshot(data, true)
+	f.until(t, "the snapshot is told", func() bool { return strings.Contains(text(f.row(t, f.id).StatusReason), "is in a snapshot") })
+	f.engine.Snapshot(data, false)
 	f.drive(t, f.id, openapi.ClusterStatusACTIVE)
 	f.whole(t, before)
 	row := f.row(t, f.id)

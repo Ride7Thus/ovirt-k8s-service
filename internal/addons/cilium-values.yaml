@@ -2,6 +2,9 @@
 # VXLAN: the traffic of the pods has the addresses of the nodes, so the port security of OVN lets
 # it through. The MTU comes from the interface of the node, less the header of VXLAN.
 kubeProxyReplacement: false
+# hostPort: without the replacement of kube-proxy Cilium leaves it to this plugin of the package kubernetes-cni
+cni:
+  chainingMode: portmap
 routingMode: tunnel
 tunnelProtocol: vxlan
 # the pod network of kubeadm: the manifests are the same for all clusters

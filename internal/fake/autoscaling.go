@@ -37,6 +37,8 @@ type Autoscaling struct {
 	server
 	// Profile is the id of the only cluster configuration profile
 	Profile uuid.UUID
+	// CPUMax and RAMMax are its limits for a group
+	CPUMax, RAMMax int
 
 	engine  *Engine
 	ovn     *OVN
@@ -51,8 +53,11 @@ type Autoscaling struct {
 	attachments []*autoscaling.LoadBalancerAttachment
 	refreshes   []*autoscaling.InstanceRefresh
 	instances   []*instance
-	launched    int
-	messages    []message
+	activities  []autoscaling.Activity
+	// fault is what the engine says to a new VM
+	fault    string
+	launched int
+	messages []message
 }
 
 type launchTemplate struct {
@@ -95,12 +100,13 @@ type message struct {
 // NewAutoscaling starts the service. It accepts the tokens of the engine and looks for the pools
 // in the provider.
 func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
-	a := &Autoscaling{Profile: uuid.New(), engine: engine, ovn: ovn, version: "2.1.1"}
+	a := &Autoscaling{Profile: uuid.New(), CPUMax: 256, RAMMax: 1024, engine: engine, ovn: ovn, version: "2.1.1"}
 	a.errorBody = func(_ string, _ int, message string) any { return object{"detail": message} }
 	a.start(t, "autoscaling", api{
 		contract: contracts.Autoscaling, zoneless: []string{"created_at", "updated_at"}, signedIn: a.signedIn, after: a.deliver,
 		handlers: map[string]handler{
-			"get_info": a.getInfo,
+			"get_info":            a.getInfo,
+			"get_cluster_profile": a.getClusterProfile,
 
 			"list_launch_templates":          a.listLaunchTemplates,
 			"create_launch_template":         a.createLaunchTemplate,
@@ -119,6 +125,7 @@ func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
 			"delete_group":         a.deleteGroup,
 			"set_desired_capacity": a.setDesiredCapacity,
 			"list_group_instances": a.listGroupInstances,
+			"list_activities":      a.listActivities,
 
 			"start_instance_refresh":  a.startInstanceRefresh,
 			"list_instance_refreshes": a.listInstanceRefreshes,
@@ -385,6 +392,28 @@ func (a *Autoscaling) updateNotificationTarget(r *request) (int, any) {
 
 // ---- Groups
 
+func (a *Autoscaling) getClusterProfile(r *request) (int, any) {
+	if idOf(r, "profile_id") != a.Profile {
+		return fail(http.StatusNotFound, "Cluster profile not found")
+	}
+	return http.StatusOK, a.profile()
+}
+
+func (a *Autoscaling) profile() autoscaling.ClusterProfile {
+	return autoscaling.ClusterProfile{ID: a.Profile, CPUMax: a.CPUMax, RAMMax: a.RAMMax, CreatedAt: a.databaseNow(), UpdatedAt: a.databaseNow()}
+}
+
+// clamp lowers the size of a group to what the profile allows, as the service does: without a word.
+func (a *Autoscaling) clamp(g *autoscaling.Group) {
+	t := a.template(g.LaunchTemplateID)
+	if t == nil {
+		return
+	}
+	if v := t.versions[len(t.versions)-1]; v.CPU != nil && v.MemoryGb != nil {
+		g.DesiredCapacity = min(g.DesiredCapacity, a.CPUMax / *v.CPU, a.RAMMax / *v.MemoryGb)
+	}
+}
+
 func (a *Autoscaling) group(r *request) *autoscaling.Group {
 	id := idOf(r, "group_id")
 	return find(a.groups, func(g *autoscaling.Group) bool { return g.ID == id })
@@ -494,6 +523,44 @@ func (a *Autoscaling) setDesiredCapacity(r *request) (int, any) {
 	}
 	*g = changed
 	return http.StatusOK, g
+}
+
+func (a *Autoscaling) listActivities(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil {
+		limit = 100
+	}
+	list := []autoscaling.Activity{}
+	for _, x := range slices.Backward(a.activities) {
+		if x.AutoscalingGroupID == g.ID && len(list) < limit {
+			list = append(list, x)
+		}
+	}
+	return http.StatusOK, list
+}
+
+// Refuse lets the engine refuse all new VMs, until fault is "".
+func (a *Autoscaling) Refuse(fault string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.fault = fault
+}
+
+// started writes down how the start of a VM ended.
+func (a *Autoscaling) started(g *autoscaling.Group, fault string) {
+	x := autoscaling.Activity{
+		ID: uuid.New(), AutoscalingGroupID: g.ID, Activity: autoscaling.ActivityActivityLaunch,
+		Description: "Launching a new VM", Status: autoscaling.ActivityStatusInProgress, StartedAt: a.now(),
+	}
+	if fault != "" {
+		message := `Fault reason is "Operation Failed". Fault detail is "` + fault + `". HTTP response code is 409.`
+		x.Status, x.StatusMessage = autoscaling.ActivityStatusFailed, &message
+	}
+	a.activities = append(a.activities, x)
 }
 
 func (a *Autoscaling) listGroupInstances(r *request) (int, any) {
@@ -869,6 +936,7 @@ func (a *Autoscaling) pass(g *autoscaling.Group) {
 		a.step(g, i)
 	}
 	a.refresh(g)
+	a.clamp(g)
 	want := g.DesiredCapacity
 	var staying []*instance
 	for _, i := range a.of(g) {
@@ -905,6 +973,11 @@ func (a *Autoscaling) dissolve(g *autoscaling.Group) {
 
 func (a *Autoscaling) launch(g *autoscaling.Group) {
 	if t := a.template(g.LaunchTemplateID); t != nil && !a.engine.hasTemplate(t.versions[len(t.versions)-1].TemplateID.String()) {
+		a.started(g, "Entity not found: GetVmTemplate")
+		return
+	}
+	a.started(g, a.fault)
+	if a.fault != "" {
 		return
 	}
 	a.launched++
@@ -941,6 +1014,12 @@ func (a *Autoscaling) terminate(g *autoscaling.Group, i *instance) {
 }
 
 func (a *Autoscaling) remove(i *instance) {
+	a.engine.mu.Lock()
+	held := a.engine.held(i.InstanceID.String())
+	a.engine.mu.Unlock()
+	if held {
+		return // it cannot detach the disk, and tries again
+	}
 	a.instances = slices.DeleteFunc(a.instances, func(x *instance) bool { return x == i })
 	a.ovn.unplug(i.InstanceID.String())
 	a.engine.Remove(i.InstanceID.String())
@@ -1132,6 +1211,15 @@ func (a *Autoscaling) SetUnhealthy(vm uuid.UUID) {
 	if i := find(a.instances, func(i *instance) bool { return i.InstanceID == vm }); i != nil {
 		how := autoscaling.InstanceTerminationRequested("drain")
 		i.TerminationRequested = &how
+	}
+}
+
+// SetHealth is what the health check says about an instance. Nothing is done about it.
+func (a *Autoscaling) SetHealth(vm uuid.UUID, status autoscaling.InstanceHealthStatus) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if i := find(a.instances, func(i *instance) bool { return i.InstanceID == vm }); i != nil {
+		i.HealthStatus = &status
 	}
 }
 

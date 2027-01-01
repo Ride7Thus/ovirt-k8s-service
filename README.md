@@ -56,8 +56,9 @@ curl --cacert /etc/pki/ovirt-engine/apache-ca.pem https://$(hostname -f)/ovirt-k
 ```
 
 Then make a cluster configuration profile in ovirt-autoscaling for the groups of this service
-(`POST /v2/cluster-profiles`, its limit counts for each group) and set
-`[AUTOSCALING] cluster-configuration-profile-id`.
+(`POST /v2/cluster-profiles`) and set `[AUTOSCALING] cluster-configuration-profile-id`. Its limit counts for each
+group: this service refuses groups that are larger. **Never make the limit smaller than a control plane VM:**
+ovirt-autoscaling would delete it. Its data disk stays, but the cluster is down until the limit is larger again.
 
 The nodes need a template with their image (`make node-image`: Rocky Linux 9, Debian 13 or Ubuntu with containerd, the
 kubelet, kubeadm and all container images a cluster starts with; its `.json` lists the packages and
@@ -189,6 +190,42 @@ memory and 50 GB of disk beside its workers. This version of the service makes n
 
 Everything else is the same: node groups, autoscaling, persistent volumes, upgrades.
 
+## Network of the pods
+
+Every cluster comes with Cilium, beside kube-proxy; the pods of different nodes talk through VXLAN. `hostPort`,
+`NetworkPolicy` and the policies of Cilium, by HTTP and by the names of other hosts too, work. Policies that
+open TLS connections (`terminatingTLS`, `originatingTLS`) do not: such connections get the answer 503.
+
+## Persistent volumes
+
+Name the storage domains the clusters may use, and restart the service:
+
+```ini
+[VOLUMES]
+storage-domains = nfs-1, san-2
+```
+
+Every cluster then gets [ovirt-csi-driver](https://github.com/Ride7Thus/ovirt-csi-driver) and the StorageClass
+`ovirt`, those that exist too. A PersistentVolumeClaim becomes a disk of oVirt, which follows its pod from node
+to node and can be made larger while it is used. The cluster has no account of oVirt: the driver asks this
+service, which gives a cluster only its own disks and attaches them only to its own VMs.
+
+- The StorageClass is yours: change or delete it, or add others with the provisioner `csi.ovirt.org`. The service
+  makes it once. Parameters: `storageDomainName` or `diskProfileName`, `thinProvisioning` (`true` by default) and
+  `csi.storage.k8s.io/fstype` (`ext4` or `xfs`). Without a storage domain it is the one with the most free space.
+- A volume can be used by one node at a time (`ReadWriteOnce`), and a node can have 128 of them.
+- The engine gets at most 10 requests of this service at once, 5 of them for volumes: many new volumes take their
+  time, about a minute for 40.
+- When a node is lost or its VM is down, its pods start on another node with their volumes as soon as the engine
+  says the VM is down, usually within two minutes. While the engine cannot reach the host, the volumes stay where
+  they are: the VM may still be writing.
+- A snapshot of a node's VM holds its volumes: they cannot move until the snapshot is deleted. `events` tells so
+  (`VolumeNotDetached`).
+- A cluster with volumes is only deleted when you ask for the deletion of its volumes too.
+- With an empty `storage-domains` no new volumes can be made; clusters keep the driver and the volumes they have.
+- The images of the driver are in the node images. Older node images download them from `ghcr.io` and
+  `registry.k8s.io`; `driver-image` names the driver in a registry of your own.
+
 ## Control plane: its data, and upgrades
 
 The data of a cluster (etcd) is on a disk of its own, `ovks-<id>-data`, 10 GiB in the storage domain
@@ -239,8 +276,25 @@ or an upgrade has gone wrong:
   old state again: they start pods that were deleted since, and stop ones that came since.
 - Workers that joined after the backup are replaced. Node groups with a newer version than the backup are
   in the way: delete them first.
-- Disks of persistent volumes made since stay in oVirt, but the cluster does not know them. Volumes deleted
-  since are gone, though the cluster has their objects again.
+- Disks of persistent volumes made since stay in oVirt, but the cluster does not know them (see below). Volumes
+  deleted since are gone, though the cluster has their objects again.
+
+The name of such a disk in oVirt is `ovks-<first 8 characters of the cluster id>-pvc-…`. The cluster gets it back, with
+its data, by a volume with the id of the disk, and a claim with `volumeName: back`:
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: back}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ovirt
+  csi: {driver: csi.ovirt.org, volumeHandle: <id of the disk>, fsType: ext4}
+```
+
+With `persistentVolumeReclaimPolicy: Delete` the disk goes when the claim is deleted.
 
 To keep the backups somewhere else, copy the directory. The service needs its files, its database and
 `secret.key` together.
@@ -278,6 +332,12 @@ Events wait in the database while the engine does not answer, for up to a week. 
 time it got them; one that comes late has its own time in the text. The user of the service needs the
 permit "Inject external events"; SuperUser has it.
 
+## Monitoring
+
+`GET /metrics` has metrics for Prometheus: the state, the nodes and the backups of the clusters, and the
+requests to the engine and the other services. [docs/monitoring.md](docs/monitoring.md) lists them, with
+rules for alerts. It is open unless `metrics-token` is set.
+
 ## Configuration
 
 `/etc/ovirt-k8s-service/ovirt-k8s-service.conf` and `conf.d/*.conf`; a variable
@@ -290,6 +350,7 @@ written at every start.
 | `API` | `host`, `port` | `127.0.0.1`, `8096` | where the API listens, behind the engine's Apache at `/ovirt-k8s-service-api/` |
 | | `public-url` | `https://<host of the engine>/ovirt-k8s-service-api` | the address for the nodes and for ovirt-autoscaling |
 | | `public-ca-file` | `/etc/pki/ovirt-engine/apache-ca.pem` | its certificate authorities; the nodes trust no others |
+| | `metrics-token` | | `GET /metrics` asks for this bearer token; without it that is open |
 | `AUTH` | `admin-role-id` | `00000000-0000-0000-0000-000000000001` | the role of the engine a user must have: SuperUser |
 | | `admin-role-scope` | `system` | `system`: on the whole system; `any`: on any object |
 | | `token-cache-seconds` | `60` | how long a user is let in without asking the engine again, 0..3600 |
@@ -312,7 +373,8 @@ written at every start.
 | `BACKUPS` | `directory` | `/var/lib/ovirt-k8s-service/backups` | see [below](#another-directory-for-the-backups) for another one |
 | | `every` | `21600` | seconds between two backups of a cluster, 600..604800; 0: none |
 | | `keep` | `12` | how many of each cluster are kept, 1..1000 |
-| `VOLUMES` | `storage-domains` | | the storage domains of the engine for the persistent volumes of the clusters, separated by commas; without them no volumes can be made |
+| `VOLUMES` | `storage-domains` | | the storage domains of the engine for the persistent volumes of the clusters, separated by commas; without them no volumes can be made. See [Persistent volumes](#persistent-volumes) |
+| | `driver-image` | `ghcr.io/ride7thus/ovirt-csi-driver:0.2.0` | the container image of ovirt-csi-driver |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
 
 The service starts without its neighbours; `GET /v1/info` tells which of them it can use.

@@ -6,8 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -16,10 +16,11 @@ import (
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/metrics"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/validation"
-	"github.com/Ride7Thus/ovirt-k8s-service/internal/version"
 )
 
 // maxBody is far more than any request of the contract needs.
@@ -71,6 +72,11 @@ type Neighbours interface {
 	CheckNodeGroup(ctx context.Context, cluster *store.Cluster, group *store.NodeGroup) error
 	// CheckTemplate tells whether VMs can be made from a template, as validation.Errors
 	CheckTemplate(ctx context.Context, id uuid.UUID) error
+	// CheckDisk tells whether a VM made from a template can have a disk of that size, as
+	// validation.Errors for the field
+	CheckDisk(ctx context.Context, field string, template uuid.UUID, gigabytes int32) error
+	// CheckRoom tells whether a group can have that many VMs of a size, as validation.Errors
+	CheckRoom(ctx context.Context, fields neighbours.MachineFields, cpu, gigabytes, number int32) error
 }
 
 // Options is what the API works with.
@@ -78,6 +84,8 @@ type Options struct {
 	Logger *logrus.Logger
 	// Started is when the service started
 	Started time.Time
+	// Metrics answers GET /metrics; nil: there are none
+	Metrics http.Handler
 	// ControllerActive tells whether an instance of the service has the active controller
 	ControllerActive func(context.Context) (bool, error)
 	// Clusters is where the clusters are kept
@@ -124,8 +132,13 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Detail }
 
+// parallelVolumes is how many requests for volumes are answered at once, of all clusters: they must not
+// take all turns at the engine from the clusters themselves.
+const parallelVolumes = 5
+
 type api struct {
 	Options
+	volumes chan struct{}
 }
 
 // New returns the handler of all paths.
@@ -134,7 +147,7 @@ func New(options Options) (http.Handler, error) {
 }
 
 func newHandler(options Options, server openapi.StrictServerInterface) (http.Handler, error) {
-	a := &api{Options: options}
+	a := &api{Options: options, volumes: make(chan struct{}, parallelVolumes)}
 	operations, err := operations()
 	if err != nil {
 		return nil, err
@@ -152,16 +165,9 @@ func newHandler(options Options, server openapi.StrictServerInterface) (http.Han
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		a.writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		_, _ = fmt.Fprintf(w, `# HELP ovirt_k8s_service_build_info Version of the service.
-# TYPE ovirt_k8s_service_build_info gauge
-ovirt_k8s_service_build_info{version=%q,commit=%q} 1
-# HELP ovirt_k8s_service_start_time_seconds When the service started, Unix time.
-# TYPE ovirt_k8s_service_start_time_seconds gauge
-ovirt_k8s_service_start_time_seconds %d
-`, version.Version, version.Commit, options.Started.Unix())
-	})
+	if options.Metrics != nil {
+		mux.Handle("GET /metrics", options.Metrics)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, &Error{Status: http.StatusNotFound, Detail: "Not found"})
 	})
@@ -182,6 +188,16 @@ func (a *api) guard(op operation, next http.Handler) http.Handler {
 		if err != nil {
 			a.writeError(w, r, err)
 			return
+		}
+		if strings.HasPrefix(op.route.Path, "/csi/") {
+			select {
+			case a.volumes <- struct{}{}:
+				defer func() { <-a.volumes }()
+			case <-r.Context().Done():
+				// the driver does not wait any longer, and asks again
+				a.writeError(w, r, &Error{Status: http.StatusServiceUnavailable, Detail: "Too many volumes are being changed"})
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -222,6 +238,9 @@ func (a *api) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		a.writeJSON(w, http.StatusUnprocessableEntity, openapi.Error{Detail: invalid.Error(), Errors: &fields})
 	case errors.As(err, &tooLarge):
 		a.writeJSON(w, http.StatusRequestEntityTooLarge, openapi.Error{Detail: "The request is too large"})
+	case store.IsUnavailable(err):
+		a.Logger.WithError(err).WithFields(logrus.Fields{"method": r.Method, "path": r.URL.Path}).Warn("the database does not serve")
+		a.writeJSON(w, http.StatusServiceUnavailable, openapi.Error{Detail: "The database of the service is not available"})
 	case clients.Describe(err) != "":
 		a.Logger.WithError(err).WithFields(logrus.Fields{"method": r.Method, "path": r.URL.Path}).Warn("a service has failed")
 		a.writeJSON(w, http.StatusBadGateway, openapi.Error{Detail: clients.Describe(err)})
@@ -257,13 +276,15 @@ func logRequests(logger *logrus.Logger, next http.Handler) http.Handler {
 		start := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(recorder, r)
+		took := time.Since(start)
+		metrics.Answer(r.Method, recorder.status, took)
 		level := logrus.InfoLevel
 		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
 			level = logrus.DebugLevel
 		}
 		logger.WithFields(logrus.Fields{
 			"method": r.Method, "path": r.URL.Path,
-			"status": recorder.status, "duration_ms": time.Since(start).Milliseconds(),
+			"status": recorder.status, "duration_ms": took.Milliseconds(),
 		}).Log(level, "request")
 	})
 }

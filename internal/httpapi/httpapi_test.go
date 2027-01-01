@@ -10,17 +10,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/metrics"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
 )
 
@@ -132,6 +137,12 @@ func (stub) CheckNodeGroup(context.Context, *store.Cluster, *store.NodeGroup) er
 
 func (stub) CheckTemplate(context.Context, uuid.UUID) error { return nil }
 
+func (stub) CheckDisk(context.Context, string, uuid.UUID, int32) error { return nil }
+
+func (stub) CheckRoom(context.Context, neighbours.MachineFields, int32, int32, int32) error {
+	return nil
+}
+
 func newTest(t *testing.T, logs io.Writer, authenticators map[string]Authenticator, s openapi.StrictServerInterface) http.Handler {
 	t.Helper()
 	logger, err := logging.New(logs, "debug")
@@ -140,6 +151,7 @@ func newTest(t *testing.T, logs io.Writer, authenticators map[string]Authenticat
 	}
 	handler, err := newHandler(Options{
 		Logger: logger, Started: time.Unix(1700000000, 0), Authenticators: authenticators,
+		Metrics: metrics.Handler(nil, time.Unix(1700000000, 0), secret.Text{}, logger),
 	}, s)
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +179,7 @@ func TestPaths(t *testing.T) {
 	}{
 		{"/healthz", http.StatusOK, `"status":"ok"`},
 		{"/v1/info", http.StatusOK, `"version":"0.0.0"`},
-		{"/metrics", http.StatusOK, "ovirt_k8s_service_start_time_seconds 1700000000"},
+		{"/metrics", http.StatusOK, "ovirt_k8s_service_start_time_seconds 1.7e+09"},
 		{"/v1/nothing?token=hidden", http.StatusNotFound, `"detail"`},
 	} {
 		answer := call(t, handler, http.MethodGet, c.path, "")
@@ -578,3 +590,82 @@ func TestBodyLimitAndType(t *testing.T) {
 
 // A public key made for this test; its private key was not kept.
 const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f test"
+
+// The volumes leave turns at the engine to everybody else.
+func TestVolumesWait(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		now  atomic.Int32
+		most int32
+	)
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		n := now.Add(1)
+		defer now.Add(-1)
+		mu.Lock()
+		most = max(most, n)
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	})
+	all, err := operations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &api{Options: Options{Logger: logging.Discard()}, volumes: make(chan struct{}, parallelVolumes)}
+	for _, op := range all {
+		if op.route.Operation.OperationID != "getVolume" {
+			continue
+		}
+		op.security = nil
+		guarded := a.guard(op, next)
+		ask := func(ctx context.Context) int {
+			path := strings.NewReplacer("{cluster_id}", uuid.NewString(), "{volume_id}", uuid.NewString()).Replace(op.route.Path)
+			w := httptest.NewRecorder()
+			mux := http.NewServeMux()
+			mux.Handle(op.route.Method+" "+op.route.Path, guarded)
+			mux.ServeHTTP(w, httptest.NewRequestWithContext(ctx, op.route.Method, path, nil))
+			return w.Code
+		}
+		var wait sync.WaitGroup
+		for range 30 {
+			wait.Go(func() {
+				if status := ask(t.Context()); status != http.StatusOK {
+					t.Errorf("%d", status)
+				}
+			})
+		}
+		wait.Wait()
+		if n := most; n != parallelVolumes {
+			t.Errorf("%d at once", n)
+		}
+		for range parallelVolumes {
+			a.volumes <- struct{}{}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		if status := ask(ctx); status != http.StatusServiceUnavailable {
+			t.Errorf("no turn: %d", status)
+		}
+		return
+	}
+	t.Fatal("the contract has no getVolume")
+}
+
+// It is not a fault of this service, and passes.
+func TestNoDatabase(t *testing.T) {
+	_, err := pgconn.Connect(t.Context(), "postgres://nobody@127.0.0.1:1/none?connect_timeout=1")
+	a := &api{Options: Options{Logger: logging.Discard()}}
+	for name, c := range map[string]struct {
+		err  error
+		want int
+	}{
+		"not reachable": {fmt.Errorf("the clusters: %w", err), http.StatusServiceUnavailable},
+		"stopped":       {&pgconn.PgError{Code: "57P01"}, http.StatusServiceUnavailable},
+		"a wrong query": {&pgconn.PgError{Code: "42601"}, http.StatusInternalServerError},
+	} {
+		w := httptest.NewRecorder()
+		a.writeError(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/clusters", nil), c.err)
+		if w.Code != c.want {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+}

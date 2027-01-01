@@ -33,6 +33,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/enginelog"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/httpapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/metrics"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/seal"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
@@ -108,9 +109,11 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	database.ThinClusterMax = cfg.Nodes.ThinClusterMax
 	database.BackUpFirst = cfg.Backups.Every > 0
 	copies := backups.New(database, cfg.Backups, logger)
+	started := time.Now()
 	options := httpapi.Options{
 		Backups: copies,
-		Logger:  logger, Started: time.Now(), ControllerActive: database.ControllerActive,
+		Logger:  logger, Started: started, ControllerActive: database.ControllerActive,
+		Metrics:  metrics.Handler(database, started, cfg.API.MetricsToken, logger),
 		Clusters: database, ThinClusterMax: cfg.Nodes.ThinClusterMax, Neighbours: services,
 		Authenticators: map[string]httpapi.Authenticator{
 			"instanceToken": httpapi.InstanceToken,
@@ -165,7 +168,7 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	}
 	if services.Autoscaling != nil && services.Engine != nil && services.OVN != nil {
 		clusters := controller.New(database, services.Autoscaling, services.Engine, services.OVN,
-			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes}, logger)
+			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes, Volumes: cfg.Volumes}, logger)
 		clusters.Backups = copies
 		work = append(work, clusters.Run, copies.Run,
 			autoscaler.New(database, services.Autoscaling, autoscaler.Settings(cfg.Autoscaler), logger).Run)

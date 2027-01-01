@@ -97,6 +97,12 @@ func TestVolumesOfAVMThatIsDown(t *testing.T) {
 	f.engine.Forget()
 	f.engine.SetVMStatus(vm.String(), "down")
 	f.autoscaling.SetUnhealthy(vm)
+	f.until(t, "one volume is held", func() bool { return f.event(t, "VolumeNotDetached") != "" })
+	f.round(t)
+	if !f.autoscaling.Exists(vm) {
+		t.Error("the VM is gone with a snapshot")
+	}
+	f.engine.Snapshot(held, false)
 	f.until(t, "it is replaced", func() bool { return !f.autoscaling.Exists(vm) })
 	if n := len(slices.DeleteFunc(f.engine.Changes(), func(c string) bool { return c != "deleteDiskAttachment" })); n < 2 {
 		t.Errorf("%d volumes were detached before the VM was let go", n)

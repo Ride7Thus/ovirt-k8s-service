@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/addons"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
@@ -88,13 +90,18 @@ func (p *pass) controlPlaneInit(ctx context.Context) error {
 		}
 	}
 	if first == nil {
-		return p.nobody(instances)
+		return p.nobody(ctx, instances)
 	}
 	vm, there := instances[first.VMID]
 	switch {
 	case !there:
-		return waitFor("The VM of %s was deleted; another one takes its place", first.Name)
+		return p.noVM(ctx, instances, "The VM of "+first.Name+" was deleted; another one takes its place")
 	case leaving(vm):
+		// only to tell it: without an answer it may as well take a little longer
+		if held, err := p.Engine.HasSnapshots(ctx, first.VMID.String()); err == nil && held {
+			return waitFor("The VM of %s cannot be deleted: its disk with the data of the cluster is in a snapshot. "+
+				"Delete the snapshots of this VM in oVirt", first.Name)
+		}
 		return waitFor("The VM of %s is being deleted; another one takes its place", first.Name)
 	case first.BootstrapState == openapi.NodeBootstrapStateFailed:
 		if waiting(vm) {
@@ -123,15 +130,79 @@ func cmp(value, otherwise string) string {
 	return value
 }
 
-// nobody tells why no VM has asked for its configuration.
-func (p *pass) nobody(instances map[uuid.UUID]autoscaling.Instance) error {
-	for _, vm := range instances {
-		if p.ages.of(vm.InstanceID, p.now()) > silence {
-			return waitFor("The VM %s runs for more than %d minutes and has not asked for its configuration. "+
-				"The network of the nodes must let them reach %s", vm.InstanceID, int(silence.Minutes()), p.Settings.API.PublicURL)
-		}
+// refusals is how many VMs in a row the engine must refuse before that is told: the next one may do.
+const refusals = 3
+
+// engineFault finds what the engine says in a message of ovirt-autoscaling.
+var engineFault = regexp.MustCompile(`Fault detail is "\[?(.+?)\]?"`)
+
+// refused tells why a group gets no VMs, "" when it does. ovirt-autoscaling tries again and again.
+func (p *pass) refused(ctx context.Context, group, template uuid.UUID, whose string) (string, error) {
+	last, err := p.Autoscaling.Activities(ctx, group, 10*refusals)
+	if err != nil {
+		return "", notFoundIsFine(err)
 	}
-	return waitFor("The first VM is being created")
+	last = slices.DeleteFunc(last, func(a autoscaling.Activity) bool { return a.Activity != autoscaling.ActivityActivityLaunch })
+	if len(last) < refusals {
+		return "", nil
+	}
+	fault := ""
+	for _, a := range last[:refusals] {
+		found := engineFault.FindStringSubmatch(text(a.StatusMessage))
+		if a.Status != autoscaling.ActivityStatusFailed || found == nil {
+			return "", nil
+		}
+		fault = cmp(fault, found[1])
+	}
+	if _, err := p.Engine.Template(ctx, template.String()); clients.IsNotFound(err) {
+		return "The template of the " + whose + " is not in the engine any more: upgrade the " + whose + " to the image in the catalog", nil
+	}
+	return "The engine makes no VM: " + fault, nil
+}
+
+// noVM waits for a VM of the control plane, and tells when the engine makes none.
+func (p *pass) noVM(ctx context.Context, instances map[uuid.UUID]autoscaling.Instance, otherwise string) error {
+	if len(instances) > 0 || p.cluster.TemplateID == nil {
+		return waitFor("%s", otherwise)
+	}
+	id, err := p.external(store.ResourceAutoscalingGroup)
+	if err != nil {
+		return err
+	}
+	group, err := uuid.Parse(id)
+	if err != nil {
+		return err
+	}
+	reason, err := p.refused(ctx, group, *p.cluster.TemplateID, "control plane")
+	if err != nil {
+		return err
+	}
+	return waitFor("%s", cmp(reason, otherwise))
+}
+
+// nobody tells why no VM has asked for its configuration.
+func (p *pass) nobody(ctx context.Context, instances map[uuid.UUID]autoscaling.Instance) error {
+	for _, vm := range instances {
+		if p.ages.of(vm.InstanceID, p.now()) <= silence {
+			continue
+		}
+		id := vm.InstanceID.String()
+		name := id
+		if machine, err := p.Engine.VM(ctx, id); err == nil {
+			name = machine.Name
+		}
+		reason := fmt.Sprintf("The VM %s runs for more than %d minutes and has not asked for its configuration. "+
+			"The network of the nodes must let them reach %s", name, int(silence.Minutes()), p.Settings.API.PublicURL)
+		if p.ages.of(uuid.NewSHA1(vm.InstanceID, []byte("silent")), p.now()) == 0 {
+			if err := p.Store.AddEvent(ctx, store.Event{
+				ClusterID: p.cluster.ID, Type: openapi.EventTypeWarning, Reason: "NodeSilent", ResourceID: &id, Message: reason,
+			}); err != nil {
+				return err
+			}
+		}
+		return waitFor("%s", reason)
+	}
+	return p.noVM(ctx, instances, "The first VM is being created")
 }
 
 func (p *pass) connect(ctx context.Context) (Kubernetes, error) {
@@ -358,9 +429,13 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 		if moved {
 			p.log.Info("CoreDNS moves from the control plane to the workers")
 		}
-		errs = append(errs, err)
+		errs = append(errs, err, p.driver(ctx, api))
 	}
+	more, err := p.volumes().Sweep(ctx, p.cluster.ID)
+	p.busy = p.busy || more
+	errs = append(errs, err)
 	if p.cluster.Status == openapi.ClusterStatusUPDATING {
+		p.setDriver("")
 		err = p.upgrade(ctx, api, waits)
 	} else {
 		_, _, err = p.refresh(ctx, p.controlPlane())

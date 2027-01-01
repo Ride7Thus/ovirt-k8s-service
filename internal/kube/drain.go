@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -20,6 +21,10 @@ import (
 // lost is how long after its end a pod counts as gone on a node that does not answer: its kubelet
 // will not confirm it.
 const lost = time.Minute
+
+// stuck is how long the volumes of a dead node have for being detached. Some seconds are enough, once
+// Kubernetes takes the node for not ready.
+const stuck = 5 * time.Minute
 
 // NodeSettings are the labels and taints of a node group.
 type NodeSettings struct {
@@ -145,6 +150,41 @@ func stays(pod *corev1.Pod) bool {
 	}
 	owner := metav1.GetControllerOf(pod)
 	return owner != nil && owner.Kind == "DaemonSet"
+}
+
+// RemoveDeadNode takes a node out whose VM is off for good or not there any more, and tells whether
+// that is done; call it again until it is. Kubernetes would wait 6 minutes before it uses the volumes
+// of a node elsewhere that has just vanished. The taint tells it that nobody writes to them.
+func (c *Cluster) RemoveDeadNode(ctx context.Context, name string) (bool, error) {
+	node, err := c.api.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("the node %s: %w", name, err)
+	}
+	attachments, err := c.api.StorageV1().VolumeAttachments().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, fmt.Errorf("the volumes of the node %s: %w", name, err)
+	}
+	attached := slices.ContainsFunc(attachments.Items, func(a storagev1.VolumeAttachment) bool { return a.Spec.NodeName == name })
+	i := slices.IndexFunc(node.Spec.Taints, func(t corev1.Taint) bool { return t.Key == corev1.TaintNodeOutOfService })
+	switch {
+	case !attached:
+		return true, c.DeleteNode(ctx, name)
+	case i < 0:
+		return false, c.patchNode(ctx, name, map[string]any{
+			// the list is replaced as a whole: not if somebody has changed it meanwhile
+			"metadata": map[string]any{"resourceVersion": node.ResourceVersion},
+			"spec": map[string]any{"taints": append(node.Spec.Taints, corev1.Taint{
+				Key: corev1.TaintNodeOutOfService, Value: "nodeshutdown", Effect: corev1.TaintEffectNoExecute, TimeAdded: new(metav1.Now()),
+			})},
+		})
+	case node.Spec.Taints[i].TimeAdded != nil && time.Since(node.Spec.Taints[i].TimeAdded.Time) > stuck:
+		// what holds the volume is not the node
+		return true, c.DeleteNode(ctx, name)
+	}
+	return false, nil
 }
 
 // DeleteNode deletes the object of a node. It is no error when there is none.

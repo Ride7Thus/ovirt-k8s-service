@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,6 +149,32 @@ while :; do sleep 0.05; done
 	}
 	if len(files) != 3 {
 		t.Errorf("%v", files)
+	}
+}
+
+// The API of a cluster is away while its control plane is replaced: that is not told, however long it takes.
+func TestAPIAway(t *testing.T) {
+	t.Parallel()
+	m := &memory{}
+	cluster := m.addCluster("https://a:6443")
+	if _, err := pki.Ensure(t.Context(), m, cluster); err != nil {
+		t.Fatal(err)
+	}
+	m.addGroup(cluster, store.NodeGroup{Name: "g", MaxSize: 1})
+	started := filepath.Join(t.TempDir(), "started")
+	r, _ := program(t, m, "echo x >> "+started+"\nexec sleep 60\n")
+	var asked atomic.Int32
+	r.allow = func(context.Context, string, *pki.Bundle) error {
+		if asked.Add(1) <= 2*tellAfter {
+			return &awayError{errors.New("connection refused")}
+		}
+		return nil
+	}
+	stop := startRunner(t, r)
+	until(t, "it runs", 20*time.Second, func() bool { return len(lines(started)) == 1 })
+	stop()
+	if len(m.events) != 0 {
+		t.Errorf("%+v", m.events)
 	}
 }
 

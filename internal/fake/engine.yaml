@@ -353,6 +353,28 @@ paths:
           description: Done
           content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
         default: {$ref: '#/components/responses/Fault'}
+  /api/vms/{id}/snapshots:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: listSnapshots
+      responses:
+        '200':
+          description: The snapshots of the VM, the VM as it is among them
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  snapshot:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, snapshot_type]
+                      properties:
+                        id: {type: string}
+                        snapshot_type: {type: string}
+                        description: {type: string}
+        default: {$ref: '#/components/responses/Fault'}
   /api/vms/{id}/diskattachments:
     parameters: [{$ref: '#/components/parameters/Id'}]
     get:

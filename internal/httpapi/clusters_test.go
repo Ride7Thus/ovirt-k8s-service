@@ -164,6 +164,8 @@ func TestClusters(t *testing.T) {
 	contains(t, s.send(t, 422, post, clustersPath, body), "is deprecated")
 	s.send(t, 200, patch, versions+"/1.37", `{"status":"available"}`)
 	contains(t, s.send(t, 422, post, clustersPath, strings.Replace(body, subnet, uuid.NewString(), 1)), `"field":"network.subnet_id"`)
+	contains(t, s.send(t, 422, post, clustersPath, strings.Replace(body, `"tags":`, `"control_plane":{"disk_size_gb":9},"tags":`, 1)),
+		`"field":"control_plane.disk_size_gb"`, "must be at least 10")
 
 	var c openapi.Cluster
 	if err := json.Unmarshal([]byte(s.send(t, 201, post, clustersPath, body)), &c); err != nil {

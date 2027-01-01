@@ -282,6 +282,53 @@ func TestOperatingSystemOfAGroup(t *testing.T) {
 	}
 }
 
+// Back to the image of before while the nodes are being replaced: some have it still, and the
+// replacement goes on. The group is not ready before that ends.
+func TestUpgradeAndBack(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	former := f.now(t, g.ID).TemplateID
+	to := func(template uuid.UUID, patch string) {
+		t.Helper()
+		if err := f.db.PutVersionImage(t.Context(), &store.KubernetesVersionImage{Version: "1.37", OS: "rocky-9", Patch: patch, TemplateID: template}, admin); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.UpgradeNodeGroup(t.Context(), g.ID, admin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refreshes := func() []autoscaling.InstanceRefresh {
+		groups, err := f.groups.Groups(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(groups, func(g autoscaling.Group) bool { return strings.HasSuffix(g.Name, "-ng-default") })
+		list, err := f.groups.InstanceRefreshes(t.Context(), groups[i].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	to(uuid.MustParse(f.engine.AddTemplate("newer")), "1.37.5")
+	f.until(t, "being replaced", func() bool { return len(refreshes()) == 1 })
+	to(former, "1.37.4")
+	f.until(t, "active", func() bool {
+		if f.now(t, g.ID).Status != openapi.NodeGroupStatusACTIVE {
+			return false
+		}
+		for _, r := range refreshes() {
+			if r.Status == autoscaling.InstanceRefreshStatusInProgress {
+				t.Fatal("active, and its nodes are being replaced")
+			}
+		}
+		return true
+	})
+	f.active(t, g.ID)
+	f.quiet(t, f.id)
+}
+
 // The nodes keep their image until a user wants the new one; then all are replaced, none of the
 // control plane is.
 func TestUpgradeOfAGroup(t *testing.T) {
@@ -562,6 +609,77 @@ func TestDrainTakesLong(t *testing.T) {
 	}
 }
 
+// The node of a dead VM stays until Kubernetes has let go of its volumes.
+func TestDeadNodeWithVolumes(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	hold := func(vm uuid.UUID, holds bool) (name string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		name = f.api.workers[vm]
+		f.api.holds[name], f.api.asked = holds, nil
+		return name
+	}
+	asked := func(name string) func() bool {
+		return func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return slices.Contains(f.api.asked, name)
+		}
+	}
+	stopped := f.any(t, "default")
+	name := hold(stopped, true)
+	f.engine.SetVMStatus(stopped.String(), "down")
+	f.autoscaling.SetUnhealthy(stopped)
+	f.until(t, "its volumes are asked for", asked(name))
+	f.round(t)
+	if f.workers()[stopped] == "" || !f.autoscaling.Exists(stopped) {
+		t.Error("the VM or its node is gone before its volumes")
+	}
+	hold(stopped, false)
+	f.until(t, "it is replaced", func() bool { return !f.autoscaling.Exists(stopped) && f.workers()[stopped] == "" })
+	f.active(t, g.ID)
+
+	lost := f.any(t, "default")
+	name = hold(lost, true)
+	f.autoscaling.Lose(lost)
+	f.until(t, "its volumes are asked for", asked(name))
+	f.round(t)
+	if f.workers()[lost] == "" {
+		t.Error("the node is gone before its volumes")
+	}
+	f.mu.Lock()
+	f.api.holds = map[string]bool{}
+	f.mu.Unlock()
+	f.until(t, "it is gone", func() bool { return f.workers()[lost] == "" })
+}
+
+// autoscaling keeps an unhealthy VM until another one works. A dead one does not keep its pods so long.
+func TestDeadNodeBeforeItsReplacement(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	vm := f.any(t, "default")
+	f.autoscaling.SetHealth(vm, autoscaling.InstanceHealthStatusUnhealthy)
+	f.round(t)
+	f.mu.Lock()
+	f.api.silent[vm] = true
+	f.mu.Unlock()
+	f.round(t)
+	if f.workers()[vm] == "" {
+		t.Error("it runs, only its kubelet does not report")
+	}
+	f.engine.SetVMStatus(vm.String(), "down")
+	f.until(t, "its node is gone", func() bool { return f.workers()[vm] == "" })
+	if !f.autoscaling.Exists(vm) {
+		t.Error("the VM belongs to autoscaling")
+	}
+	f.round(t)
+}
+
 // A VM that does not run or is gone takes its node with it, whatever its pods do.
 func TestVMGone(t *testing.T) {
 	t.Parallel()
@@ -715,6 +833,40 @@ func TestNodeGroupRefused(t *testing.T) {
 	f.empty(t)
 }
 
+// The cluster configuration profile may be made smaller later: the group says so, keeps what it can have
+// and does not quarrel with autoscaling about its size.
+func TestNodeGroupLargerThanTheProfile(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	// more than the control plane has: that would lose its only VM
+	f.autoscaling.CPUMax = 7
+	g := f.add(t, "default", 3)
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.CPU = 8 })
+	limited := func() bool { return strings.Contains(text(f.now(t, g.ID).StatusReason), "allows a group") }
+	f.until(t, "nothing fits", limited)
+	f.autoscaling.CPUMax = 23
+	f.until(t, "two nodes work", func() bool {
+		return len(f.workers()) == 2 && f.now(t, g.ID).Status == openapi.NodeGroupStatusDEGRADED && limited()
+	})
+	for range 3 {
+		f.round(t)
+		groups, err := f.groups.Groups(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range groups {
+			if strings.HasSuffix(a.Name, "-ng-default") && a.DesiredCapacity != 2 {
+				t.Errorf("it asks for %d", a.DesiredCapacity)
+			}
+		}
+	}
+	f.autoscaling.CPUMax = 100
+	f.active(t, g.ID)
+	if n := len(f.workers()); n != 3 {
+		t.Errorf("%d nodes", n)
+	}
+}
+
 // The only VM with the data of the cluster is not let go.
 func TestControlPlaneLeaves(t *testing.T) {
 	t.Parallel()
@@ -839,4 +991,37 @@ func TestChosenNodesGo(t *testing.T) {
 		t.Errorf("%v", now)
 	}
 	f.quiet(t, f.id)
+}
+
+func TestEngineMakesNoVM(t *testing.T) {
+	t.Parallel()
+	const fault = "[Cannot add VM. Low disk space on Storage Domain data.]"
+	f := startFarm(t)
+	g := f.add(t, "workers", 1)
+	f.active(t, g.ID)
+	f.autoscaling.Refuse(fault)
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 2 })
+	f.until(t, "the group tells why", func() bool {
+		row := f.now(t, g.ID)
+		return row.Status == openapi.NodeGroupStatusDEGRADED &&
+			text(row.StatusReason) == "The engine makes no VM: Cannot add VM. Low disk space on Storage Domain data."
+	})
+	if message := f.event(t, "NodeGroupDegraded"); !strings.Contains(message, "Low disk space") {
+		t.Errorf("event %q", message)
+	}
+	f.autoscaling.Refuse("")
+	f.active(t, g.ID)
+
+	w := start(t)
+	w.autoscaling.Refuse(fault)
+	id, c := w.cluster(t, "prod"), w.controller(t)
+	for range 10 {
+		_ = w.pass(t, c, id)
+		w.autoscaling.Pass()
+	}
+	if s := w.step(t, id, openapi.ClusterStepNameControlPlaneInit); !strings.Contains(text(s.Message), "Low disk space") {
+		t.Errorf("%s %q", s.State, text(s.Message))
+	}
+	w.autoscaling.Refuse("")
+	w.drive(t, id, openapi.ClusterStatusACTIVE)
 }

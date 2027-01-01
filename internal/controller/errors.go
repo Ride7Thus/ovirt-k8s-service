@@ -50,12 +50,15 @@ func describe(err error) string {
 	var (
 		wait  *waitError
 		final *finalError
+		room  *roomError
 	)
 	switch {
 	case errors.As(err, &wait):
 		return wait.reason
 	case errors.As(err, &final):
 		return final.reason
+	case errors.As(err, &room):
+		return room.reason
 	}
 	if text := clients.Describe(err); text != "" {
 		return text

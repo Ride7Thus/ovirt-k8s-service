@@ -70,6 +70,42 @@ func TestKubernetes(t *testing.T) {
 	if ready, err := cluster.DNSReady(ctx); err != nil || ready {
 		t.Errorf("CoreDNS without a node: %t %v", ready, err)
 	}
+	manifest, err := addons.Volumes{
+		URL: "https://engine.example.com/ovirt-k8s-service-api/csi/v1/clusters/1", CA: "-----BEGIN\n\"a: {b}\"\n", Driver: "registry.example.com/csi:1",
+	}.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	class := func() string {
+		output, err := user("get", "storageclasses", "-o", `jsonpath={range .items[*]}{.metadata.name} {.provisioner} {.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}{"\n"}{end}`)
+		if err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+		return output
+	}
+	if err := cluster.InstallVolumes(ctx, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got := class(); !strings.Contains(got, "ovirt csi.ovirt.org true\n") {
+		t.Error(got)
+	}
+	// it belongs to the users now
+	if output, err := user("delete", "storageclass", "ovirt"); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	if err := cluster.InstallVolumes(ctx, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got := class(); strings.Contains(got, "ovirt") {
+		t.Errorf("the class is there again: %s", got)
+	}
+	if output, err := user("get", "configmap", "ovks-csi-ca", "-n", "kube-system", "-o", "jsonpath={.data}"); err != nil || !strings.Contains(output, `BEGIN\n\"a: {b}\"\n`) {
+		t.Errorf("%v: %s", err, output)
+	}
+	if output, err := user("get", "daemonsets,deployments", "-n", "kube-system", "-l", "app in (ovks-csi-node, ovks-csi-controller)", "-o", `jsonpath={range .items[*].spec.template.spec.containers[*]}{.image} {.args}{"\n"}{end}`); err != nil ||
+		strings.Count(output, "registry.example.com/csi:1 ") != 2 || !strings.Contains(output, "--ovks-url=https://engine.example.com/ovirt-k8s-service-api/csi/v1/clusters/1") {
+		t.Errorf("%v: %s", err, output)
+	}
 	vm := uuid.New()
 	node := `{"apiVersion":"v1","kind":"Node","metadata":{"name":"prod-cp-1"},"spec":{"providerID":"` + kube.ProviderID(vm) + `"}}`
 	if output, err := user("create", "-f", c.Write(t, "node.json", node)); err != nil {

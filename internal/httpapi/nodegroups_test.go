@@ -57,6 +57,8 @@ func TestNodeGroups(t *testing.T) {
 	contains(t, s.send(t, 422, patch, "/v1/node-groups/"+g.ID.String(), `{"os":"rocky-9"}`), "cannot be set")
 	const debian = "/v1/kubernetes-versions/1.37/images/debian-13"
 	s.send(t, 200, put, debian, `{"patch":"1.37.3","template_id":"`+s.engine.AddTemplate("debian")+`"}`)
+	small := strings.NewReplacer(`"disk_size_gb":60`, `"disk_size_gb":1`, "default", "small").Replace(with(`,"os":"debian-13"`))
+	contains(t, s.send(t, 422, post, groups, small), `"field":"disk_size_gb"`, "must be at least 10")
 	var other openapi.NodeGroup
 	if err := json.Unmarshal([]byte(s.send(t, 201, post, groups, strings.Replace(with(`,"os":"debian-13"`), "default", "debian", 1))), &other); err != nil {
 		t.Fatal(err)
@@ -65,6 +67,7 @@ func TestNodeGroups(t *testing.T) {
 		t.Errorf("%s, %s", g.Os, other.Os)
 	}
 	contains(t, s.send(t, 409, remove, debian, ""), "node group has this image")
+	contains(t, s.send(t, 422, patch, "/v1/node-groups/"+other.ID.String(), `{"disk_size_gb":9}`), `"field":"disk_size_gb"`, "must be at least 10")
 	upgrade := "/v1/node-groups/" + other.ID.String() + "/upgrade"
 	contains(t, s.send(t, 200, post, upgrade, ""), `"platform_version":"1.37.3"`, `"upgrade_available":false`)
 	s.send(t, 200, put, debian, `{"patch":"1.37.4","template_id":"`+s.engine.AddTemplate("debian again")+`"}`)

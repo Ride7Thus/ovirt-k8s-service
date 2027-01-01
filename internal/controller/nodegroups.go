@@ -67,7 +67,8 @@ func (p *pass) nodeGroup(ctx context.Context, api Kubernetes, seen []kube.Node, 
 	}
 	m := p.workers(g)
 	group, err := p.ensureMachines(ctx, m)
-	if err != nil {
+	var room *roomError
+	if err != nil && !errors.As(err, &room) {
 		return p.trouble(ctx, g, err)
 	}
 	instances, err := p.instancesOf(ctx, group)
@@ -86,6 +87,14 @@ func (p *pass) nodeGroup(ctx context.Context, api Kubernetes, seen []kube.Node, 
 	updating, reason, err := p.replaceOutdated(ctx, m, group, instances)
 	if err != nil {
 		return p.trouble(ctx, g, err)
+	}
+	if room != nil && reason == "" {
+		reason = room.reason
+	}
+	if reason == "" && ready < int(g.DesiredSize) {
+		if reason, err = p.refused(ctx, group, g.TemplateID, "group"); err != nil {
+			return err
+		}
 	}
 	return p.judge(ctx, g, ready, updating, reason)
 }
@@ -136,11 +145,6 @@ func (p *pass) judge(ctx context.Context, g *store.NodeGroup, ready int, updatin
 			status = openapi.NodeGroupStatusDEGRADED
 			if reason == "" {
 				reason = fmt.Sprintf("Fewer nodes than desired are ready: %d", g.DesiredSize)
-				if _, err := p.Engine.Template(ctx, g.TemplateID.String()); clients.IsNotFound(err) {
-					reason = "The template of the group is not in the engine any more: upgrade the group to the image in the catalog"
-				} else if err != nil {
-					return err
-				}
 			}
 		} else {
 			p.busy = true
@@ -238,7 +242,7 @@ func (p *pass) replaceOutdated(ctx context.Context, m machines, group uuid.UUID,
 			outdated, emptied = outdated || !leaving(vm), emptied || leaving(vm)
 		}
 	}
-	if !outdated {
+	if !outdated && (emptied || m.group.Status != openapi.NodeGroupStatusUPDATING) {
 		// the last of them may still be there
 		return emptied, "", nil
 	}
@@ -246,13 +250,16 @@ func (p *pass) replaceOutdated(ctx context.Context, m machines, group uuid.UUID,
 	if err != nil {
 		return false, "", err
 	}
+	if !outdated {
+		// back to the size or image of before: the replacement goes on nevertheless
+		return len(refreshes) > 0 && replacing(refreshes[0]), "", nil
+	}
 	if len(refreshes) > 0 {
 		last := refreshes[0]
-		switch last.Status {
-		case autoscaling.InstanceRefreshStatusPending, autoscaling.InstanceRefreshStatusInProgress,
-			autoscaling.InstanceRefreshStatusCancelling, autoscaling.InstanceRefreshStatusRollbackInProgress:
+		switch {
+		case replacing(last):
 			return true, "", nil
-		case autoscaling.InstanceRefreshStatusSuccessful:
+		case last.Status == autoscaling.InstanceRefreshStatusSuccessful:
 			// another change came meanwhile
 		default:
 			if p.ages.of(last.ID, p.now()) < refreshPause && !latest.CreatedAt.After(last.CreatedAt.Time) {
@@ -269,6 +276,17 @@ func (p *pass) replaceOutdated(ctx context.Context, m machines, group uuid.UUID,
 	}
 	p.log.WithField("node group", m.group.Name).Info("the nodes are being replaced by ones with the new size or image")
 	return true, "", nil
+}
+
+// replacing tells whether an instance refresh has not ended.
+func replacing(r autoscaling.InstanceRefresh) bool {
+	switch r.Status {
+	case autoscaling.InstanceRefreshStatusPending, autoscaling.InstanceRefreshStatusInProgress,
+		autoscaling.InstanceRefreshStatusCancelling, autoscaling.InstanceRefreshStatusRollbackInProgress:
+		return true
+	default:
+		return false
+	}
 }
 
 // lookAfter lets the VMs that have become nodes into service, replaces the ones that do not, and
@@ -300,9 +318,28 @@ func (p *pass) lookAfter(ctx context.Context, api Kubernetes, seen []kube.Node, 
 			errs = append(errs, p.late(ctx, api != nil, g, vm, row, nodeOf(seen, id)))
 		case in(vm, autoscaling.InstanceLifecycleStateTerminatingWait):
 			errs = append(errs, p.release(ctx, api, nodeOf(seen, id), row, id))
+		case vm.TerminationRequested != nil || vm.HealthStatus != nil && *vm.HealthStatus == autoscaling.InstanceHealthStatusUnhealthy:
+			errs = append(errs, p.dead(ctx, api, nodeOf(seen, id), id))
 		}
 	}
 	return ready, errors.Join(errs...)
+}
+
+// dead frees the pods and volumes of a VM that does not run at once: autoscaling replaces it, but lets
+// it leave only when the new one works.
+func (p *pass) dead(ctx context.Context, api Kubernetes, node *kube.Node, vm uuid.UUID) error {
+	if api == nil || node == nil || node.Ready {
+		return nil
+	}
+	if down, err := p.down(ctx, vm); err != nil || !down {
+		return err
+	}
+	if err := p.volumes().Free(ctx, p.cluster.ID, vm); err != nil {
+		return err
+	}
+	removed, err := api.RemoveDeadNode(ctx, node.Name)
+	p.busy = p.busy || !removed
+	return err
 }
 
 // late gives up a VM that does not become a node; the group makes another one.
@@ -400,8 +437,18 @@ func (p *pass) release(ctx context.Context, api Kubernetes, node *kube.Node, row
 		}
 	}
 	if api != nil && node != nil {
-		if err := api.DeleteNode(ctx, node.Name); err != nil {
+		removed, err := true, error(nil)
+		if down {
+			removed, err = api.RemoveDeadNode(ctx, node.Name)
+		} else {
+			err = api.DeleteNode(ctx, node.Name)
+		}
+		if err != nil {
 			return err
+		}
+		if !removed {
+			p.busy = true
+			return p.extend(ctx, action)
 		}
 	}
 	if _, err := p.Autoscaling.CompleteLifecycleAction(ctx, vm, hookTerminating, autoscaling.InstanceLifecycleActionResultResultCONTINUE); notFoundIsFine(err) != nil {
@@ -439,12 +486,13 @@ func (p *pass) down(ctx context.Context, vm uuid.UUID) (bool, error) {
 	return machine.Status == "down", err
 }
 
-// sweep forgets the workers whose VM is gone without a hook: deleted by hand, or with its group. In
-// Kubernetes the control plane node of before is left too, once another one has its place.
+// sweep forgets the workers whose VM is gone without a hook: deleted by hand, or with its group, and
+// a control plane VM that went before it started the cluster. In Kubernetes the control plane node of
+// before is left too, once another one has its place.
 func (p *pass) sweep(ctx context.Context, api Kubernetes, seen []kube.Node, nodes []store.Node, known map[uuid.UUID]bool) error {
 	gone := map[uuid.UUID]string{}
 	for _, n := range nodes {
-		if n.Role == openapi.NodeRoleControlPlane {
+		if n.Role == openapi.NodeRoleControlPlane && (n.IsInit || p.cluster.ControlPlaneReplicas != 1) {
 			known[n.VMID] = true
 		} else if !known[n.VMID] {
 			gone[n.VMID] = ""
@@ -467,8 +515,13 @@ func (p *pass) sweep(ctx context.Context, api Kubernetes, seen []kube.Node, node
 			continue
 		}
 		if name != "" {
-			if err := api.DeleteNode(ctx, name); err != nil {
+			removed, err := api.RemoveDeadNode(ctx, name)
+			if err != nil {
 				errs = append(errs, err)
+				continue
+			}
+			if !removed {
+				p.busy = true
 				continue
 			}
 			p.log.WithField("node", name).Info("removed a node whose VM is gone")

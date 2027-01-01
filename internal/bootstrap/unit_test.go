@@ -61,6 +61,8 @@ func TestConfig(t *testing.T) {
 		openapi.BootstrapActionInit: {
 			"kind: ClusterConfiguration", "kubernetesVersion: v1.37.4", "controlPlaneEndpoint: api.0a1b2c3d.ovks.internal:6443",
 			"- 203.0.113.10\n", "- 10.0.0.2\n", "podSubnet: 10.244.0.0/16", "ttl: 1m0s", "name: provider-id",
+			"controllerManager:\n", "scheduler:\n", "name: profiling",
+			"apiVersion: kubelet.config.k8s.io/v1beta1", "kind: KubeletConfiguration", "maxParallelImagePulls: 3", "serializeImagePulls: false",
 		},
 		openapi.BootstrapActionJoinControlPlane: {"controlPlane: {}", "apiServerEndpoint: api.0a1b2c3d.ovks.internal:6443", bundle.CAHash()},
 		openapi.BootstrapActionJoin:             {"value: example.com/empty=,pool=default", "key: dedicated", "effect: NoExecute", bundle.CAHash()},

@@ -425,8 +425,13 @@ func TestFirstNode(t *testing.T) {
 	}
 	c.now = func() time.Time { return time.Now().Add(silence + time.Minute) }
 	_ = w.pass(t, c, id)
-	if s := w.step(t, id, openapi.ClusterStepNameControlPlaneInit); !strings.Contains(text(s.Message), "has not asked for its configuration") {
+	if s := w.step(t, id, openapi.ClusterStepNameControlPlaneInit); !strings.HasPrefix(text(s.Message), "The VM silent-cp-") ||
+		!strings.Contains(text(s.Message), "has not asked for its configuration") {
 		t.Errorf("%s %q", s.State, text(s.Message))
+	}
+	_ = w.pass(t, c, id)
+	if events := w.db.Events(t, id); !slices.Equal(events, []string{"ClusterCreated", "NodeSilent"}) {
+		t.Errorf("events %v", events)
 	}
 
 	// two who say they are the node: the private keys may be known to somebody

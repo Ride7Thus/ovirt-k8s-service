@@ -170,6 +170,6 @@ func (s *Setup) catalog(ctx context.Context, address string, token *clients.Toke
 		openapi.NodeImageUpdate{Patch: about.Kubernetes, TemplateID: template}, nil); err != nil {
 		return err
 	}
-	s.say("New clusters with Kubernetes %s and %s get this template; the VMs there are stay as they are", version, about.OS)
+	s.say("New clusters with Kubernetes %s and %s get this template; the VMs that exist stay as they are", version, about.OS)
 	return nil
 }

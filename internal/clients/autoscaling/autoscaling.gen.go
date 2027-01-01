@@ -17,6 +17,57 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for ActivityActivity.
+const (
+	ActivityActivityDetach       ActivityActivity = "detach"
+	ActivityActivityEnterStandby ActivityActivity = "enter_standby"
+	ActivityActivityExitStandby  ActivityActivity = "exit_standby"
+	ActivityActivityLaunch       ActivityActivity = "launch"
+	ActivityActivityTerminate    ActivityActivity = "terminate"
+)
+
+// Valid indicates whether the value is a known member of the ActivityActivity enum.
+func (e ActivityActivity) Valid() bool {
+	switch e {
+	case ActivityActivityDetach:
+		return true
+	case ActivityActivityEnterStandby:
+		return true
+	case ActivityActivityExitStandby:
+		return true
+	case ActivityActivityLaunch:
+		return true
+	case ActivityActivityTerminate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ActivityStatus.
+const (
+	ActivityStatusCancelled  ActivityStatus = "Cancelled"
+	ActivityStatusFailed     ActivityStatus = "Failed"
+	ActivityStatusInProgress ActivityStatus = "InProgress"
+	ActivityStatusSuccessful ActivityStatus = "Successful"
+)
+
+// Valid indicates whether the value is a known member of the ActivityStatus enum.
+func (e ActivityStatus) Valid() bool {
+	switch e {
+	case ActivityStatusCancelled:
+		return true
+	case ActivityStatusFailed:
+		return true
+	case ActivityStatusInProgress:
+		return true
+	case ActivityStatusSuccessful:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GroupHealthCheckType.
 const (
 	GroupHealthCheckTypeLb    GroupHealthCheckType = "lb"
@@ -594,6 +645,35 @@ func (e RefreshPreferencesResponseScaleInProtectedInstances) Valid() bool {
 	default:
 		return false
 	}
+}
+
+// Activity What the group did, like an AWS scaling activity
+type Activity struct {
+	Activity           ActivityActivity    `json:"activity"`
+	AutoscalingGroupID openapi_types.UUID  `json:"autoscaling_group_id"`
+	Cause              *string             `json:"cause"`
+	Description        string              `json:"description"`
+	EndedAt            *time.Time          `json:"ended_at"`
+	ID                 openapi_types.UUID  `json:"id"`
+	InstanceID         *openapi_types.UUID `json:"instance_id"`
+	StartedAt          time.Time           `json:"started_at"`
+	Status             ActivityStatus      `json:"status"`
+	StatusMessage      *string             `json:"status_message"`
+}
+
+// ActivityActivity defines model for Activity.Activity.
+type ActivityActivity string
+
+// ActivityStatus defines model for Activity.Status.
+type ActivityStatus string
+
+// ClusterProfile defines model for ClusterProfile.
+type ClusterProfile struct {
+	CPUMax    int                `json:"cpu_max"`
+	CreatedAt Time               `json:"created_at"`
+	ID        openapi_types.UUID `json:"id"`
+	RAMMax    int                `json:"ram_max"`
+	UpdatedAt Time               `json:"updated_at"`
 }
 
 // ControllerInfo defines model for ControllerInfo.
@@ -1433,6 +1513,11 @@ type VnicProfileAssignment struct {
 	VnicProfileID openapi_types.UUID `json:"vnic_profile_id"`
 }
 
+// ListActivitiesParams defines parameters for ListActivities.
+type ListActivitiesParams struct {
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // DeleteInstanceParams defines parameters for DeleteInstance.
 type DeleteInstanceParams struct {
 	Force                    *bool `form:"force,omitempty" json:"force,omitempty"`
@@ -1701,6 +1786,11 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 // The interface specification for the client above.
 type ClientInterface interface {
 
+	// GetClusterProfile Get Cluster Profile
+	//
+	// Corresponds with GET /v2/cluster-profiles/{profile_id} (the `GetClusterProfile` operationId).
+	GetClusterProfile(ctx context.Context, profileID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListGroups List Groups
 	//
 	// Corresponds with GET /v2/groups (the `ListGroups` operationId).
@@ -1750,6 +1840,13 @@ type ClientInterface interface {
 	//
 	// Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
 	UpdateGroup(ctx context.Context, groupID openapi_types.UUID, body UpdateGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListActivities List Activities
+	//
+	// The newest first; kept [CONTROLLER] activity-retention-days
+	//
+	// Corresponds with GET /v2/groups/{group_id}/activities (the `ListActivities` operationId).
+	ListActivities(ctx context.Context, groupID openapi_types.UUID, params *ListActivitiesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListInstanceRefreshes List Instance Refreshes
 	//
@@ -2059,6 +2156,21 @@ type ClientInterface interface {
 	UpdateNotificationTarget(ctx context.Context, targetID openapi_types.UUID, body UpdateNotificationTargetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
+// GetClusterProfile Get Cluster Profile
+//
+// Corresponds with GET /v2/cluster-profiles/{profile_id} (the `GetClusterProfile` operationId).
+func (c *rawClient) GetClusterProfile(ctx context.Context, profileID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetClusterProfileRequest(c.Server, profileID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListGroups List Groups
 //
 // Corresponds with GET /v2/groups (the `ListGroups` operationId).
@@ -2169,6 +2281,23 @@ func (c *rawClient) UpdateGroupWithBody(ctx context.Context, groupID openapi_typ
 // Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
 func (c *rawClient) UpdateGroup(ctx context.Context, groupID openapi_types.UUID, body UpdateGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateGroupRequest(c.Server, groupID, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListActivities List Activities
+//
+// The newest first; kept [CONTROLLER] activity-retention-days
+//
+// Corresponds with GET /v2/groups/{group_id}/activities (the `ListActivities` operationId).
+func (c *rawClient) ListActivities(ctx context.Context, groupID openapi_types.UUID, params *ListActivitiesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListActivitiesRequest(c.Server, groupID, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2816,6 +2945,40 @@ func (c *rawClient) UpdateNotificationTarget(ctx context.Context, targetID opena
 	return c.Client.Do(req)
 }
 
+// NewGetClusterProfileRequest constructs an http.Request for the GetClusterProfile method
+func NewGetClusterProfileRequest(server string, profileID openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "profile_id", profileID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v2/cluster-profiles/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListGroupsRequest constructs an http.Request for the ListGroups method
 func NewListGroupsRequest(server string) (*http.Request, error) {
 	var err error
@@ -2994,6 +3157,67 @@ func NewUpdateGroupRequestWithBody(server string, groupID openapi_types.UUID, co
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListActivitiesRequest constructs an http.Request for the ListActivities method
+func NewListActivitiesRequest(server string, groupID openapi_types.UUID, params *ListActivitiesParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "group_id", groupID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v2/groups/" + pathParam0 + "/activities"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -3958,6 +4182,13 @@ func WithBaseURL(baseURL string) ClientOption {
 // ClientWithResponsesInterface is the interface specification for the client with responses above.
 type ClientWithResponsesInterface interface {
 
+	// GetClusterProfileWithResponse Get Cluster Profile
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v2/cluster-profiles/{profile_id} (the `GetClusterProfile` operationId).
+	GetClusterProfileWithResponse(ctx context.Context, profileID openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetClusterProfileResponse, error)
+
 	// ListGroupsWithResponse List Groups
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -4013,6 +4244,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
 	UpdateGroupWithResponse(ctx context.Context, groupID openapi_types.UUID, body UpdateGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateGroupResponse, error)
+
+	// ListActivitiesWithResponse List Activities
+	//
+	// The newest first; kept [CONTROLLER] activity-retention-days
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v2/groups/{group_id}/activities (the `ListActivities` operationId).
+	ListActivitiesWithResponse(ctx context.Context, groupID openapi_types.UUID, params *ListActivitiesParams, reqEditors ...RequestEditorFn) (*ListActivitiesResponse, error)
 
 	// ListInstanceRefreshesWithResponse List Instance Refreshes
 	//
@@ -4346,6 +4586,89 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PATCH /v2/notification-targets/{target_id} (the `UpdateNotificationTarget` operationId).
 	UpdateNotificationTargetWithResponse(ctx context.Context, targetID openapi_types.UUID, body UpdateNotificationTargetJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateNotificationTargetResponse, error)
+}
+
+type GetClusterProfileResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ClusterProfile
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
+	// JSON504 the response for an HTTP 504 `application/json` response
+	JSON504 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetClusterProfileResponse) GetJSON200() *ClusterProfile {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r GetClusterProfileResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r GetClusterProfileResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetClusterProfileResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r GetClusterProfileResponse) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r GetClusterProfileResponse) GetJSON502() *Error {
+	return r.JSON502
+}
+
+// GetJSON504 returns the response for an HTTP 504 `application/json` response
+func (r GetClusterProfileResponse) GetJSON504() *Error {
+	return r.JSON504
+}
+
+// GetBody returns the raw response body bytes
+func (r GetClusterProfileResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetClusterProfileResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetClusterProfileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetClusterProfileResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
 }
 
 type ListGroupsResponse struct {
@@ -4757,6 +5080,89 @@ func (r UpdateGroupResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r UpdateGroupResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListActivitiesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *[]Activity
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
+	// JSON504 the response for an HTTP 504 `application/json` response
+	JSON504 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListActivitiesResponse) GetJSON200() *[]Activity {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ListActivitiesResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r ListActivitiesResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ListActivitiesResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r ListActivitiesResponse) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r ListActivitiesResponse) GetJSON502() *Error {
+	return r.JSON502
+}
+
+// GetJSON504 returns the response for an HTTP 504 `application/json` response
+func (r ListActivitiesResponse) GetJSON504() *Error {
+	return r.JSON504
+}
+
+// GetBody returns the raw response body bytes
+func (r ListActivitiesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListActivitiesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListActivitiesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListActivitiesResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -6721,6 +7127,19 @@ func (r UpdateNotificationTargetResponse) ContentType() string {
 	return ""
 }
 
+// GetClusterProfileWithResponse Get Cluster Profile
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v2/cluster-profiles/{profile_id} (the `GetClusterProfile` operationId).
+func (c *ClientWithResponses) GetClusterProfileWithResponse(ctx context.Context, profileID openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetClusterProfileResponse, error) {
+	rsp, err := c.GetClusterProfile(ctx, profileID, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetClusterProfileResponse(rsp)
+}
+
 // ListGroupsWithResponse List Groups
 //
 // Returns a wrapper object for the known response body format(s).
@@ -6817,6 +7236,21 @@ func (c *ClientWithResponses) UpdateGroupWithResponse(ctx context.Context, group
 		return nil, err
 	}
 	return ParseUpdateGroupResponse(rsp)
+}
+
+// ListActivitiesWithResponse List Activities
+//
+// The newest first; kept [CONTROLLER] activity-retention-days
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v2/groups/{group_id}/activities (the `ListActivities` operationId).
+func (c *ClientWithResponses) ListActivitiesWithResponse(ctx context.Context, groupID openapi_types.UUID, params *ListActivitiesParams, reqEditors ...RequestEditorFn) (*ListActivitiesResponse, error) {
+	rsp, err := c.ListActivities(ctx, groupID, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListActivitiesResponse(rsp)
 }
 
 // ListInstanceRefreshesWithResponse List Instance Refreshes
@@ -7350,6 +7784,74 @@ func (c *ClientWithResponses) UpdateNotificationTargetWithResponse(ctx context.C
 	return ParseUpdateNotificationTargetResponse(rsp)
 }
 
+// ParseGetClusterProfileResponse parses an HTTP response from a GetClusterProfileWithResponse call
+func ParseGetClusterProfileResponse(rsp *http.Response) (*GetClusterProfileResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetClusterProfileResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ClusterProfile
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseListGroupsResponse parses an HTTP response from a ListGroupsWithResponse call
 func ParseListGroupsResponse(rsp *http.Response) (*ListGroupsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -7663,6 +8165,74 @@ func ParseUpdateGroupResponse(rsp *http.Response) (*UpdateGroupResponse, error) 
 			return nil, err
 		}
 		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListActivitiesResponse parses an HTTP response from a ListActivitiesWithResponse call
+func ParseListActivitiesResponse(rsp *http.Response) (*ListActivitiesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListActivitiesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []Activity
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest Error
