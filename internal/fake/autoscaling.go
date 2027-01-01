@@ -1034,6 +1034,9 @@ func (a *Autoscaling) step(g *autoscaling.Group, i *instance) {
 	done, abandoned := i.results(a.now())
 	switch i.state() {
 	case "Pending":
+		if !a.engine.runs(i.InstanceID.String()) {
+			return
+		}
 		if a.wait(g, i, launching) {
 			i.enter("Pending:Wait", "launching", a.now())
 			return

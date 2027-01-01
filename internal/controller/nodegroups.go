@@ -95,6 +95,9 @@ func (p *pass) nodeGroup(ctx context.Context, api Kubernetes, seen []kube.Node, 
 		if reason, err = p.refused(ctx, group, g.TemplateID, "group"); err != nil {
 			return err
 		}
+		if reason == "" {
+			reason = p.unstarted(ctx, instances)
+		}
 	}
 	return p.judge(ctx, g, ready, updating, reason)
 }

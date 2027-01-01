@@ -1008,6 +1008,47 @@ func TestChosenNodesGo(t *testing.T) {
 	f.quiet(t, f.id)
 }
 
+// The engine makes a VM and does not start it: there is no room on the hosts.
+func TestEngineStartsNoVM(t *testing.T) {
+	t.Parallel()
+	const fault = "Cannot run VM. There is no host that satisfies current scheduling constraints. See below for details:, " +
+		"The host one did not satisfy internal filter CPUOverloaded because its CPU is too loaded."
+	const told = "There is no host that satisfies current scheduling constraints. See below for details: The host one did not satisfy"
+	f := startFarm(t)
+	g := f.add(t, "workers", 1)
+	f.active(t, g.ID)
+	f.engine.CannotRun(fault)
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 2 })
+	f.until(t, "a VM is there", func() bool { return len(f.autoscaling.In("ovks-"+f.short+"-ng-workers", "Pending")) == 1 })
+	f.round(t)
+	if row := f.now(t, g.ID); row.StatusReason != nil {
+		t.Errorf("told too early: %s", *row.StatusReason)
+	}
+	f.advance(notStarted + time.Second)
+	f.until(t, "the group tells why", func() bool {
+		row := f.now(t, g.ID)
+		return row.Status == openapi.NodeGroupStatusDEGRADED && strings.Contains(text(row.StatusReason), told)
+	})
+	f.engine.CannotRun("")
+	f.active(t, g.ID)
+	if row := f.now(t, g.ID); row.StatusReason != nil {
+		t.Errorf("still told: %s", *row.StatusReason)
+	}
+
+	w := start(t)
+	w.engine.CannotRun(fault)
+	id, c := w.cluster(t, "prod"), w.controller(t)
+	for range 3 {
+		_ = w.pass(t, c, id)
+		w.autoscaling.Pass()
+	}
+	c.now = func() time.Time { return time.Now().Add(notStarted + time.Second) }
+	_ = w.pass(t, c, id)
+	if s := w.step(t, id, openapi.ClusterStepNameControlPlaneInit); !strings.Contains(text(s.Message), told) {
+		t.Errorf("%s %q", s.State, text(s.Message))
+	}
+}
+
 func TestEngineMakesNoVM(t *testing.T) {
 	t.Parallel()
 	const fault = "[Cannot add VM. Low disk space on Storage Domain data.]"

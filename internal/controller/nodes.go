@@ -70,6 +70,34 @@ func (p *pass) complete(ctx context.Context, vm uuid.UUID, result autoscaling.In
 	return notFoundIsFine(err)
 }
 
+// notStarted is how long a new VM may be down before that is told: the engine needs a moment for each.
+const notStarted = time.Minute
+
+// unstarted tells why a new VM does not start, "" when all do. ovirt-autoscaling tries it for some
+// minutes and then makes another VM, which has the same fate on a cluster without room.
+func (p *pass) unstarted(ctx context.Context, instances map[uuid.UUID]autoscaling.Instance) string {
+	for id, vm := range instances {
+		if !in(vm, autoscaling.InstanceLifecycleStatePending) {
+			continue
+		}
+		p.busy = true
+		since := uuid.NewSHA1(id, []byte("down"))
+		machine, err := p.Engine.VM(ctx, id.String())
+		if err != nil || machine.Status != "down" {
+			p.ages.drop(since)
+			continue
+		}
+		if p.ages.of(since, p.now()) < notStarted {
+			continue
+		}
+		// only to tell it: the pass goes on without an answer
+		if reason, err := p.Engine.WhyNotRunning(ctx, machine.Name); err == nil && reason != "" {
+			return "The engine does not start " + machine.Name + ": " + reason
+		}
+	}
+	return ""
+}
+
 // fell gives up a new VM that went down, with its host or by hand, and returns its name, "" when it did
 // not. ovirt-autoscaling looks at the health of a VM once it is in service: it would wait for the whole
 // timeout of the hook for one that nobody starts again.
@@ -127,11 +155,18 @@ func (p *pass) controlPlaneInit(ctx context.Context) error {
 			return waitFor("The VM %s went down while it started; another one takes its place", name)
 		}
 	}
-	if first == nil {
-		return p.nobody(ctx, instances)
+	vm, there := autoscaling.Instance{}, false
+	if first != nil {
+		vm, there = instances[first.VMID]
 	}
-	vm, there := instances[first.VMID]
+	if !there {
+		if reason := p.unstarted(ctx, instances); reason != "" {
+			return waitFor("%s", reason)
+		}
+	}
 	switch {
+	case first == nil:
+		return p.nobody(ctx, instances)
 	case !there:
 		return p.noVM(ctx, instances, "The VM of "+first.Name+" was deleted; another one takes its place")
 	case leaving(vm):

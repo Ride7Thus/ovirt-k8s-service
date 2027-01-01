@@ -42,6 +42,7 @@ type Engine struct {
 	disks     map[string]object
 	transfers map[string]object
 	events    []Event
+	cannotRun string
 	// domains and diskProfiles are lists
 	domains, diskProfiles []object
 	// attachments are the disks of the VMs by the id of the disk
@@ -122,6 +123,7 @@ func NewEngine(t testing.TB) *Engine {
 		"listRoles":           e.listRoles,
 		"addPermission":       e.addPermission,
 		"addEvent":            e.addEvent,
+		"listEvents":          e.listEvents,
 		"getVnicProfile":      one(e.profiles),
 		"getNetwork":          one(e.networks),
 	}
@@ -204,6 +206,9 @@ func (e *Engine) Launch(id, name string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.vms[id] = object{"id": id, "href": "/ovirt-engine/api/vms/" + id, "name": name, "status": "up"}
+	if e.cannotRun != "" {
+		e.vms[id]["status"], e.vms[id]["waits"] = "down", true
+	}
 }
 
 // SetVMStatus changes the status of a virtual machine.
@@ -400,6 +405,43 @@ func (e *Engine) addEvent(r *request) (int, any) {
 	}
 	e.events = append(e.events, event)
 	return http.StatusCreated, object{"id": strconv.Itoa(len(e.events))}
+}
+
+// CannotRun keeps new VMs down for a reason, until it is "".
+func (e *Engine) CannotRun(reason string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cannotRun = reason
+	for _, vm := range e.vms {
+		if reason == "" && vm["waits"] != nil {
+			vm["status"] = "up"
+			delete(vm, "waits")
+		}
+	}
+}
+
+// runs tells whether a VM does.
+func (e *Engine) runs(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.vms[id]["waits"] == nil
+}
+
+// listEvents knows one question: why a VM was not started the last time.
+func (e *Engine) listEvents(r *request) (int, any) {
+	name, asked := strings.CutPrefix(r.URL.Query().Get("search"), "vm.name=")
+	name, only := strings.CutSuffix(name, " and type=54 sortby time desc")
+	if !asked || !only {
+		return fail(http.StatusBadRequest, "the fake engine does not know this search")
+	}
+	for _, vm := range e.vms {
+		if vm["name"] == name && vm["waits"] != nil {
+			return http.StatusOK, listOf("event", []object{{
+				"description": "Failed to run VM " + name + " due to a failed validation: [" + e.cannotRun + "] (User: autoscaling@internal).",
+			}})
+		}
+	}
+	return http.StatusOK, object{}
 }
 
 // Events returns the external events, in the order they came.
