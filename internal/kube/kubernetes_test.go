@@ -163,3 +163,29 @@ func TestKubernetes(t *testing.T) {
 		t.Errorf("%v %+v", err, nodes)
 	}
 }
+
+// The next control plane nodes get their version from what kubeadm keeps in the cluster.
+func TestKubernetesSetVersion(t *testing.T) {
+	t.Parallel()
+	c := kubetest.Start(t)
+	cluster, err := kube.Connect(c.Server, c.Bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cluster.SetVersion(t.Context(), "1.38.1"); err == nil {
+		t.Error("there is no configuration yet")
+	}
+	const before = "apiServer: {}\nkind: ClusterConfiguration\nkubernetesVersion: v1.37.4\nnetworking:\n  dnsDomain: cluster.local\n"
+	if output, err := c.Root(t, "create", "configmap", "kubeadm-config", "-n", "kube-system", "--from-literal=ClusterConfiguration="+before); err != nil {
+		t.Fatal(output)
+	}
+	for range 2 {
+		if err := cluster.SetVersion(t.Context(), "1.38.1"); err != nil {
+			t.Fatal(err)
+		}
+		after, err := c.Root(t, "get", "configmap", "kubeadm-config", "-n", "kube-system", "-o", "jsonpath={.data.ClusterConfiguration}")
+		if want := strings.Replace(before, "1.37.4", "1.38.1", 1); err != nil || strings.TrimSpace(after) != strings.TrimSpace(want) {
+			t.Errorf("%v\n%s", err, after)
+		}
+	}
+}

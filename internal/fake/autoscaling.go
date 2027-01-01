@@ -100,7 +100,7 @@ type message struct {
 // NewAutoscaling starts the service. It accepts the tokens of the engine and looks for the pools
 // in the provider.
 func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
-	a := &Autoscaling{Profile: uuid.New(), CPUMax: 256, RAMMax: 1024, engine: engine, ovn: ovn, version: "2.1.1"}
+	a := &Autoscaling{Profile: uuid.New(), CPUMax: 256, RAMMax: 1024, engine: engine, ovn: ovn, version: "2.3.0"}
 	a.errorBody = func(_ string, _ int, message string) any { return object{"detail": message} }
 	a.start(t, "autoscaling", api{
 		contract: contracts.Autoscaling, zoneless: []string{"created_at", "updated_at"}, signedIn: a.signedIn, after: a.deliver,
@@ -124,6 +124,7 @@ func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
 			"update_group":         a.updateGroup,
 			"delete_group":         a.deleteGroup,
 			"set_desired_capacity": a.setDesiredCapacity,
+			"suspend_processes":    a.suspendProcesses,
 			"list_group_instances": a.listGroupInstances,
 			"list_activities":      a.listActivities,
 
@@ -434,6 +435,12 @@ func (a *Autoscaling) createGroup(r *request) (int, any) {
 	if status, answer := a.checkGroup(g); status != 0 {
 		return status, answer
 	}
+	if g.SuspendedProcesses == nil {
+		g.SuspendedProcesses = &[]autoscaling.SuspendedProcess{}
+	}
+	for i := range *g.SuspendedProcesses {
+		(*g.SuspendedProcesses)[i].SuspendedAt = a.now()
+	}
 	marked := false
 	g.ID, g.CreatedAt, g.UpdatedAt, g.MarkedForDeletion = uuid.New(), a.databaseNow(), a.databaseNow(), &marked
 	a.groups = append(a.groups, g)
@@ -526,6 +533,39 @@ func (a *Autoscaling) setDesiredCapacity(r *request) (int, any) {
 	}
 	*g = changed
 	return http.StatusOK, g
+}
+
+func (a *Autoscaling) suspendProcesses(r *request) (int, any) {
+	g := a.group(r)
+	if g == nil {
+		return fail(http.StatusNotFound, "Group not found")
+	}
+	body := decode[autoscaling.SuspendProcesses](r)
+	for _, process := range deref(body.Processes) {
+		*g.SuspendedProcesses = append(*g.SuspendedProcesses, autoscaling.SuspendedProcess{
+			Process: autoscaling.SuspendedProcessProcess(process), Reason: body.Reason, SuspendedAt: a.now(),
+		})
+	}
+	return http.StatusOK, g
+}
+
+// Resume ends the suspensions of a group, as a user may.
+func (a *Autoscaling) Resume(group string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, g := range a.groups {
+		if g.Name == group {
+			g.SuspendedProcesses = &[]autoscaling.SuspendedProcess{}
+		}
+	}
+}
+
+// Suspended tells whether a group does not replace its unhealthy instances.
+func (a *Autoscaling) Suspended(group string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g := find(a.groups, func(g *autoscaling.Group) bool { return g.Name == group })
+	return g != nil && len(deref(g.SuspendedProcesses)) > 0
 }
 
 func (a *Autoscaling) listActivities(r *request) (int, any) {

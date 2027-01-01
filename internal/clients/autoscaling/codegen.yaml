@@ -26,6 +26,7 @@ output-options:
     - update_group
     - delete_group
     - set_desired_capacity
+    - suspend_processes
     - list_group_instances
     - list_activities
     - start_instance_refresh

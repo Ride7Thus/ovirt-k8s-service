@@ -22,6 +22,8 @@ var (
 	ErrUpdating = errors.New("the control plane is being upgraded")
 	// ErrNotActive tells that a cluster does not work (yet).
 	ErrNotActive = errors.New("the cluster is not active")
+	// ErrSeveral tells that a cluster with several control plane nodes cannot be restored.
+	ErrSeveral = errors.New("the cluster has several control plane nodes")
 	// ErrNoDataDisk tells that the data of a cluster cannot move to another VM.
 	ErrNoDataDisk = errors.New("the control plane has no data disk")
 )
@@ -86,7 +88,7 @@ func (s *Store) UpgradeCluster(ctx context.Context, id uuid.UUID, version, user 
 		}
 		if has, err := hasDataDisk(tx, id); err != nil {
 			return err
-		} else if !has || row.TemplateID == nil {
+		} else if !has && row.ControlPlaneReplicas == 1 || row.TemplateID == nil {
 			return ErrNoDataDisk
 		}
 		if version == "" {
@@ -192,7 +194,7 @@ func (s *Store) RestoreCluster(ctx context.Context, id, backup uuid.UUID, user s
 		case row.Status != openapi.ClusterStatusACTIVE && row.Status != openapi.ClusterStatusUPDATING:
 			return ErrNotActive
 		case row.ControlPlaneReplicas != 1:
-			return ErrNoDataDisk
+			return ErrSeveral
 		}
 		var from Backup
 		err = notFound(tx.Take(&from, "cluster_id = ? AND id = ? AND status = ?", id, backup, openapi.BackupStatusAVAILABLE).Error)

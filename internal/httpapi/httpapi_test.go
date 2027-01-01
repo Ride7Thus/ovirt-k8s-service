@@ -304,7 +304,7 @@ func TestNoClusterWithOldAutoscaling(t *testing.T) {
 	scaling.SetVersion("2.0.0")
 	answer := call(t, handler, http.MethodPost, "/v1/clusters", minimalCluster)
 	if answer.Code != http.StatusBadGateway ||
-		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.1.1 or later is needed") {
+		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.3.0 or later is needed") {
 		t.Errorf("%d %s", answer.Code, answer.Body)
 	}
 }
@@ -408,7 +408,7 @@ func TestInvalid(t *testing.T) {
 		{clusters, "kubernetes_version", nil, "", "is required"},
 		{clusters, "kubernetes_version", "1.37.5", "", "must be a minor version"},
 		{clusters, "control_plane.replicas", 2, "", "must be one of: 1, 3, 5"},
-		{clusters, "control_plane.replicas", 3, "", "supports 1"},
+		{clusters, "control_plane.replicas", 5, "", "supports 1, 3"},
 		{clusters, "control_plane.cpu", 1, "", "must be at least 2"},
 		{clusters, "control_plane.cpu", 2.5, "", "must be an integer"},
 		{clusters, "control_plane.cpu", 1e10, "", "is out of range"},

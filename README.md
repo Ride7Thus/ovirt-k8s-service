@@ -5,9 +5,8 @@ AWS EKS: a cluster, its node groups and a kubeconfig. The VMs come from groups o
 [ovirt-autoscaling](https://github.com/Ride7Thus/ovirt-autoscaling), the load balancer of the
 Kubernetes API from [ovirt-provider-ovn](https://github.com/Ride7Thus/ovirt-provider-ovn).
 
-**Status: early development.** The service creates and deletes clusters with one control plane VM
-and node groups, but only against test doubles of its neighbours so far: it has not run on a real
-oVirt yet.
+**Status: early development.** The service makes clusters with one or three control plane VMs and
+with node groups. It is being tested on a real oVirt before its first release.
 
 | Program | |
 |---|---|
@@ -206,7 +205,7 @@ cluster-autoscaler thinks.
 ## Thin clusters
 
 A cluster with one control plane VM (`control_plane.replicas` 1) needs few resources: 2 vCPUs, 4 GB of
-memory and 50 GB of disk beside its workers. This version of the service makes no others. What that means:
+memory and 50 GB of disk beside its workers. What that means:
 
 - The API of the cluster does not answer for some minutes when its VM fails or is upgraded. Pods that
   run go on; pods of a worker that fails meanwhile start elsewhere only afterwards, and no node group grows.
@@ -215,6 +214,24 @@ memory and 50 GB of disk beside its workers. This version of the service makes n
   can change that: `[NODES] thin-cluster-max`. A lower limit leaves the node groups that exist as they are.
 
 Everything else is the same: node groups, autoscaling, persistent volumes, upgrades.
+
+## Clusters with three control plane VMs
+
+With `control_plane.replicas` 3 the cluster goes on when one of these VMs fails, and its API answers
+during an upgrade. The number is chosen when the cluster is made and does not change later.
+
+- Each VM has the data of the cluster (etcd) on its own disk; there is no data disk. Two of the three have to work.
+- A VM that has not worked for 5 minutes is replaced, one at a time and only while the other two work.
+  `health` has the problem `ControlPlaneUnhealthy` meanwhile.
+- **When two do not work, the service replaces none of them:** they have the data. `health` has the problem
+  `EtcdQuorumLost`; make the VMs run again in oVirt. Never delete them in that state.
+- An upgrade replaces the VMs one after another. When the first new one does not come up, it stops there,
+  and the cluster works on with the other two.
+- This version makes [backups](#backups-of-the-clusters) of such a cluster, but **cannot restore one**.
+- Nothing keeps the three VMs on different hosts yet. Look where they run: with two of them on one host,
+  the cluster stops with that host.
+- The service suspends the process `ReplaceUnhealthy` of the group in ovirt-autoscaling, and does so again
+  when somebody resumes it: that process could replace all three at once.
 
 ## Network of the pods
 
@@ -253,6 +270,9 @@ service, which gives a cluster only its own disks and attaches them only to its 
   `registry.k8s.io`; `driver-image` names the driver in a registry of your own.
 
 ## Control plane: its data, and upgrades
+
+This is about [thin clusters](#thin-clusters); the upgrade is asked for in the same way with
+[three control plane VMs](#clusters-with-three-control-plane-vms).
 
 The data of a cluster (etcd) is on a disk of its own, `ovks-<id>-data`, 10 GiB in the storage domain
 of the image of the nodes. **Do not delete or detach it:** the control plane VM can be replaced, this
@@ -338,7 +358,7 @@ persistent volume in one:
 No data is lost. To go on, delete the snapshots of the VM in WebAdmin (Compute → Virtual Machines →
 the VM → Snapshots); the rest happens by itself.
 
-The control plane VM has such a disk always: with a snapshot it cannot be replaced or upgraded.
+The control plane VM of a thin cluster has such a disk always: with a snapshot it cannot be replaced or upgraded.
 
 A snapshot of a node is no backup of the cluster either: nodes are replaced, not restored.
 
@@ -350,7 +370,7 @@ origin `ovirt-k8s-service` and the VM or the oVirt cluster it is about:
 | Severity | Events |
 |---|---|
 | normal | a cluster or a node group is created, changed, scaled, ready, deleted; the control plane is upgraded; a backup is restored; a user makes or deletes a backup; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
-| warning | the API of a cluster does not answer; the control plane VM is gone and another one goes on with its data; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM; a cluster cannot be backed up; a user has asked for a restore |
+| warning | the API of a cluster does not answer; the control plane VM is gone and another one goes on with its data; one of several control plane VMs is replaced; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM; a cluster cannot be backed up; a user has asked for a restore |
 | error | the creation of a cluster has failed |
 | alert | a second machine has asked for the configuration of a node |
 
@@ -387,7 +407,7 @@ written at every start.
 | | `ca-file` | | certificate authorities of the engine, ovirt-autoscaling and ovirt-provider-ovn, e.g. `/etc/pki/ovirt-engine/ca.pem`; the ones of the system are trusted anyway |
 | | `username`, `password` | | an account of the engine, `<user>@<profile>`, used for ovirt-autoscaling as well |
 | | `password-file` | | instead of `password`: a file with it in the first line |
-| `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.1.1 or later |
+| `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.3.0 or later |
 | | `cluster-configuration-profile-id` | | the cluster configuration profile for the groups, made for this service |
 | | `notification-ca-file` | `/run/ovirt-autoscaling/ca.pem` | the certificate authorities of `public-url` for the messages of ovirt-autoscaling: a file in its container |
 | `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |

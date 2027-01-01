@@ -420,7 +420,14 @@ func (e *Engine) CannotRun(reason string) {
 	}
 }
 
-// runs tells whether a VM does.
+// Runs tells whether a VM is there and up.
+func (e *Engine) Runs(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.vms[id]["status"] == "up"
+}
+
+// runs tells whether a VM does not wait for a host.
 func (e *Engine) runs(id string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

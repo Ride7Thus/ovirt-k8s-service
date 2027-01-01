@@ -120,6 +120,40 @@ func TestInitMoves(t *testing.T) {
 	}
 }
 
+// The first of several control plane nodes goes as the others do, and nobody starts the cluster again. The
+// only one stays until another one has its data, and the first one while the cluster is not there yet.
+func TestRemoveTheFirstNode(t *testing.T) {
+	t.Parallel()
+	s := migrated(t)
+	for _, c := range []struct {
+		name     string
+		replicas int
+		seen     bool
+		left     int
+	}{{"one", 1, true, 1}, {"early", 3, false, 1}, {"three", 3, true, 0}} {
+		id := s.addCluster(t, c.name)
+		s.set(t, &Cluster{ID: id}, "control_plane_replicas", c.replicas)
+		if c.seen {
+			s.set(t, &Cluster{ID: id}, "api_seen_at", time.Now())
+		}
+		// the role is given only before the API answers
+		first := claimOf(id, nil)
+		s.insert(t, &Node{VMID: first.VMID, ClusterID: id, Name: c.name + "-cp-1", Role: openapi.NodeRoleControlPlane, IsInit: true,
+			BootstrapState: openapi.NodeBootstrapStateReady})
+		if err := s.RemoveNode(t.Context(), first.VMID); err != nil {
+			t.Fatal(err)
+		}
+		if nodes, err := s.Nodes(t.Context(), id); err != nil || len(nodes) != c.left {
+			t.Errorf("%s: %+v %v", c.name, nodes, err)
+		}
+		if c.left == 0 {
+			if turn := s.claim(t, claimOf(id, nil)); turn.Action != openapi.BootstrapActionJoinControlPlane {
+				t.Errorf("%+v", turn)
+			}
+		}
+	}
+}
+
 // With its data on a disk of its own the only control plane node may be another VM.
 func TestInitMovesWithTheData(t *testing.T) {
 	t.Parallel()

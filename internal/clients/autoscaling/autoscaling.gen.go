@@ -104,6 +104,24 @@ func (e GroupScalingMode) Valid() bool {
 	}
 }
 
+// Defines values for GroupAffinityRule.
+const (
+	GroupAffinityRuleSpread   GroupAffinityRule = "spread"
+	GroupAffinityRuleTogether GroupAffinityRule = "together"
+)
+
+// Valid indicates whether the value is a known member of the GroupAffinityRule enum.
+func (e GroupAffinityRule) Valid() bool {
+	switch e {
+	case GroupAffinityRuleSpread:
+		return true
+	case GroupAffinityRuleTogether:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GroupCreateHealthCheckType.
 const (
 	GroupCreateHealthCheckTypeLb    GroupCreateHealthCheckType = "lb"
@@ -206,6 +224,24 @@ func (e InstanceHealthStatus) Valid() bool {
 	case InstanceHealthStatusHealthy:
 		return true
 	case InstanceHealthStatusUnhealthy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for InstanceHealthStatusSource.
+const (
+	InstanceHealthStatusSourceAPI         InstanceHealthStatusSource = "api"
+	InstanceHealthStatusSourceHealthCheck InstanceHealthStatusSource = "health_check"
+)
+
+// Valid indicates whether the value is a known member of the InstanceHealthStatusSource enum.
+func (e InstanceHealthStatusSource) Valid() bool {
+	switch e {
+	case InstanceHealthStatusSourceAPI:
+		return true
+	case InstanceHealthStatusSourceHealthCheck:
 		return true
 	default:
 		return false
@@ -647,6 +683,60 @@ func (e RefreshPreferencesResponseScaleInProtectedInstances) Valid() bool {
 	}
 }
 
+// Defines values for SuspendProcessProcess.
+const (
+	SuspendProcessProcessHealthCheck      SuspendProcessProcess = "HealthCheck"
+	SuspendProcessProcessReplaceUnhealthy SuspendProcessProcess = "ReplaceUnhealthy"
+)
+
+// Valid indicates whether the value is a known member of the SuspendProcessProcess enum.
+func (e SuspendProcessProcess) Valid() bool {
+	switch e {
+	case SuspendProcessProcessHealthCheck:
+		return true
+	case SuspendProcessProcessReplaceUnhealthy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SuspendProcessesProcesses.
+const (
+	SuspendProcessesProcessesHealthCheck      SuspendProcessesProcesses = "HealthCheck"
+	SuspendProcessesProcessesReplaceUnhealthy SuspendProcessesProcesses = "ReplaceUnhealthy"
+)
+
+// Valid indicates whether the value is a known member of the SuspendProcessesProcesses enum.
+func (e SuspendProcessesProcesses) Valid() bool {
+	switch e {
+	case SuspendProcessesProcessesHealthCheck:
+		return true
+	case SuspendProcessesProcessesReplaceUnhealthy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SuspendedProcessProcess.
+const (
+	SuspendedProcessProcessHealthCheck      SuspendedProcessProcess = "HealthCheck"
+	SuspendedProcessProcessReplaceUnhealthy SuspendedProcessProcess = "ReplaceUnhealthy"
+)
+
+// Valid indicates whether the value is a known member of the SuspendedProcessProcess enum.
+func (e SuspendedProcessProcess) Valid() bool {
+	switch e {
+	case SuspendedProcessProcessHealthCheck:
+		return true
+	case SuspendedProcessProcessReplaceUnhealthy:
+		return true
+	default:
+		return false
+	}
+}
+
 // Activity What the group did, like an AWS scaling activity
 type Activity struct {
 	Activity           ActivityActivity    `json:"activity"`
@@ -742,6 +832,8 @@ type ErrorDetail_Loc_Item struct {
 
 // Group defines model for Group.
 type Group struct {
+	// Affinity The affinity group of the VMs; a change applies to the running VMs at once. null: none (those of the launch template stay)
+	Affinity                      *GroupAffinity     `json:"affinity"`
 	ClusterConfigurationProfileID openapi_types.UUID `json:"cluster_configuration_profile_id"`
 	CreatedAt                     Time               `json:"created_at"`
 	DesiredCapacity               int                `json:"desired_capacity"`
@@ -770,14 +862,20 @@ type Group struct {
 	NetworkInterfaces *[]NetworkInterface `json:"network_interfaces,omitempty"`
 
 	// NewInstancesProtectedFromScaleIn New instances are protected from scale in (they can still be removed via the API)
-	NewInstancesProtectedFromScaleIn *bool              `json:"new_instances_protected_from_scale_in,omitempty"`
-	ScalingMode                      *GroupScalingMode  `json:"scaling_mode,omitempty"`
-	SoftScaleDownEnabled             *bool              `json:"soft_scale_down_enabled,omitempty"`
-	Tags                             *map[string]string `json:"tags,omitempty"`
+	NewInstancesProtectedFromScaleIn *bool             `json:"new_instances_protected_from_scale_in,omitempty"`
+	ScalingMode                      *GroupScalingMode `json:"scaling_mode,omitempty"`
+	SoftScaleDownEnabled             *bool             `json:"soft_scale_down_enabled,omitempty"`
+
+	// SuspendedProcesses The processes that are suspended (suspend-processes)
+	SuspendedProcesses *[]SuspendedProcess `json:"suspended_processes,omitempty"`
+	Tags               *map[string]string  `json:"tags,omitempty"`
 
 	// TerminationNoticeSeconds Seconds between the termination warning and the termination: 0 (no warning) or 60..3600
 	TerminationNoticeSeconds *int `json:"termination_notice_seconds,omitempty"`
 	UpdatedAt                Time `json:"updated_at"`
+
+	// Warnings Only in the answer to its creation or change: what may not work as expected (a hard affinity rule in a cluster with fewer hosts than max_size)
+	Warnings *[]string `json:"warnings,omitempty"`
 }
 
 // GroupHealthCheckType ovirt: the status of the VM; lb: also the members of its load balancer pools
@@ -786,8 +884,26 @@ type GroupHealthCheckType string
 // GroupScalingMode defines model for Group.ScalingMode.
 type GroupScalingMode string
 
+// GroupAffinity The affinity group of the VMs of a group, like a placement group in AWS: one the service
+// makes and keeps (rule), or existing ones of the cluster (affinity_group_ids)
+type GroupAffinity struct {
+	// AffinityGroupIds Existing affinity groups of the cluster the VMs are launched in: the service only adds and removes the VMs of the group
+	AffinityGroupIds *[]openapi_types.UUID `json:"affinity_group_ids,omitempty"`
+
+	// Enforcing With rule. False: a VM starts anyway when no host satisfies the rule; True: it waits (Pending) for a host that does
+	Enforcing *bool `json:"enforcing,omitempty"`
+
+	// Rule The service makes the affinity group asg-<group>. spread: the VMs run on different hosts; together: on the same host
+	Rule *GroupAffinityRule `json:"rule"`
+}
+
+// GroupAffinityRule defines model for GroupAffinity.Rule.
+type GroupAffinityRule string
+
 // GroupCreate defines model for GroupCreate.
 type GroupCreate struct {
+	// Affinity The affinity group of the VMs; a change applies to the running VMs at once. null: none (those of the launch template stay)
+	Affinity                      *GroupAffinity     `json:"affinity"`
 	ClusterConfigurationProfileID openapi_types.UUID `json:"cluster_configuration_profile_id"`
 	DesiredCapacity               int                `json:"desired_capacity"`
 
@@ -818,7 +934,10 @@ type GroupCreate struct {
 	NewInstancesProtectedFromScaleIn *bool                   `json:"new_instances_protected_from_scale_in,omitempty"`
 	ScalingMode                      *GroupCreateScalingMode `json:"scaling_mode,omitempty"`
 	SoftScaleDownEnabled             *bool                   `json:"soft_scale_down_enabled,omitempty"`
-	Tags                             *map[string]string      `json:"tags,omitempty"`
+
+	// SuspendedProcesses Processes suspended from the start, like suspend-processes right after the creation but without a moment in between
+	SuspendedProcesses *[]SuspendProcess  `json:"suspended_processes,omitempty"`
+	Tags               *map[string]string `json:"tags,omitempty"`
 
 	// TerminationNoticeSeconds Seconds between the termination warning and the termination: 0 (no warning) or 60..3600
 	TerminationNoticeSeconds *int `json:"termination_notice_seconds,omitempty"`
@@ -832,6 +951,8 @@ type GroupCreateScalingMode string
 
 // GroupUpdate Only the fields given change
 type GroupUpdate struct {
+	// Affinity null: the VMs leave the affinity groups of this setting, and the one the service made is removed
+	Affinity                      *GroupAffinity              `json:"affinity,omitempty"`
 	ClusterConfigurationProfileID *openapi_types.UUID         `json:"cluster_configuration_profile_id,omitempty"`
 	DesiredCapacity               *int                        `json:"desired_capacity,omitempty"`
 	HealthCheckGracePeriod        *int                        `json:"health_check_grace_period,omitempty"`
@@ -906,20 +1027,28 @@ type Initialization struct {
 
 // Instance instance_id is the oVirt VM id; id is the row id (its last 6 characters end the VM name)
 type Instance struct {
+	// AffinityGroupIds The affinity groups the affinity setting of the group put the VM in (not those of its launch template)
+	AffinityGroupIds   *[]openapi_types.UUID `json:"affinity_group_ids"`
 	AutoscalingGroupID *openapi_types.UUID   `json:"autoscaling_group_id"`
 	CreatedAt          Time                  `json:"created_at"`
 	HealthStatus       *InstanceHealthStatus `json:"health_status,omitempty"`
 
 	// HealthStatusReason Why the instance is unhealthy
-	HealthStatusReason    *string                 `json:"health_status_reason"`
-	ID                    openapi_types.UUID      `json:"id"`
-	InstanceID            openapi_types.UUID      `json:"instance_id"`
-	LaunchTemplateID      *openapi_types.UUID     `json:"launch_template_id"`
-	LaunchTemplateVersion *int                    `json:"launch_template_version"`
-	LifecycleState        *InstanceLifecycleState `json:"lifecycle_state,omitempty"`
-	ProtectedFromScaleIn  *bool                   `json:"protected_from_scale_in,omitempty"`
-	Provisioned           *bool                   `json:"provisioned,omitempty"`
-	ProvisionedAt         *time.Time              `json:"provisioned_at"`
+	HealthStatusReason *string `json:"health_status_reason"`
+
+	// HealthStatusSource Who marked it unhealthy. While ReplaceUnhealthy is suspended, the mark of a health check goes away once the instance is healthy again, the one of set-health stays
+	HealthStatusSource    *InstanceHealthStatusSource `json:"health_status_source"`
+	ID                    openapi_types.UUID          `json:"id"`
+	InstanceID            openapi_types.UUID          `json:"instance_id"`
+	LaunchTemplateID      *openapi_types.UUID         `json:"launch_template_id"`
+	LaunchTemplateVersion *int                        `json:"launch_template_version"`
+	LifecycleState        *InstanceLifecycleState     `json:"lifecycle_state,omitempty"`
+
+	// PlacementReason Why no host is suitable for the VM, like a hard affinity rule, or hosts that are full or not up: the instance stays Pending and starts once one is
+	PlacementReason      *string    `json:"placement_reason"`
+	ProtectedFromScaleIn *bool      `json:"protected_from_scale_in,omitempty"`
+	Provisioned          *bool      `json:"provisioned,omitempty"`
+	ProvisionedAt        *time.Time `json:"provisioned_at"`
 
 	// RebalanceRecommendedAt Since when the instance is scheduled to be replaced (instance refresh, maximum instance lifetime)
 	RebalanceRecommendedAt *time.Time `json:"rebalance_recommended_at"`
@@ -941,6 +1070,9 @@ type Instance struct {
 
 // InstanceHealthStatus defines model for Instance.HealthStatus.
 type InstanceHealthStatus string
+
+// InstanceHealthStatusSource defines model for Instance.HealthStatusSource.
+type InstanceHealthStatusSource string
 
 // InstanceLifecycleState defines model for Instance.LifecycleState.
 type InstanceLifecycleState string
@@ -1506,6 +1638,37 @@ type RefreshPreferencesResponse struct {
 // RefreshPreferencesResponseScaleInProtectedInstances defines model for RefreshPreferencesResponse.ScaleInProtectedInstances.
 type RefreshPreferencesResponseScaleInProtectedInstances string
 
+// SuspendProcess A process of a group that is suspended from its creation on
+type SuspendProcess struct {
+	Process SuspendProcessProcess `json:"process"`
+	Reason  *string               `json:"reason"`
+}
+
+// SuspendProcessProcess defines model for SuspendProcess.Process.
+type SuspendProcessProcess string
+
+// SuspendProcesses defines model for SuspendProcesses.
+type SuspendProcesses struct {
+	// Processes None given: all of them
+	Processes *[]SuspendProcessesProcesses `json:"processes,omitempty"`
+
+	// Reason Shown with the group and in the oVirt events
+	Reason *string `json:"reason"`
+}
+
+// SuspendProcessesProcesses defines model for SuspendProcesses.Processes.
+type SuspendProcessesProcesses string
+
+// SuspendedProcess A process of a group the controller does not run (AWS SuspendedProcess)
+type SuspendedProcess struct {
+	Process     SuspendedProcessProcess `json:"process"`
+	Reason      *string                 `json:"reason"`
+	SuspendedAt time.Time               `json:"suspended_at"`
+}
+
+// SuspendedProcessProcess defines model for SuspendedProcess.Process.
+type SuspendedProcessProcess string
+
 // VnicProfileAssignment The vNIC profile of a VM NIC; a NIC the template does not have is added
 type VnicProfileAssignment struct {
 	// Nic NIC name in oVirt, e.g. nic1
@@ -1541,6 +1704,9 @@ type AttachLoadBalancerJSONRequestBody = LoadBalancerAttachmentCreate
 
 // SetDesiredCapacityJSONRequestBody defines body for SetDesiredCapacity for application/json ContentType.
 type SetDesiredCapacityJSONRequestBody = DesiredCapacity
+
+// SuspendProcessesJSONRequestBody defines body for SuspendProcesses for application/json ContentType.
+type SuspendProcessesJSONRequestBody = SuspendProcesses
 
 // CompleteInstanceLifecycleActionJSONRequestBody defines body for CompleteInstanceLifecycleAction for application/json ContentType.
 type CompleteInstanceLifecycleActionJSONRequestBody = InstanceLifecycleActionResult
@@ -1969,6 +2135,44 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /v2/groups/{group_id}/set-desired-capacity (the `SetDesiredCapacity` operationId).
 	SetDesiredCapacity(ctx context.Context, groupID openapi_types.UUID, body SetDesiredCapacityJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SuspendProcessesWithBody Suspend Processes
+	//
+	// Like AWS SuspendProcesses, for the processes
+	//
+	// - `ReplaceUnhealthy`: unhealthy instances stay in service. One a health check marked is
+	//   healthy again once its checks are good; the mark of set-health stays. A replacement that
+	//   has started goes on, except one that waits for a host: it is cancelled.
+	// - `HealthCheck`: the instances are not checked; only set-health changes their health.
+	//
+	// Everything else goes on: the removal of an instance via the API and the launch of another
+	// one for it, scaling, instance refresh (of the unhealthy instances too), the removal of the
+	// group. Only the maximum instance lifetime waits while an unhealthy instance is kept. A
+	// process suspended already stays so; a reason given replaces the former one.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /v2/groups/{group_id}/suspend-processes (the `SuspendProcesses` operationId).
+	SuspendProcessesWithBody(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SuspendProcesses Suspend Processes
+	//
+	// Like AWS SuspendProcesses, for the processes
+	//
+	// - `ReplaceUnhealthy`: unhealthy instances stay in service. One a health check marked is
+	//   healthy again once its checks are good; the mark of set-health stays. A replacement that
+	//   has started goes on, except one that waits for a host: it is cancelled.
+	// - `HealthCheck`: the instances are not checked; only set-health changes their health.
+	//
+	// Everything else goes on: the removal of an instance via the API and the launch of another
+	// one for it, scaling, instance refresh (of the unhealthy instances too), the removal of the
+	// group. Only the maximum instance lifetime waits while an unhealthy instance is kept. A
+	// process suspended already stays so; a reason given replaces the former one.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /v2/groups/{group_id}/suspend-processes (the `SuspendProcesses` operationId).
+	SuspendProcesses(ctx context.Context, groupID openapi_types.UUID, body SuspendProcessesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetInfo Get Info
 	//
@@ -2540,6 +2744,64 @@ func (c *rawClient) SetDesiredCapacityWithBody(ctx context.Context, groupID open
 // Corresponds with POST /v2/groups/{group_id}/set-desired-capacity (the `SetDesiredCapacity` operationId).
 func (c *rawClient) SetDesiredCapacity(ctx context.Context, groupID openapi_types.UUID, body SetDesiredCapacityJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSetDesiredCapacityRequest(c.Server, groupID, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SuspendProcessesWithBody Suspend Processes
+//
+// # Like AWS SuspendProcesses, for the processes
+//
+//   - `ReplaceUnhealthy`: unhealthy instances stay in service. One a health check marked is
+//     healthy again once its checks are good; the mark of set-health stays. A replacement that
+//     has started goes on, except one that waits for a host: it is cancelled.
+//   - `HealthCheck`: the instances are not checked; only set-health changes their health.
+//
+// Everything else goes on: the removal of an instance via the API and the launch of another
+// one for it, scaling, instance refresh (of the unhealthy instances too), the removal of the
+// group. Only the maximum instance lifetime waits while an unhealthy instance is kept. A
+// process suspended already stays so; a reason given replaces the former one.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /v2/groups/{group_id}/suspend-processes (the `SuspendProcesses` operationId).
+func (c *rawClient) SuspendProcessesWithBody(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSuspendProcessesRequestWithBody(c.Server, groupID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SuspendProcesses Suspend Processes
+//
+// # Like AWS SuspendProcesses, for the processes
+//
+//   - `ReplaceUnhealthy`: unhealthy instances stay in service. One a health check marked is
+//     healthy again once its checks are good; the mark of set-health stays. A replacement that
+//     has started goes on, except one that waits for a host: it is cancelled.
+//   - `HealthCheck`: the instances are not checked; only set-health changes their health.
+//
+// Everything else goes on: the removal of an instance via the API and the launch of another
+// one for it, scaling, instance refresh (of the unhealthy instances too), the removal of the
+// group. Only the maximum instance lifetime waits while an unhealthy instance is kept. A
+// process suspended already stays so; a reason given replaces the former one.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /v2/groups/{group_id}/suspend-processes (the `SuspendProcesses` operationId).
+func (c *rawClient) SuspendProcesses(ctx context.Context, groupID openapi_types.UUID, body SuspendProcessesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSuspendProcessesRequest(c.Server, groupID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3546,6 +3808,53 @@ func NewSetDesiredCapacityRequestWithBody(server string, groupID openapi_types.U
 	return req, nil
 }
 
+// NewSuspendProcessesRequest calls the generic SuspendProcesses builder with application/json body
+func NewSuspendProcessesRequest(server string, groupID openapi_types.UUID, body SuspendProcessesJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSuspendProcessesRequestWithBody(server, groupID, "application/json", bodyReader)
+}
+
+// NewSuspendProcessesRequestWithBody constructs an http.Request for the SuspendProcesses method, with any body, and a specified content type
+func NewSuspendProcessesRequestWithBody(server string, groupID openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "group_id", groupID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v2/groups/" + pathParam0 + "/suspend-processes"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewGetInfoRequest constructs an http.Request for the GetInfo method
 func NewGetInfoRequest(server string) (*http.Request, error) {
 	var err error
@@ -4383,6 +4692,44 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /v2/groups/{group_id}/set-desired-capacity (the `SetDesiredCapacity` operationId).
 	SetDesiredCapacityWithResponse(ctx context.Context, groupID openapi_types.UUID, body SetDesiredCapacityJSONRequestBody, reqEditors ...RequestEditorFn) (*SetDesiredCapacityResponse, error)
+
+	// SuspendProcessesWithBodyWithResponse Suspend Processes
+	//
+	// Like AWS SuspendProcesses, for the processes
+	//
+	// - `ReplaceUnhealthy`: unhealthy instances stay in service. One a health check marked is
+	//   healthy again once its checks are good; the mark of set-health stays. A replacement that
+	//   has started goes on, except one that waits for a host: it is cancelled.
+	// - `HealthCheck`: the instances are not checked; only set-health changes their health.
+	//
+	// Everything else goes on: the removal of an instance via the API and the launch of another
+	// one for it, scaling, instance refresh (of the unhealthy instances too), the removal of the
+	// group. Only the maximum instance lifetime waits while an unhealthy instance is kept. A
+	// process suspended already stays so; a reason given replaces the former one.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v2/groups/{group_id}/suspend-processes (the `SuspendProcesses` operationId).
+	SuspendProcessesWithBodyWithResponse(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SuspendProcessesResponse, error)
+
+	// SuspendProcessesWithResponse Suspend Processes
+	//
+	// Like AWS SuspendProcesses, for the processes
+	//
+	// - `ReplaceUnhealthy`: unhealthy instances stay in service. One a health check marked is
+	//   healthy again once its checks are good; the mark of set-health stays. A replacement that
+	//   has started goes on, except one that waits for a host: it is cancelled.
+	// - `HealthCheck`: the instances are not checked; only set-health changes their health.
+	//
+	// Everything else goes on: the removal of an instance via the API and the launch of another
+	// one for it, scaling, instance refresh (of the unhealthy instances too), the removal of the
+	// group. Only the maximum instance lifetime waits while an unhealthy instance is kept. A
+	// process suspended already stays so; a reason given replaces the former one.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v2/groups/{group_id}/suspend-processes (the `SuspendProcesses` operationId).
+	SuspendProcessesWithResponse(ctx context.Context, groupID openapi_types.UUID, body SuspendProcessesJSONRequestBody, reqEditors ...RequestEditorFn) (*SuspendProcessesResponse, error)
 
 	// GetInfoWithResponse Get Info
 	//
@@ -5855,6 +6202,96 @@ func (r SetDesiredCapacityResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r SetDesiredCapacityResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SuspendProcessesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Group
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
+	// JSON504 the response for an HTTP 504 `application/json` response
+	JSON504 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SuspendProcessesResponse) GetJSON200() *Group {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r SuspendProcessesResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r SuspendProcessesResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SuspendProcessesResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r SuspendProcessesResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r SuspendProcessesResponse) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r SuspendProcessesResponse) GetJSON502() *Error {
+	return r.JSON502
+}
+
+// GetJSON504 returns the response for an HTTP 504 `application/json` response
+func (r SuspendProcessesResponse) GetJSON504() *Error {
+	return r.JSON504
+}
+
+// GetBody returns the raw response body bytes
+func (r SuspendProcessesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SuspendProcessesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SuspendProcessesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SuspendProcessesResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -7455,6 +7892,56 @@ func (c *ClientWithResponses) SetDesiredCapacityWithResponse(ctx context.Context
 	return ParseSetDesiredCapacityResponse(rsp)
 }
 
+// SuspendProcessesWithBodyWithResponse Suspend Processes
+//
+// # Like AWS SuspendProcesses, for the processes
+//
+//   - `ReplaceUnhealthy`: unhealthy instances stay in service. One a health check marked is
+//     healthy again once its checks are good; the mark of set-health stays. A replacement that
+//     has started goes on, except one that waits for a host: it is cancelled.
+//   - `HealthCheck`: the instances are not checked; only set-health changes their health.
+//
+// Everything else goes on: the removal of an instance via the API and the launch of another
+// one for it, scaling, instance refresh (of the unhealthy instances too), the removal of the
+// group. Only the maximum instance lifetime waits while an unhealthy instance is kept. A
+// process suspended already stays so; a reason given replaces the former one.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v2/groups/{group_id}/suspend-processes (the `SuspendProcesses` operationId).
+func (c *ClientWithResponses) SuspendProcessesWithBodyWithResponse(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SuspendProcessesResponse, error) {
+	rsp, err := c.SuspendProcessesWithBody(ctx, groupID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSuspendProcessesResponse(rsp)
+}
+
+// SuspendProcessesWithResponse Suspend Processes
+//
+// # Like AWS SuspendProcesses, for the processes
+//
+//   - `ReplaceUnhealthy`: unhealthy instances stay in service. One a health check marked is
+//     healthy again once its checks are good; the mark of set-health stays. A replacement that
+//     has started goes on, except one that waits for a host: it is cancelled.
+//   - `HealthCheck`: the instances are not checked; only set-health changes their health.
+//
+// Everything else goes on: the removal of an instance via the API and the launch of another
+// one for it, scaling, instance refresh (of the unhealthy instances too), the removal of the
+// group. Only the maximum instance lifetime waits while an unhealthy instance is kept. A
+// process suspended already stays so; a reason given replaces the former one.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v2/groups/{group_id}/suspend-processes (the `SuspendProcesses` operationId).
+func (c *ClientWithResponses) SuspendProcessesWithResponse(ctx context.Context, groupID openapi_types.UUID, body SuspendProcessesJSONRequestBody, reqEditors ...RequestEditorFn) (*SuspendProcessesResponse, error) {
+	rsp, err := c.SuspendProcesses(ctx, groupID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSuspendProcessesResponse(rsp)
+}
+
 // GetInfoWithResponse Get Info
 //
 // Returns a wrapper object for the known response body format(s).
@@ -8766,6 +9253,81 @@ func ParseSetDesiredCapacityResponse(rsp *http.Response) (*SetDesiredCapacityRes
 	}
 
 	response := &SetDesiredCapacityResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Group
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSuspendProcessesResponse parses an HTTP response from a SuspendProcessesWithResponse call
+func ParseSuspendProcessesResponse(rsp *http.Response) (*SuspendProcessesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SuspendProcessesResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

@@ -7,8 +7,9 @@ info:
 
     Every /v2 path but POST /v2/tokens needs an SSO token of the engine, as
     'Authorization: Bearer <token>' or 'X-Auth-Token: <token>', of a user the [AUTH] auth-plugin
-    allows. /healthz and /metrics are open (probes, Prometheus).
-  version: 2.1.1
+    allows. /healthz and /metrics are open (probes, Prometheus); /metrics asks for the token of
+    [API] metrics-token when it is set.
+  version: 2.3.0
 paths:
   /healthz:
     get:
@@ -27,6 +28,7 @@ paths:
       tags:
       - service
       summary: Metrics
+      description: Metrics of the service for Prometheus (docs/monitoring.md)
       operationId: metrics
       responses:
         '200':
@@ -35,6 +37,12 @@ paths:
             text/plain:
               schema:
                 type: string
+        '401':
+          description: '[API] metrics-token is set and the request does not have it'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v2/tokens:
     post:
       tags:
@@ -541,8 +549,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: An autoscaling group has the name (also one being deleted), or a vNIC profile of
-            its name is on a network of the group
+          description: An autoscaling group has the name (also one being deleted), a vNIC profile of its
+            name is on a network of the group, or the engine has an affinity group of its name
           content:
             application/json:
               schema:
@@ -747,6 +755,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v2/groups/{group_id}/affinity-groups:
+    get:
+      tags:
+      - groups
+      summary: List Group Affinity Groups
+      description: |-
+        The affinity groups the service keeps for the group (affinity with a rule): the current one,
+        and those of a former cluster VMs are still in. Existing ones the group uses are not listed
+      operationId: list_group_affinity_groups
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
+      parameters:
+      - name: group_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Group Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GroupAffinityGroup'
+                title: Response List Group Affinity Groups
+        '401':
+          description: No token, or the engine does not accept it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The user is not allowed to manage autoscaling
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'The request is outside the schema (detail: the list of problems), or a value is
+            not allowed (detail: the message)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The engine is not reachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: The engine did not answer in time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such object
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v2/groups/{group_id}/vnic-profiles:
     get:
       tags:
@@ -890,6 +965,167 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: Group being deleted, or in its cooldown with honor_cooldown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v2/groups/{group_id}/suspend-processes:
+    post:
+      tags:
+      - groups
+      summary: Suspend Processes
+      description: |-
+        Like AWS SuspendProcesses, for the processes
+
+        - `ReplaceUnhealthy`: unhealthy instances stay in service. One a health check marked is
+          healthy again once its checks are good; the mark of set-health stays. A replacement that
+          has started goes on, except one that waits for a host: it is cancelled.
+        - `HealthCheck`: the instances are not checked; only set-health changes their health.
+
+        Everything else goes on: the removal of an instance via the API and the launch of another
+        one for it, scaling, instance refresh (of the unhealthy instances too), the removal of the
+        group. Only the maximum instance lifetime waits while an unhealthy instance is kept. A
+        process suspended already stays so; a reason given replaces the former one.
+      operationId: suspend_processes
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
+      parameters:
+      - name: group_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Group Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuspendProcesses'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '401':
+          description: No token, or the engine does not accept it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The user is not allowed to manage autoscaling
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'The request is outside the schema (detail: the list of problems), or a value is
+            not allowed (detail: the message)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The engine is not reachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: The engine did not answer in time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such object
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: The group is being deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v2/groups/{group_id}/resume-processes:
+    post:
+      tags:
+      - groups
+      summary: Resume Processes
+      description: |-
+        Like AWS ResumeProcesses. After ReplaceUnhealthy the instances are checked first, and only
+        those still unhealthy are replaced, by the instance maintenance policy of the group.
+      operationId: resume_processes
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
+      parameters:
+      - name: group_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Group Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResumeProcesses'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '401':
+          description: No token, or the engine does not accept it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The user is not allowed to manage autoscaling
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'The request is outside the schema (detail: the list of problems), or a value is
+            not allowed (detail: the message)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The engine is not reachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: The engine did not answer in time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such object
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: The group is being deleted
           content:
             application/json:
               schema:
@@ -4470,6 +4706,68 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v2/activities:
+    get:
+      tags:
+      - groups
+      summary: List All Activities
+      description: Activities of all groups, the newest first; those of a deleted group are gone with
+        it
+      operationId: list_all_activities
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          default: 100
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Activity'
+                title: Response List All Activities
+        '401':
+          description: No token, or the engine does not accept it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The user is not allowed to manage autoscaling
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'The request is outside the schema (detail: the list of problems), or a value is
+            not allowed (detail: the message)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The engine is not reachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: The engine did not answer in time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   schemas:
     Activity:
@@ -4820,6 +5118,18 @@ components:
             its security groups, and new VMs get it instead of the vNIC profile of the launch template.
             Security groups changed here apply to the running VMs at once; VMs on a former network are
             replaced by an instance refresh
+        affinity:
+          anyOf:
+          - $ref: '#/components/schemas/GroupAffinity'
+          - type: 'null'
+          description: 'The affinity group of the VMs; a change applies to the running VMs at once. null:
+            none (those of the launch template stay)'
+        suspended_processes:
+          items:
+            $ref: '#/components/schemas/SuspendedProcess'
+          type: array
+          title: Suspended Processes
+          description: The processes that are suspended (suspend-processes)
         id:
           type: string
           format: uuid
@@ -4836,6 +5146,13 @@ components:
           type: string
           format: date-time
           title: Updated At
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          description: 'Only in the answer to its creation or change: what may not work as expected (a
+            hard affinity rule in a cluster with fewer hosts than max_size)'
       type: object
       required:
       - name
@@ -4849,6 +5166,71 @@ components:
       - created_at
       - updated_at
       title: Group
+    GroupAffinity:
+      properties:
+        rule:
+          anyOf:
+          - type: string
+            enum:
+            - spread
+            - together
+          - type: 'null'
+          title: Rule
+          description: 'The service makes the affinity group asg-<group>. spread: the VMs run on different
+            hosts; together: on the same host'
+        enforcing:
+          type: boolean
+          title: Enforcing
+          description: 'With rule. False: a VM starts anyway when no host satisfies the rule; True: it
+            waits (Pending) for a host that does'
+          default: false
+        affinity_group_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Affinity Group Ids
+          description: 'Existing affinity groups of the cluster the VMs are launched in: the service only
+            adds and removes the VMs of the group'
+      type: object
+      title: GroupAffinity
+      description: |-
+        The affinity group of the VMs of a group, like a placement group in AWS: one the service
+        makes and keeps (rule), or existing ones of the cluster (affinity_group_ids)
+    GroupAffinityGroup:
+      properties:
+        cluster_id:
+          type: string
+          format: uuid
+          title: Cluster Id
+        affinity_group_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Affinity Group Id
+          description: null until it is made in the engine
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: asg-<group>
+        current:
+          type: boolean
+          title: Current
+          description: 'False: of a former cluster or setting; removed once no VM is in it'
+        instances:
+          type: integer
+          title: Instances
+          description: Instances of the group in it
+          default: 0
+      type: object
+      required:
+      - cluster_id
+      - current
+      title: GroupAffinityGroup
+      description: An affinity group the service keeps for a group
     GroupCreate:
       properties:
         name:
@@ -4958,6 +5340,19 @@ components:
             its security groups, and new VMs get it instead of the vNIC profile of the launch template.
             Security groups changed here apply to the running VMs at once; VMs on a former network are
             replaced by an instance refresh
+        affinity:
+          anyOf:
+          - $ref: '#/components/schemas/GroupAffinity'
+          - type: 'null'
+          description: 'The affinity group of the VMs; a change applies to the running VMs at once. null:
+            none (those of the launch template stay)'
+        suspended_processes:
+          items:
+            $ref: '#/components/schemas/SuspendProcess'
+          type: array
+          title: Suspended Processes
+          description: Processes suspended from the start, like suspend-processes right after the creation
+            but without a moment in between
       type: object
       required:
       - name
@@ -5156,6 +5551,12 @@ components:
           - type: 'null'
           title: Network Interfaces
           description: 'All of them ([]: none; the vNIC profiles of the launch template again)'
+        affinity:
+          anyOf:
+          - $ref: '#/components/schemas/GroupAffinity'
+          - type: 'null'
+          description: 'null: the VMs leave the affinity groups of this setting, and the one the service
+            made is removed'
       type: object
       title: GroupUpdate
       description: Only the fields given change
@@ -5395,6 +5796,16 @@ components:
           - type: 'null'
           title: Health Status Reason
           description: Why the instance is unhealthy
+        health_status_source:
+          anyOf:
+          - type: string
+            enum:
+            - health_check
+            - api
+          - type: 'null'
+          title: Health Status Source
+          description: Who marked it unhealthy. While ReplaceUnhealthy is suspended, the mark of a health
+            check goes away once the instance is healthy again, the one of set-health stays
         replacement_of:
           anyOf:
           - type: string
@@ -5420,6 +5831,23 @@ components:
           title: Vnic Profile Ids
           description: 'NIC name -> the vNIC profile of the group it was launched with (null: the group
             named no NICs); a profile no longer current means a former network'
+        affinity_group_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+          - type: 'null'
+          title: Affinity Group Ids
+          description: The affinity groups the affinity setting of the group put the VM in (not those
+            of its launch template)
+        placement_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Placement Reason
+          description: 'Why no host is suitable for the VM, like a hard affinity rule, or hosts that are
+            full or not up: the instance stays Pending and starts once one is'
         created_at:
           type: string
           format: date-time
@@ -7270,6 +7698,82 @@ components:
       - scale_in_protected_instances
       title: RefreshPreferencesResponse
       description: The preferences of a refresh with the defaults resolved
+    ResumeProcesses:
+      properties:
+        processes:
+          items:
+            type: string
+            enum:
+            - HealthCheck
+            - ReplaceUnhealthy
+          type: array
+          title: Processes
+          description: 'None given: all of them'
+      type: object
+      title: ResumeProcesses
+    SuspendProcess:
+      properties:
+        process:
+          type: string
+          enum:
+          - HealthCheck
+          - ReplaceUnhealthy
+          title: Process
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Reason
+      type: object
+      required:
+      - process
+      title: SuspendProcess
+      description: A process of a group that is suspended from its creation on
+    SuspendProcesses:
+      properties:
+        processes:
+          items:
+            type: string
+            enum:
+            - HealthCheck
+            - ReplaceUnhealthy
+          type: array
+          title: Processes
+          description: 'None given: all of them'
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Reason
+          description: Shown with the group and in the oVirt events
+      type: object
+      title: SuspendProcesses
+    SuspendedProcess:
+      properties:
+        process:
+          type: string
+          enum:
+          - HealthCheck
+          - ReplaceUnhealthy
+          title: Process
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Reason
+        suspended_at:
+          type: string
+          format: date-time
+          title: Suspended At
+      type: object
+      required:
+      - process
+      - suspended_at
+      title: SuspendedProcess
+      description: A process of a group the controller does not run (AWS SuspendedProcess)
     Token:
       properties:
         token:

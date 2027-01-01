@@ -213,9 +213,23 @@ func (p *pass) upgraded(ctx context.Context, api Kubernetes, waits string) (bool
 			return false, "", err
 		}
 	}
+	several := p.cluster.ControlPlaneReplicas > 1
+	if several {
+		if api == nil {
+			return false, waits, nil
+		}
+		// before any VM may start with the new image: kubeadm takes the version from there
+		if err := api.SetVersion(ctx, text(p.cluster.PlatformVersion)); err != nil {
+			return false, "", p.unreachable(err)
+		}
+	}
 	current, _, err := p.refresh(ctx, p.controlPlane())
 	if err != nil {
 		return false, "", err
+	}
+	if several && waits != "" {
+		// one at a time
+		return false, waits, nil
 	}
 	instances, err := p.instances(ctx)
 	if err != nil {
@@ -247,6 +261,9 @@ func (p *pass) upgraded(ctx context.Context, api Kubernetes, waits string) (bool
 		}
 		p.log.WithField("vm", id).Info("the control plane VM is replaced")
 		err := p.Autoscaling.DeleteInstance(ctx, id, autoscaling.DeleteInstanceParams{DecrementDesiredCapacity: new(false)})
+		if several {
+			return false, "A control plane VM is being replaced", notFoundIsFine(err)
+		}
 		return false, "The control plane VM is being deleted; another one takes its place", notFoundIsFine(err)
 	}
 	if waits != "" {

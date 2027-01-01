@@ -105,6 +105,8 @@ func (h handlers) RestoreCluster(ctx context.Context, request openapi.RestoreClu
 		return conflict("The cluster is being deleted")
 	case errors.Is(err, store.ErrNotActive):
 		return conflict("The cluster is not active")
+	case errors.Is(err, store.ErrSeveral):
+		return conflict("This version of the service restores only clusters with one control plane node")
 	case errors.Is(err, store.ErrNoDataDisk):
 		return conflict("The control plane has no data disk: it cannot be replaced")
 	case errors.As(err, &newer):

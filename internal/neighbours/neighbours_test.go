@@ -70,7 +70,7 @@ func TestAllThere(t *testing.T) {
 	w := start(t, nil)
 	for range 3 {
 		expect(t, w.Dependencies(), map[openapi.DependencyName]string{
-			"autoscaling": "Ok 2.1.1", "provider-ovn": "Ok", "engine": "Ok 4.5.6-1.el9",
+			"autoscaling": "Ok 2.3.0", "provider-ovn": "Ok", "engine": "Ok 4.5.6-1.el9",
 		})
 	}
 	if calls := len(w.autoscaling.Calls()); calls != 1 {
@@ -85,14 +85,14 @@ func TestTooOld(t *testing.T) {
 	w := start(t, nil)
 	w.autoscaling.SetVersion("2.0.0")
 	expect(t, w.Dependencies(), map[openapi.DependencyName]string{
-		"autoscaling":  "TooOld 2.0.0 ovirt-autoscaling 2.0.0 is too old: 2.1.1 or later is needed",
+		"autoscaling":  "TooOld 2.0.0 ovirt-autoscaling 2.0.0 is too old: 2.3.0 or later is needed",
 		"provider-ovn": "Ok", "engine": "Ok",
 	})
-	if err := w.Ready(); err == nil || !strings.Contains(err.Error(), "2.0.0 is too old: 2.1.1 or later is needed") {
+	if err := w.Ready(); err == nil || !strings.Contains(err.Error(), "2.0.0 is too old: 2.3.0 or later is needed") {
 		t.Errorf("got %v", err)
 	}
 	// after the update nobody has to wait
-	w.autoscaling.SetVersion("2.1.1")
+	w.autoscaling.SetVersion("2.3.0")
 	if err := w.Ready(); err != nil {
 		t.Error(err)
 	}

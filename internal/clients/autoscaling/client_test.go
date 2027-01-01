@@ -89,8 +89,8 @@ func (w *world) states(t *testing.T, group uuid.UUID) []string {
 func TestVersion(t *testing.T) {
 	w := start(t, clients.Timeout)
 	for version, good := range map[string]bool{
-		"2.1.1": true, "2.1.1.dev3": true, "2.1.1rc1": true, "2.10.0": true, "3.0.0": true,
-		"2.0.0": false, "2.1.0": false, "1.9.9": false, "unknown": false, "": false,
+		"2.3.0": true, "2.3.0.dev3": true, "2.3.1rc1": true, "2.10.0": true, "3.0.0": true,
+		"2.0.0": false, "2.2.9": false, "1.9.9": false, "unknown": false, "": false,
 	} {
 		w.autoscaling.SetVersion(version)
 		found, err := w.client.CheckVersion(t.Context())

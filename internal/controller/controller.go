@@ -18,6 +18,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/etcd"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/metrics"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
@@ -49,6 +50,11 @@ type Kubernetes interface {
 	// Drain takes one step at emptying a node and returns the pods that are left
 	Drain(ctx context.Context, node kube.Node) ([]string, error)
 	DeleteNode(ctx context.Context, name string) error
+	// EtcdMembers returns the members of etcd, one for each control plane node
+	EtcdMembers(ctx context.Context) ([]etcd.Member, error)
+	RemoveEtcdMember(ctx context.Context, member etcd.Member) error
+	// SetVersion gives the next control plane nodes their version of Kubernetes
+	SetVersion(ctx context.Context, version string) error
 	// RemoveDeadNode does so once the volumes of a node without its VM are free, and tells whether it has
 	RemoveDeadNode(ctx context.Context, name string) (bool, error)
 	// InstallVolumes creates or changes the driver of the persistent volumes

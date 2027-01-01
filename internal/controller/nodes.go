@@ -323,7 +323,19 @@ func (p *pass) controlPlaneJoin(ctx context.Context) error {
 	if p.cluster.ControlPlaneReplicas == 1 {
 		return errSkip
 	}
-	return p.allReady(ctx)
+	api, err := p.connect(ctx)
+	if err != nil {
+		return err
+	}
+	seen, err := api.Nodes(ctx)
+	if err != nil {
+		return p.unreachable(err)
+	}
+	_, waits, err := p.lookAtControlPlane(ctx, api, seen)
+	if err == nil && waits != "" {
+		err = waitFor("%s", waits)
+	}
+	return err
 }
 
 func (p *pass) ready(ctx context.Context) error {
@@ -478,6 +490,10 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 	_, strays := p.strayPorts(ctx)
 	leaves, waits, err := p.lookAtControlPlane(ctx, api, seen)
 	errs := []error{strays, err}
+	if err != nil {
+		// an upgrade does not go on without knowing how the control plane is
+		waits = cmp(waits, describe(err))
+	}
 	issues = append(issues, leaves...)
 	if !slices.EqualFunc(issues, p.cluster.Issues, func(a, b openapi.HealthIssue) bool { return a.Code == b.Code && a.Message == b.Message }) {
 		if err := p.Store.SetClusterIssues(ctx, p.cluster, issues); err != nil {
@@ -544,6 +560,9 @@ func (p *pass) lookAtControlPlane(ctx context.Context, api Kubernetes, seen []ku
 		if _, err := p.observe(ctx, api, seen, nodes, instances); err != nil {
 			return nil, "", err
 		}
+	}
+	if p.cluster.ControlPlaneReplicas > 1 {
+		return p.several(ctx, api, seen, nodes, instances)
 	}
 	if p.movable() {
 		waits, err := p.replace(ctx, instances)

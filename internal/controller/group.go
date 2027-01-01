@@ -29,6 +29,10 @@ const (
 	// is down
 	terminatingTimeout = 7200
 
+	// severalDelay is how long the requests to a control plane node may take to end before it leaves; the
+	// connections that wait for changes, which all components have, would stay for ever
+	severalDelay = 15
+
 	targetName = "ovks"
 	// WebhookSecret is the name of the secret that signs the messages of ovirt-autoscaling
 	WebhookSecret = "webhook"
@@ -117,8 +121,13 @@ func (p *pass) ensureMachines(ctx context.Context, m machines) (uuid.UUID, error
 			if err != nil {
 				return "", err
 			}
+			var suspended *[]autoscaling.SuspendProcess
+			if m.group == nil && p.cluster.ControlPlaneReplicas > 1 {
+				suspended = &[]autoscaling.SuspendProcess{{Process: autoscaling.SuspendProcessProcessReplaceUnhealthy, Reason: new(suspendReason)}}
+			}
 			g, err := p.Autoscaling.CreateGroup(ctx, autoscaling.GroupCreate{
-				Name: m.name, NamingTemplate: m.naming, LaunchTemplateID: template, LaunchTemplateVersion: new("$Latest"),
+				SuspendedProcesses: suspended,
+				Name:               m.name, NamingTemplate: m.naming, LaunchTemplateID: template, LaunchTemplateVersion: new("$Latest"),
 				ClusterConfigurationProfileID: p.Settings.Autoscaling.Profile, MaxSize: int(m.maximum), NetworkInterfaces: nics,
 				ScalingMode: new(autoscaling.GroupCreateScalingModeManual), HealthCheckType: new(autoscaling.GroupCreateHealthCheckTypeOvirt),
 				InstanceMaintenancePolicy:        &m.policy,
@@ -500,13 +509,13 @@ func (p *pass) attach(ctx context.Context, group uuid.UUID) error {
 			return nil
 		}
 	}
-	// new connections would have nowhere to go: the only control plane node leaves without a delay
-	var delay *int
+	delay := severalDelay
 	if p.cluster.ControlPlaneReplicas == 1 {
-		delay = new(0)
+		// new connections would have nowhere to go: the only control plane node leaves without a delay
+		delay = 0
 	}
 	_, err = p.Autoscaling.AttachLoadBalancer(ctx, group, autoscaling.LoadBalancerAttachmentCreate{
-		PoolID: pool, ProtocolPort: apiPort, SubnetID: &p.cluster.SubnetID, DeregistrationDelay: delay,
+		PoolID: pool, ProtocolPort: apiPort, SubnetID: &p.cluster.SubnetID, DeregistrationDelay: &delay,
 	})
 	if clients.IsConflict(err) {
 		return nil

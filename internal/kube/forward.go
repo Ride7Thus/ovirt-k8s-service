@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -28,23 +29,56 @@ var ErrNoEtcd = errors.New("no etcd of the cluster is ready")
 // Snapshot writes all data of the cluster to w and returns its size. Nobody outside of the nodes reaches
 // etcd: the way leads through the API to the kubelet, as `kubectl port-forward` goes.
 func (c *Cluster) Snapshot(ctx context.Context, w io.Writer) (int64, error) {
-	pods, err := c.api.CoreV1().Pods(metav1.NamespaceSystem).List(ctx, metav1.ListOptions{LabelSelector: "component=etcd,tier=control-plane"})
-	if err != nil {
-		return 0, fmt.Errorf("the pods of etcd: %w", err)
-	}
-	i := slices.IndexFunc(pods.Items, func(p corev1.Pod) bool {
-		return p.DeletionTimestamp == nil && slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
-			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-		})
-	})
-	if i < 0 {
-		return 0, ErrNoEtcd
-	}
-	config, err := c.authorities.EtcdClient(certificateTTL)
+	dial, config, err := c.etcd(ctx, "")
 	if err != nil {
 		return 0, err
 	}
-	return etcd.Snapshot(ctx, func(ctx context.Context) (net.Conn, error) { return c.forward(ctx, &pods.Items[i], etcdPort) }, config, w)
+	return etcd.Snapshot(ctx, dial, config, w)
+}
+
+// etcd returns the way to an etcd that is ready, to the one on the node last only if there is no other.
+func (c *Cluster) etcd(ctx context.Context, last string) (etcd.Dial, *tls.Config, error) {
+	pods, err := c.api.CoreV1().Pods(metav1.NamespaceSystem).List(ctx, metav1.ListOptions{LabelSelector: "component=etcd,tier=control-plane"})
+	if err != nil {
+		return nil, nil, fmt.Errorf("the pods of etcd: %w", err)
+	}
+	var pod *corev1.Pod
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		ready := p.DeletionTimestamp == nil && slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		})
+		if ready && (pod == nil || pod.Spec.NodeName == last) {
+			pod = p
+		}
+	}
+	if pod == nil {
+		return nil, nil, ErrNoEtcd
+	}
+	config, err := c.authorities.EtcdClient(certificateTTL)
+	return func(ctx context.Context) (net.Conn, error) { return c.forward(ctx, pod, etcdPort) }, config, err
+}
+
+// EtcdMembers returns the members of etcd.
+func (c *Cluster) EtcdMembers(ctx context.Context) ([]etcd.Member, error) {
+	dial, config, err := c.etcd(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*timeout)
+	defer cancel()
+	return etcd.Members(ctx, dial, config)
+}
+
+// RemoveEtcdMember takes a member out of etcd: it asks another one, if there is any.
+func (c *Cluster) RemoveEtcdMember(ctx context.Context, member etcd.Member) error {
+	dial, config, err := c.etcd(ctx, member.Name)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*timeout)
+	defer cancel()
+	return etcd.Remove(ctx, dial, config, member.ID)
 }
 
 // forward connects to a port of a pod.
