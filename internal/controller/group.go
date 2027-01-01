@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -296,6 +298,10 @@ func (p *pass) controlPlaneImage(ctx context.Context) (uuid.UUID, error) {
 // returns the versions of the launch template with the size and the image asked for, and the last one.
 func (p *pass) refresh(ctx context.Context, m machines) (map[int]bool, autoscaling.LaunchTemplateVersion, error) {
 	current, latest := map[int]bool{}, autoscaling.LaunchTemplateVersion{}
+	// the address of this service is in both
+	if _, err := p.notificationTarget(ctx); err != nil {
+		return nil, latest, err
+	}
 	template, err := p.launchTemplate(ctx, m)
 	if err != nil {
 		return nil, latest, err
@@ -423,8 +429,8 @@ func (p *pass) hooks(ctx context.Context, group uuid.UUID) error {
 	return nil
 }
 
-// notificationTarget is where ovirt-autoscaling sends its messages: one for all clusters. Its
-// secret cannot be read back, so it is set once by each active controller.
+// notificationTarget is where ovirt-autoscaling sends its messages: one for all clusters of a
+// database. Its secret cannot be read back; its name tells which one it has.
 func (c *Controller) notificationTarget(ctx context.Context) (uuid.UUID, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -436,12 +442,20 @@ func (c *Controller) notificationTarget(ctx context.Context) (uuid.UUID, error) 
 		return uuid.Nil, err
 	}
 	secret, address := key.Reveal(), c.Settings.API.PublicURL+"/hooks/v1/autoscaling"
+	// the secret is of the database: another ovirt-k8s-service at the same ovirt-autoscaling has its
+	// own target, and this one keeps it on another host
+	sum := sha256.Sum256([]byte(targetName + ":" + secret))
+	name := targetName + "-" + hex.EncodeToString(sum[:4])
 	targets, err := c.Autoscaling.NotificationTargets(ctx)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	for _, t := range targets {
-		if t.Name == targetName {
+		if t.Name == name && text(t.URL) == address && text(t.CaFile) == c.Settings.Autoscaling.NotificationCAFile {
+			c.target = t.ID
+			return t.ID, nil
+		}
+		if t.Name == name {
 			t, err := c.Autoscaling.UpdateNotificationTarget(ctx, t.ID, autoscaling.NotificationTargetUpdate{
 				URL: &address, Secret: &secret, CaFile: &c.Settings.Autoscaling.NotificationCAFile, VerifyTLS: new(true),
 			})
@@ -452,7 +466,7 @@ func (c *Controller) notificationTarget(ctx context.Context) (uuid.UUID, error) 
 		}
 	}
 	t, err := c.Autoscaling.CreateNotificationTarget(ctx, autoscaling.NotificationTargetCreate{
-		Name: targetName, Type: "webhook", URL: &address, Secret: &secret, CaFile: &c.Settings.Autoscaling.NotificationCAFile, VerifyTLS: new(true),
+		Name: name, Type: "webhook", URL: &address, Secret: &secret, CaFile: &c.Settings.Autoscaling.NotificationCAFile, VerifyTLS: new(true),
 	})
 	if err == nil {
 		c.target = t.ID

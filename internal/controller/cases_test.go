@@ -233,6 +233,37 @@ func TestSettingsForNewNodes(t *testing.T) {
 	}
 }
 
+// The service moved to another host: ovirt-autoscaling gets the address, also when no group is made. The
+// target of another ovirt-k8s-service stays as it is.
+func TestOtherAddress(t *testing.T) {
+	t.Parallel()
+	w := start(t)
+	address := "https://other.test/ovirt-k8s-service-api/hooks/v1/autoscaling"
+	other, err := w.groups.CreateNotificationTarget(t.Context(), autoscaling.NotificationTargetCreate{Name: targetName + "-0a1b2c3d", Type: "webhook", URL: &address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := w.cluster(t, "prod")
+	w.drive(t, id, openapi.ClusterStatusACTIVE)
+	w.settings.API.PublicURL = "https://moved.test/ovirt-k8s-service-api"
+	if err := w.pass(t, w.controller(t), id); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := w.groups.NotificationTargets(t.Context())
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("%v %+v", err, targets)
+	}
+	for _, target := range targets {
+		want := w.settings.API.PublicURL + "/hooks/v1/autoscaling"
+		if target.ID == other.ID {
+			want = address
+		}
+		if text(target.URL) != want {
+			t.Errorf("%s: %s, not %s", target.Name, text(target.URL), want)
+		}
+	}
+}
+
 // Whatever there is of a cluster, nothing is left of it.
 func TestDeleteFromAnyState(t *testing.T) {
 	t.Parallel()
@@ -263,7 +294,8 @@ func TestDeleteFromAnyState(t *testing.T) {
 			fail = w.autoscaling.Fail
 		}
 		if operation == "create_notification_target" {
-			operation = "update_notification_target" // it is there from the clusters before
+			// it is there from the clusters before, and not right any more
+			operation, w.settings.Autoscaling.NotificationCAFile = "update_notification_target", "/other/ca.pem"
 		}
 		fail(operation, fake.Status(http.StatusUnprocessableEntity))
 		w.drive(t, id, openapi.ClusterStatusFAILED)

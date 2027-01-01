@@ -85,7 +85,7 @@ func TestSeparateHost(t *testing.T) {
 	}
 
 	// its Apache does not run yet
-	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	closed, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

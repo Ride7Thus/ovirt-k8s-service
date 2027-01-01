@@ -383,6 +383,9 @@ func (a *Autoscaling) updateNotificationTarget(r *request) (int, any) {
 	if body.URL != nil {
 		t.URL = body.URL
 	}
+	if body.CaFile != nil {
+		t.CaFile = body.CaFile
+	}
 	if body.Secret != nil {
 		t.secret, t.SecretSet = *body.Secret, *body.Secret != ""
 	}

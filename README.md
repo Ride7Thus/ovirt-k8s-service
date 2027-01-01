@@ -134,9 +134,9 @@ host of the engine, set `OVKS_URL=https://<name of the VM>/ovirt-k8s-service-api
 
 `ovirt-k8s-service-podman` and `ovirt-k8s-service-docker` run the image instead of the package
 `ovirt-k8s-service`, with the same configuration, setup and unit. `dnf swap ovirt-k8s-service
-ovirt-k8s-service-podman` goes from one to another. The unit does not pull the image
-`localhost/ovirt-k8s-service:<version>`: install `ovirt-k8s-service-image`, or name another one in
-`/etc/ovirt-k8s-service/container.env` and pull it.
+ovirt-k8s-service-podman` goes from one to another, back to the package with `--allowerasing`: the image goes too.
+The unit does not pull the image `localhost/ovirt-k8s-service:<version>`: install `ovirt-k8s-service-image`, or
+name another one in `/etc/ovirt-k8s-service/container.env` and pull it.
 
 ### Backup
 
@@ -150,6 +150,27 @@ Keep a copy of
 
 After a restore on a new host install the package, put the key back (mode `0600`, owned by
 `ovirt-k8s-service`) and run the setup as above. It never replaces a lost key.
+
+To move the service to another host, for example to [a VM of its own](#on-a-vm-of-its-own), set it up
+there, but do not start it. Then
+
+```bash
+# on the old host
+systemctl disable --now ovirt-k8s-service
+pg_dump -Fc --no-owner --no-acl -n ovirt_k8s_service engine > ovks.dump     # as the user postgres
+tar -C / -cf ovks.tar etc/pki/ovirt-k8s-service/keys var/lib/ovirt-k8s-service/backups
+# on the new one, with both files; <role> is the user in `db --url`
+psql -d <database> -c 'DROP SCHEMA ovirt_k8s_service CASCADE' \
+    -c 'CREATE SCHEMA ovirt_k8s_service AUTHORIZATION <role>'               # as the user postgres
+pg_restore -n ovirt_k8s_service --no-owner --role=<role> -d <database> ovks.dump
+tar -C / -xf ovks.tar
+chown -R ovirt-k8s-service: /etc/pki/ovirt-k8s-service/keys /var/lib/ovirt-k8s-service/backups
+systemctl start ovirt-k8s-service
+```
+
+and take your own settings along. The clusters go on all the time. ovirt-autoscaling, the nodes that come
+later and the driver of the volumes get the new address from the service itself; a node that runs does not need
+it. Never start the old one again: both would manage the same clusters.
 
 To rotate the key, add a line with a higher number, `2 <32 random bytes in base64>`: new secrets use
 it, the old ones still need the old line.

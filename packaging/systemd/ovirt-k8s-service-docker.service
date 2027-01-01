@@ -13,6 +13,10 @@ After=ovirt-k8s-service-prepare.service
 Environment=IMAGE=@IMAGE@
 EnvironmentFile=-/etc/ovirt-k8s-service/container.env
 EnvironmentFile=/run/ovirt-k8s-service/unit.env
+# the image of the package -image, when docker does not have it: it was installed for the other one, or
+# before docker ran
+ExecStartPre=-/bin/sh -c '/usr/bin/docker image inspect "$$IMAGE" >/dev/null 2>&1 || [ ! -e /usr/share/ovirt-k8s-service/image.tar ] || /usr/bin/docker load -q -i /usr/share/ovirt-k8s-service/image.tar'
+TimeoutStartSec=5min
 ExecStartPre=-/usr/bin/docker rm -f ovirt-k8s-service
 ExecStart=/usr/bin/docker run --rm --name ovirt-k8s-service --pull never --network host \
     --volume /etc/ovirt-k8s-service:/etc/ovirt-k8s-service:ro,z \

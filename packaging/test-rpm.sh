@@ -129,7 +129,11 @@ serves podman
 step "docker"
 # podman plays docker, with the package podman-docker; the unit needs the one of docker too
 printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/true\n' > /etc/systemd/system/docker.service
+# docker has no images of podman: the unit loads the one of the package
+systemctl stop $name
+podman rmi -f localhost/$name:$version >/dev/null
 dnf -q -y swap $name-podman $name-docker
+systemctl start $name
 packages $name-common $name-docker $name-image
 serves docker
 $name-setup db --engine

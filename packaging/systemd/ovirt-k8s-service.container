@@ -31,6 +31,10 @@ DropCapability=ALL
 Environment=IMAGE=@IMAGE@
 EnvironmentFile=-/etc/ovirt-k8s-service/container.env
 EnvironmentFile=/run/ovirt-k8s-service/unit.env
+# the image of the package -image, when podman does not have it: it was installed for the other one, or
+# somebody removed it
+ExecStartPre=-/bin/sh -c '/usr/bin/podman image inspect "$$IMAGE" >/dev/null 2>&1 || [ ! -e /usr/share/ovirt-k8s-service/image.tar ] || /usr/bin/podman load -q -i /usr/share/ovirt-k8s-service/image.tar'
+TimeoutStartSec=5min
 Restart=always
 RestartSec=5
 

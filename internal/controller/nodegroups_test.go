@@ -192,7 +192,7 @@ func TestNodeGroup(t *testing.T) {
 	f.active(t, g.ID)
 	want := []string{
 		// this instance of the service looks at the target for the first time
-		"create_launch_template", "create_group", "update_notification_target", "create_lifecycle_hook", "create_lifecycle_hook", "update_group",
+		"create_launch_template", "create_group", "create_lifecycle_hook", "create_lifecycle_hook", "update_group",
 		"complete_instance_lifecycle_action", "complete_instance_lifecycle_action",
 	}
 	if got := f.changes(); !slices.Equal(got, want) {
