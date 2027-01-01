@@ -147,7 +147,11 @@ func (p *pass) judge(ctx context.Context, g *store.NodeGroup, ready int, updatin
 		if now.Sub(since) > shortTimeout {
 			status = openapi.NodeGroupStatusDEGRADED
 			if reason == "" {
-				reason = fmt.Sprintf("Fewer nodes than desired are ready: %d", g.DesiredSize)
+				reason = fmt.Sprintf("Only %d of %d nodes are ready", ready, g.DesiredSize)
+				// ovirt-autoscaling makes another VM after one that did not start: what was wrong is still so
+				if last := text(g.StatusReason); g.Status == status && last != "" && !strings.HasPrefix(last, "Only ") {
+					reason = last
+				}
 			}
 		} else {
 			p.busy = true

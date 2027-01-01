@@ -555,7 +555,7 @@ func TestWorkerDoesNotJoin(t *testing.T) {
 	f.round(t)
 	f.advance(shortTimeout + time.Minute)
 	f.round(t)
-	if g := f.now(t, g.ID); g.Status != openapi.NodeGroupStatusDEGRADED || !strings.Contains(text(g.StatusReason), "3") || f.event(t, "NodeGroupDegraded") == "" {
+	if g := f.now(t, g.ID); g.Status != openapi.NodeGroupStatusDEGRADED || text(g.StatusReason) != "Only 2 of 3 nodes are ready" || f.event(t, "NodeGroupDegraded") == "" {
 		t.Errorf("%s %q", g.Status, text(g.StatusReason))
 	}
 	f.silent = false
@@ -1029,7 +1029,16 @@ func TestEngineStartsNoVM(t *testing.T) {
 		row := f.now(t, g.ID)
 		return row.Status == openapi.NodeGroupStatusDEGRADED && strings.Contains(text(row.StatusReason), told)
 	})
+	// the last reason stays as long as nodes are missing and there is no other
+	f.silent = true
 	f.engine.CannotRun("")
+	f.round(t)
+	f.advance(shortTimeout + time.Minute)
+	f.round(t)
+	if row := f.now(t, g.ID); !strings.Contains(text(row.StatusReason), told) {
+		t.Errorf("no longer told: %q", text(row.StatusReason))
+	}
+	f.silent = false
 	f.active(t, g.ID)
 	if row := f.now(t, g.ID); row.StatusReason != nil {
 		t.Errorf("still told: %s", *row.StatusReason)
