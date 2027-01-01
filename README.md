@@ -111,12 +111,17 @@ authority, append `apache-ca.pem`. Then, on the VM as root:
 
 ```bash
 dnf install ./ovirt-k8s-service-<version>-1.el9.x86_64.rpm ./ovirt-k8s-service-common-<version>-1.el9.noarch.rpm
+# the certificate: SSLCertificateFile and SSLCertificateKeyFile in /etc/httpd/conf.d/ssl.conf
+setsebool -P httpd_can_network_connect on     # SELinux: Apache may pass requests to the service
+systemctl enable --now httpd
 ovirt-k8s-service-setup host --engine-url https://<engine>/ovirt-engine --engine-ca-file /root/ca.pem
 ovirt-k8s-service-setup db --url postgresql://<user>@<host>/<database>
 ovirt-k8s-service-setup engine-user     # prints two commands for the host of the engine, then asks for the password
 ovirt-k8s-service-setup provider-ovn
 systemctl start ovirt-k8s-service
 ```
+
+The [configuration profile](#installation) of ovirt-autoscaling is needed here as well.
 
 `host` checks the certificates and writes the addresses; `--public-host` gives another name than
 `hostname`, `--public-ca-file` the authorities of a certificate the engine has not signed. The

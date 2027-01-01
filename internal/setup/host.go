@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
@@ -94,7 +95,9 @@ func (s *Setup) separateHost(flags *flag.FlagSet) func(context.Context) error {
 		); err != nil {
 			return err
 		}
-		if err := presents(ctx, name, nodes); err != nil {
+		if err := presents(ctx, name, nodes); errors.Is(err, syscall.ECONNREFUSED) {
+			s.say("WARNING: nothing answers on port 443 of %s: start its Apache. The nodes ask there for their configuration", name)
+		} else if err != nil {
 			s.say("WARNING: the nodes would not trust the Apache of this host yet: %v", err)
 			s.say("Give it a certificate for %s of an authority in %s", name, nodesFile)
 		}

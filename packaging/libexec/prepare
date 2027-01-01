@@ -1,6 +1,7 @@
 #!/bin/sh
 # ovirt-k8s-service-prepare.service, before every start of ovirt-k8s-service: writes to
-# /run/ovirt-k8s-service, so that the service needs no settings engine-setup already knows
+# /run/ovirt-k8s-service, so that the service needs no settings engine-setup already knows. The setup
+# runs it too, with the name of its command
 #
 #   auto.conf      the lowest layer of the configuration: the addresses of the engine, and of
 #                  ovirt-autoscaling and ovirt-provider-ovn on the same host
@@ -33,7 +34,7 @@ fqdn=$(setting ENGINE_FQDN)
 case $fqdn in
     ''|*[!A-Za-z0-9.-]*)
         # on a host of its own `ovirt-k8s-service-setup host` sets the addresses
-        [ -e "/etc/$user/conf.d/30-host.conf" ] ||
+        [ "${1-}" = host ] || [ -e "/etc/$user/conf.d/30-host.conf" ] ||
             echo "warning: no ENGINE_FQDN in $conf: not the host of the engine? Run $user-setup host" >&2
         fqdn= ;;
 esac

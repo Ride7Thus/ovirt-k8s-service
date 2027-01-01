@@ -11,7 +11,7 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "$name-setup: run it as root" >&2
     exit 1
 fi
-/usr/libexec/$name/prepare
+/usr/libexec/$name/prepare "${1-}"
 
 if [ -x /usr/bin/ovks-server ]; then
     exec /usr/bin/ovks-server setup "$@"

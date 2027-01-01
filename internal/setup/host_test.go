@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"encoding/pem"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,6 +81,20 @@ func TestSeparateHost(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 	if out := s.out.String(); !strings.Contains(out, "WARNING: the nodes would not trust") || !strings.Contains(out, "notification-ca-file") {
+		t.Error(out)
+	}
+
+	// its Apache does not run yet
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = closed.Close()
+	s.out.Reset()
+	if err := s.Run(t.Context(), append(args, ca, "--public-host", closed.Addr().String())); err != nil {
+		t.Fatal(err)
+	}
+	if out := s.out.String(); !strings.Contains(out, "start its Apache") || strings.Contains(out, "would not trust") {
 		t.Error(out)
 	}
 
