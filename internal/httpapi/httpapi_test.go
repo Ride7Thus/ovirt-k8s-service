@@ -99,6 +99,10 @@ func (s *server) ListEvents(_ context.Context, r openapi.ListEventsRequestObject
 	return openapi.ListEvents200JSONResponse{}, nil
 }
 
+func (s *server) ListAllEvents(context.Context, openapi.ListAllEventsRequestObject) (openapi.ListAllEventsResponseObject, error) {
+	return nil, errUnused
+}
+
 // open lets everybody in.
 func open() map[string]Authenticator {
 	pass := func(r *http.Request) (*http.Request, error) { return r, nil }

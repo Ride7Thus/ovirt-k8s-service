@@ -51,6 +51,7 @@ type Clusters interface {
 	Nodes(ctx context.Context, clusters ...uuid.UUID) ([]store.Node, error)
 	AddEvent(ctx context.Context, event store.Event) error
 	Events(ctx context.Context, cluster uuid.UUID, limit int) ([]store.Event, error)
+	AllEvents(ctx context.Context, limit int) ([]store.Event, error)
 
 	Versions(ctx context.Context) ([]store.KubernetesVersion, error)
 	Version(ctx context.Context, version string) (*store.KubernetesVersion, error)

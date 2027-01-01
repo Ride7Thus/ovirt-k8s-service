@@ -687,12 +687,15 @@ type ClusterNetworkCreate struct {
 
 // ClusterResources The objects of the cluster in the other services; null until they are created
 type ClusterResources struct {
-	AutoscalingGroupID *string `json:"autoscaling_group_id"`
+	AutoscalingGroupID   *string `json:"autoscaling_group_id"`
+	AutoscalingGroupName *string `json:"autoscaling_group_name"`
 
 	// DataDiskID The disk of the engine with all data of the cluster (etcd); it outlives the control plane VM
-	DataDiskID     *string `json:"data_disk_id"`
-	FloatingIPID   *string `json:"floating_ip_id"`
-	LoadBalancerID *string `json:"load_balancer_id"`
+	DataDiskID       *string `json:"data_disk_id"`
+	DataDiskName     *string `json:"data_disk_name"`
+	FloatingIPID     *string `json:"floating_ip_id"`
+	LoadBalancerID   *string `json:"load_balancer_id"`
+	LoadBalancerName *string `json:"load_balancer_name"`
 }
 
 // ClusterRestore defines model for ClusterRestore.
@@ -831,12 +834,13 @@ type Error struct {
 
 // Event defines model for Event.
 type Event struct {
-	Message    string    `json:"message"`
-	Reason     string    `json:"reason"`
-	ResourceID *string   `json:"resource_id"`
-	Time       time.Time `json:"time"`
-	Type       EventType `json:"type"`
-	User       *string   `json:"user"`
+	ClusterID  openapi_types.UUID `json:"cluster_id"`
+	Message    string             `json:"message"`
+	Reason     string             `json:"reason"`
+	ResourceID *string            `json:"resource_id"`
+	Time       time.Time          `json:"time"`
+	Type       EventType          `json:"type"`
+	User       *string            `json:"user"`
 }
 
 // EventType defines model for Event.type.
@@ -995,13 +999,14 @@ type NodeRole string
 // NodeGroup defines model for NodeGroup.
 type NodeGroup struct {
 	// Autoscaling `desired_size` follows the pods
-	Autoscaling        bool               `json:"autoscaling"`
-	AutoscalingGroupID *string            `json:"autoscaling_group_id"`
-	ClusterID          openapi_types.UUID `json:"cluster_id"`
-	CPU                int32              `json:"cpu"`
-	CreatedAt          time.Time          `json:"created_at"`
-	DiskSizeGb         int32              `json:"disk_size_gb"`
-	ID                 openapi_types.UUID `json:"id"`
+	Autoscaling          bool               `json:"autoscaling"`
+	AutoscalingGroupID   *string            `json:"autoscaling_group_id"`
+	AutoscalingGroupName *string            `json:"autoscaling_group_name"`
+	ClusterID            openapi_types.UUID `json:"cluster_id"`
+	CPU                  int32              `json:"cpu"`
+	CreatedAt            time.Time          `json:"created_at"`
+	DiskSizeGb           int32              `json:"disk_size_gb"`
+	ID                   openapi_types.UUID `json:"id"`
 
 	// KubernetesVersion A minor version of Kubernetes
 	//
@@ -1304,6 +1309,11 @@ type ListEventsParams struct {
 	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// ListAllEventsParams defines parameters for ListAllEvents.
+type ListAllEventsParams struct {
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // DeleteNodeGroupParams defines parameters for DeleteNodeGroup.
 type DeleteNodeGroupParams struct {
 	// Force Delete the VMs at once, without draining the nodes
@@ -1441,6 +1451,9 @@ type ServerInterface interface {
 	// UpgradeCluster Upgrade the control plane of a cluster
 	// (POST /v1/clusters/{cluster_id}/upgrade)
 	UpgradeCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// ListAllEvents The events of all clusters, the newest first
+	// (GET /v1/events)
+	ListAllEvents(w http.ResponseWriter, r *http.Request, params ListAllEventsParams)
 	// GetInfo The service and the services it depends on
 	// (GET /v1/info)
 	GetInfo(w http.ResponseWriter, r *http.Request)
@@ -2199,6 +2212,39 @@ func (siw *ServerInterfaceWrapper) UpgradeCluster(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// ListAllEvents operation middleware
+func (siw *ServerInterfaceWrapper) ListAllEvents(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAllEventsParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAllEvents(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetInfo operation middleware
 func (siw *ServerInterfaceWrapper) GetInfo(w http.ResponseWriter, r *http.Request) {
 
@@ -2665,6 +2711,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/restore", wrapper.RestoreCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/events", wrapper.ListEvents)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/events", wrapper.ListAllEvents)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/node-groups", wrapper.ListNodeGroups)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/node-groups", wrapper.CreateNodeGroup)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/node-groups/{node_group_id}", wrapper.DeleteNodeGroup)
@@ -5398,6 +5445,87 @@ func (response UpgradeClusterdefaultJSONResponse) VisitUpgradeClusterResponse(w 
 	return err
 }
 
+type ListAllEventsRequestObject struct {
+	Params ListAllEventsParams
+}
+
+type ListAllEventsResponseObject interface {
+	VisitListAllEventsResponse(w http.ResponseWriter) error
+}
+
+type ListAllEvents200JSONResponse []Event
+
+func (response ListAllEvents200JSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllEvents401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListAllEvents401JSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllEvents403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ListAllEvents403JSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllEvents422JSONResponse struct{ InvalidJSONResponse }
+
+func (response ListAllEvents422JSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllEventsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListAllEventsdefaultJSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetInfoRequestObject struct {
 }
 
@@ -6761,6 +6889,9 @@ type StrictServerInterface interface {
 	// UpgradeCluster Upgrade the control plane of a cluster
 	// (POST /v1/clusters/{cluster_id}/upgrade)
 	UpgradeCluster(ctx context.Context, request UpgradeClusterRequestObject) (UpgradeClusterResponseObject, error)
+	// ListAllEvents The events of all clusters, the newest first
+	// (GET /v1/events)
+	ListAllEvents(ctx context.Context, request ListAllEventsRequestObject) (ListAllEventsResponseObject, error)
 	// GetInfo The service and the services it depends on
 	// (GET /v1/info)
 	GetInfo(ctx context.Context, request GetInfoRequestObject) (GetInfoResponseObject, error)
@@ -7595,6 +7726,32 @@ func (sh *strictHandler) UpgradeCluster(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpgradeClusterResponseObject); ok {
 		if err := validResponse.VisitUpgradeClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListAllEvents operation middleware
+func (sh *strictHandler) ListAllEvents(w http.ResponseWriter, r *http.Request, params ListAllEventsParams) {
+	var request ListAllEventsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAllEvents(ctx, request.(ListAllEventsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAllEvents")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAllEventsResponseObject); ok {
+		if err := validResponse.VisitListAllEventsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

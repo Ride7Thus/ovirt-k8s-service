@@ -71,8 +71,8 @@ func (h handlers) answerGroups(ctx context.Context, cluster uuid.UUID, rows ...s
 		image := version.Image(row.OS)
 		g.UpgradeAvailable = image != nil && image.TemplateID != row.TemplateID
 		for _, r := range resources {
-			if r.Kind == store.ResourceAutoscalingGroup && r.NodeGroupID != nil && *r.NodeGroupID == g.ID {
-				g.AutoscalingGroupID = r.ExternalID
+			if r.Kind == store.ResourceAutoscalingGroup && r.NodeGroupID != nil && *r.NodeGroupID == g.ID && r.ExternalID != nil {
+				g.AutoscalingGroupID, g.AutoscalingGroupName = r.ExternalID, &r.Name
 			}
 		}
 		for _, n := range nodes {

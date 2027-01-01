@@ -80,12 +80,12 @@ func TestNodeGroups(t *testing.T) {
 
 	external, path := uuid.NewString(), "/v1/node-groups/"+g.ID.String()
 	s.db.Insert(t,
-		&store.Resource{ClusterID: cluster.ID, NodeGroupID: &g.ID, Kind: store.ResourceAutoscalingGroup, Name: "x", ExternalID: &external, Step: "x"},
+		&store.Resource{ClusterID: cluster.ID, NodeGroupID: &g.ID, Kind: store.ResourceAutoscalingGroup, Name: "ovks-1-ng-default", ExternalID: &external, Step: "x"},
 		&store.Node{VMID: uuid.New(), ClusterID: cluster.ID, NodeGroupID: &g.ID, Name: "n", Role: "worker", BootstrapState: "Ready", BootstrapKeyHash: []byte("x"), KubernetesReady: true},
 		&store.Node{VMID: uuid.New(), ClusterID: cluster.ID, Name: "m", Role: "control-plane", BootstrapState: "Ready", BootstrapKeyHash: []byte("x"), KubernetesReady: true},
 	)
 	for _, where := range []string{path, groups} {
-		contains(t, s.send(t, 200, get, where, ""), external, `"nodes_ready":1`, `"desired_size":2`)
+		contains(t, s.send(t, 200, get, where, ""), external, `"autoscaling_group_name":"ovks-1-ng-default"`, `"nodes_ready":1`, `"desired_size":2`)
 	}
 	contains(t, s.send(t, 200, patch, path, `{"scaling":{"desired_size":4},"cpu":8}`), `"desired_size":4`, `"min_size":1`, `"cpu":8`, `"memory_gb":8`, `"pool":"default"`)
 	contains(t, s.send(t, 200, patch, path, `{"labels":{},"taints":[]}`), `"labels":{}`, `"taints":[]`)
