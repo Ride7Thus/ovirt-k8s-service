@@ -347,6 +347,9 @@ func (p *pass) late(ctx context.Context, reachable bool, g *store.NodeGroup, vm 
 	if node != nil && node.Ready {
 		return nil
 	}
+	if name, err := p.fell(ctx, vm); name != "" || err != nil {
+		return err
+	}
 	age := p.ages.of(vm.InstanceID, p.now())
 	switch {
 	case g.Status == openapi.NodeGroupStatusDELETING:

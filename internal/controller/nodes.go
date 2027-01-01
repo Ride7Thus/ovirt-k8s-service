@@ -70,6 +70,31 @@ func (p *pass) complete(ctx context.Context, vm uuid.UUID, result autoscaling.In
 	return notFoundIsFine(err)
 }
 
+// fell gives up a new VM that went down, with its host or by hand, and returns its name, "" when it did
+// not. ovirt-autoscaling looks at the health of a VM once it is in service: it would wait for the whole
+// timeout of the hook for one that nobody starts again.
+func (p *pass) fell(ctx context.Context, vm autoscaling.Instance) (string, error) {
+	machine, err := p.Engine.VM(ctx, vm.InstanceID.String())
+	if err != nil || machine.Status != "down" {
+		// without an answer it has the time of the hook
+		return "", nil //nolint:nilerr // see above
+	}
+	id := vm.InstanceID.String()
+	_, err = p.Autoscaling.CompleteLifecycleAction(ctx, vm.InstanceID, hookLaunching, autoscaling.InstanceLifecycleActionResultResultABANDON)
+	if clients.IsNotFound(err) {
+		// that was the pass before
+		return machine.Name, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	p.log.WithField("vm", id).Warn("a new VM went down before it was a node")
+	return machine.Name, p.Store.AddEvent(ctx, store.Event{
+		ClusterID: p.cluster.ID, Type: openapi.EventTypeWarning, Reason: "NodeDown", ResourceID: &id,
+		Message: machine.Name + " is replaced: its VM went down before it was a node",
+	})
+}
+
 // controlPlaneInit waits for the node that starts the cluster. Its API cannot be reached before the
 // VM is in service, so here the report of the node counts.
 func (p *pass) controlPlaneInit(ctx context.Context) error {
@@ -90,6 +115,16 @@ func (p *pass) controlPlaneInit(ctx context.Context) error {
 		}
 		if nodes[i].IsInit {
 			first = &nodes[i]
+		}
+	}
+	for _, vm := range instances {
+		if !waiting(vm) {
+			continue
+		}
+		if name, err := p.fell(ctx, vm); err != nil {
+			return err
+		} else if name != "" {
+			return waitFor("The VM %s went down while it started; another one takes its place", name)
 		}
 	}
 	if first == nil {

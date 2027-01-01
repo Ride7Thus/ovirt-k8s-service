@@ -523,6 +523,21 @@ func TestWorkerDoesNotJoin(t *testing.T) {
 	}
 	f.active(t, g.ID)
 
+	// one whose host fails is not waited for
+	f.silent = true
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 2 })
+	f.until(t, "a VM waits", func() bool { return len(f.autoscaling.Waiting(name)) == 1 })
+	fallen := slices.Collect(maps.Keys(f.autoscaling.Waiting(name)))[0]
+	f.engine.SetVMStatus(fallen.String(), "down")
+	f.silent = false
+	f.until(t, "it is replaced", func() bool { return !f.autoscaling.Exists(fallen) })
+	f.active(t, g.ID)
+	if message := f.event(t, "NodeDown"); message == "" {
+		t.Error("it is not told")
+	}
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 1 })
+	f.active(t, g.ID)
+
 	// one that fails says so itself
 	f.breaks = 1
 	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 2 })
