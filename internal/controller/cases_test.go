@@ -485,16 +485,20 @@ func TestHealth(t *testing.T) {
 	id := w.cluster(t, "prod")
 	w.drive(t, id, openapi.ClusterStatusACTIVE)
 	api, c := w.api(*w.row(t, id).Endpoint), w.controller(t)
-	for _, down := range []bool{true, false} {
+	for _, step := range []struct {
+		down, issue bool
+		after       time.Duration
+	}{{true, false, 0}, {false, false, 0}, {true, false, blip}, {true, true, 2 * blip}, {false, false, 2 * blip}} {
 		w.mu.Lock()
-		api.down = down
+		api.down = step.down
 		w.mu.Unlock()
+		c.now = func() time.Time { return time.Now().Add(step.after) }
 		if err := w.pass(t, c, id); err != nil {
 			t.Error(err)
 		}
 		row := w.row(t, id)
-		if (len(row.Issues) == 1 && row.Issues[0].Code == openapi.HealthIssueCodeAPIUnreachable) != down || row.Status != openapi.ClusterStatusACTIVE {
-			t.Errorf("down %t: %s %+v", down, row.Status, row.Issues)
+		if (len(row.Issues) == 1 && row.Issues[0].Code == openapi.HealthIssueCodeAPIUnreachable) != step.issue || row.Status != openapi.ClusterStatusACTIVE {
+			t.Errorf("%+v: %s %+v", step, row.Status, row.Issues)
 		}
 	}
 }

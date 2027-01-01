@@ -23,6 +23,9 @@ import (
 // silence is when a VM should have asked for its configuration.
 const silence = 10 * time.Minute
 
+// blip is how long the API of a cluster may not answer before it is a problem: a network loses packets.
+const blip = 30 * time.Second
+
 // instances are the VMs of the control plane, by their id.
 func (p *pass) instances(ctx context.Context) (map[uuid.UUID]autoscaling.Instance, error) {
 	id, err := p.external(store.ResourceAutoscalingGroup)
@@ -378,7 +381,15 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 		api = nil
 		p.log.WithError(failed).Debug("the API of the cluster does not answer")
 	}
-	if failed != nil && (p.cluster.Status != openapi.ClusterStatusUPDATING || p.overdue()) {
+	quiet := uuid.NewSHA1(p.cluster.ID, []byte("api"))
+	reported := slices.ContainsFunc(p.cluster.Issues, func(i openapi.HealthIssue) bool { return i.Code == openapi.HealthIssueCodeAPIUnreachable })
+	switch {
+	case failed == nil:
+		p.ages.drop(quiet)
+	case p.ages.of(quiet, p.now()) < blip && !reported:
+		// asked again soon
+		p.busy = true
+	case p.cluster.Status != openapi.ClusterStatusUPDATING || p.overdue():
 		issues = append(issues, openapi.HealthIssue{
 			Code: openapi.HealthIssueCodeAPIUnreachable, Message: "The API of the cluster does not answer at " + *p.cluster.Endpoint,
 			ResourceIds: []string{},
