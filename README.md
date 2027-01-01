@@ -374,7 +374,7 @@ written at every start.
 | | `every` | `21600` | seconds between two backups of a cluster, 600..604800; 0: none |
 | | `keep` | `12` | how many of each cluster are kept, 1..1000 |
 | `VOLUMES` | `storage-domains` | | the storage domains of the engine for the persistent volumes of the clusters, separated by commas; without them no volumes can be made. See [Persistent volumes](#persistent-volumes) |
-| | `driver-image` | `ghcr.io/ride7thus/ovirt-csi-driver:0.2.0` | the container image of ovirt-csi-driver |
+| | `driver-image` | `ghcr.io/ride7thus/ovirt-csi-driver:0.2.0`, by its digest | the container image of ovirt-csi-driver |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
 
 The service starts without its neighbours; `GET /v1/info` tells which of them it can use.

@@ -10,7 +10,7 @@ import (
 )
 
 // DriverImage is the ovirt-csi-driver the clusters get unless the configuration names another one.
-const DriverImage = "ghcr.io/ride7thus/ovirt-csi-driver:0.2.0"
+const DriverImage = "ghcr.io/ride7thus/ovirt-csi-driver:0.2.0@sha256:a52511f39eb2fc5341f8e5eb78e801e238323966093854e34de4ac914a058cf6"
 
 // Volumes is what the persistent volumes of a cluster need.
 type Volumes struct {

@@ -59,6 +59,8 @@ cat > "$work/seed/user-data" <<'EOF'
 # no account stays in the image
 users: []
 bootcmd:
+  # it hangs up the terminal that provision.sh writes to, and so ends it when the machine is fast
+  - systemctl mask --runtime --now serial-getty@ttyS0.service
   - mkdir -p /run/seed
   - mount -o ro /dev/disk/by-label/cidata /run/seed
 runcmd:
