@@ -58,9 +58,9 @@ type machine struct {
 	// kubeadmFails so many times
 	kubeadmFails int
 	// disk has the data of etcd; onDisk is what blkid tells about it, data is what etcd has there
-	disk         *openapi.DataDisk
+	disk *openapi.DataDisk
 	// backup is restored on the disk of the VM itself
-	backup *openapi.DataSnapshot
+	backup       *openapi.DataSnapshot
 	onDisk       string
 	data         bool
 	used, joined bool
