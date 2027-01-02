@@ -249,6 +249,7 @@ const (
 	HealthIssueCodeControlPlaneUnhealthy  HealthIssueCode = "ControlPlaneUnhealthy"
 	HealthIssueCodeEtcdMemberUnhealthy    HealthIssueCode = "EtcdMemberUnhealthy"
 	HealthIssueCodeEtcdQuorumLost         HealthIssueCode = "EtcdQuorumLost"
+	HealthIssueCodeFloatingIPMissing      HealthIssueCode = "FloatingIPMissing"
 	HealthIssueCodeLoadBalancerError      HealthIssueCode = "LoadBalancerError"
 	HealthIssueCodeNodeBootstrapTimeout   HealthIssueCode = "NodeBootstrapTimeout"
 	HealthIssueCodeNodeIdentityRejected   HealthIssueCode = "NodeIdentityRejected"
@@ -270,6 +271,8 @@ func (e HealthIssueCode) Valid() bool {
 	case HealthIssueCodeEtcdMemberUnhealthy:
 		return true
 	case HealthIssueCodeEtcdQuorumLost:
+		return true
+	case HealthIssueCodeFloatingIPMissing:
 		return true
 	case HealthIssueCodeLoadBalancerError:
 		return true

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/addons"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
@@ -439,6 +441,43 @@ func (p *pass) observe(ctx context.Context, api Kubernetes, seen []kube.Node, no
 	return ready, nil
 }
 
+// entry tells when the users cannot reach the cluster: the service itself does not use the floating IP, so
+// nothing else would show that it is gone.
+func (p *pass) entry(ctx context.Context) ([]openapi.HealthIssue, error) {
+	if r := p.resource(store.ResourceFloatingIP); r == nil || r.ExternalID == nil || p.cluster.Endpoint == nil {
+		return nil, nil
+	}
+	endpoint, err := url.Parse(*p.cluster.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	addresses, err := p.OVN.FloatingIPs(ctx, ovn.Filter{"floating_network_id": p.cluster.ExternalNetworkID.String()})
+	if err != nil {
+		// what was wrong is not over because nobody can look
+		return slices.DeleteFunc(slices.Clone(p.cluster.Issues), func(i openapi.HealthIssue) bool {
+			return i.Code != openapi.HealthIssueCodeFloatingIPMissing
+		}), err
+	}
+	// the certificate of the API is for this address only
+	i := slices.IndexFunc(addresses, func(f ovn.FloatingIP) bool {
+		return f.Address == endpoint.Hostname() && (f.Description == p.marker() || p.known(store.ResourceFloatingIP, f.ID))
+	})
+	balancer, problem := p.name("api"), ""
+	switch {
+	case i < 0:
+		problem = fmt.Sprintf("is gone. Create it again with the same address, for the port of the load balancer %s and with the description %q",
+			balancer, p.marker())
+	case addresses[i].PortID == "":
+		problem = "leads nowhere. Associate it with the port of the load balancer " + balancer
+	default:
+		return nil, nil
+	}
+	return []openapi.HealthIssue{{
+		Code: openapi.HealthIssueCodeFloatingIPMissing, ResourceIds: []string{},
+		Message: fmt.Sprintf("The cluster works, but its users cannot reach it: the floating IP %s %s", endpoint.Hostname(), problem),
+	}}, nil
+}
+
 func leaving(i autoscaling.Instance) bool {
 	return i.LifecycleState != nil && strings.HasPrefix(string(*i.LifecycleState), "Terminating")
 }
@@ -487,9 +526,11 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 			Code: openapi.HealthIssueCodeBackupFailed, Message: "The cluster is not backed up: " + *backup.StatusReason, ResourceIds: []string{},
 		})
 	}
+	entry, lookup := p.entry(ctx)
+	issues = append(issues, entry...)
 	_, strays := p.strayPorts(ctx)
 	leaves, waits, err := p.lookAtControlPlane(ctx, api, seen)
-	errs := []error{strays, err}
+	errs := []error{lookup, strays, err}
 	if err != nil {
 		// an upgrade does not go on without knowing how the control plane is
 		waits = cmp(waits, describe(err))

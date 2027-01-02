@@ -1507,6 +1507,7 @@ components:
         - NodeBootstrapTimeout
         - NodeIdentityRejected
         - ApiUnreachable
+        - FloatingIPMissing
         - ControlPlaneUnhealthy
         - EtcdQuorumLost
         - EtcdMemberUnhealthy

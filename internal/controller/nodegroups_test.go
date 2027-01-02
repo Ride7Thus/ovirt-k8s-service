@@ -695,6 +695,35 @@ func TestDeadNodeBeforeItsReplacement(t *testing.T) {
 	f.round(t)
 }
 
+// The service does not use the floating IP: it has to look whether the users still have it.
+func TestFloatingIPMissing(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	f.round(t)
+	told := func(what string) func() bool {
+		return func() bool {
+			message := f.issue(t, openapi.HealthIssueCodeFloatingIPMissing)
+			return what == "" && message == "" || what != "" && strings.Contains(message, what)
+		}
+	}
+	if !told("")() {
+		t.Fatal(f.row(t, f.id).Issues)
+	}
+	back := f.ovn.LoseFloatingIPs()
+	f.until(t, "it is told", told("is gone. Create it again with the same address"))
+	if f.event(t, "FloatingIPMissing") == "" {
+		t.Error("no event")
+	}
+	back(false)
+	f.until(t, "it leads nowhere", told("leads nowhere"))
+	back(true)
+	f.until(t, "it is fine", told(""))
+	// the new one is known by its description
+	f.remove(t, f.id)
+	f.until(t, "the cluster is gone", func() bool { return f.row(t, f.id) == nil })
+	f.empty(t)
+}
+
 // The port of a VM that is stopped stays: the VM may be started again. Also when somebody has renamed it.
 func TestStoppedVMKeepsItsPort(t *testing.T) {
 	t.Parallel()

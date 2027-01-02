@@ -266,7 +266,7 @@ The port has only what the clusters need: the configuration of the nodes, the vo
 connections of the control plane VMs. Each of these VMs keeps one open (`ovks-link.service`, with a token signed by
 the key of its cluster), and the service reaches the Kubernetes API only through them. The certificate of the port is
 of an authority of the service itself, which is in its database. The load balancer with its floating IP stays, for
-`kubectl` and for the users of the cluster.
+`kubectl` and for the users of the cluster. When the floating IP is gone, `health` has the problem `FloatingIPMissing`.
 
 OVN tracks the connections of a network with a service proxy, as it does in one with security groups. In a network
 that other VMs share this costs them a little of their throughput.
@@ -411,7 +411,7 @@ origin `ovirt-k8s-service` and the VM or the oVirt cluster it is about:
 | Severity | Events |
 |---|---|
 | normal | a cluster or a node group is created, changed, scaled, ready, deleted; the control plane is upgraded; a backup is restored; a user makes or deletes a backup; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
-| warning | the API of a cluster does not answer; the control plane VM is gone and another one goes on with its data; one of several control plane VMs is replaced; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM; a cluster cannot be backed up; a user has asked for a restore |
+| warning | the API of a cluster does not answer; its floating IP is gone; the control plane VM is gone and another one goes on with its data; one of several control plane VMs is replaced; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM; a cluster cannot be backed up; a user has asked for a restore |
 | error | the creation of a cluster has failed |
 | alert | a second machine has asked for the configuration of a node |
 

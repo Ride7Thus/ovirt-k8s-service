@@ -600,6 +600,28 @@ func (o *OVN) unplug(vm string) {
 	})
 }
 
+// LoseFloatingIPs deletes all floating IPs behind the back of the service and returns a function that brings them
+// back, with other ids and with or without their port.
+func (o *OVN) LoseFloatingIPs() func(associated bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	lost := o.floatingIPs.items
+	o.floatingIPs.items = nil
+	return func(associated bool) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.floatingIPs.items = nil
+		for _, f := range lost {
+			f = maps.Clone(f)
+			f["id"] = uuid.NewString()
+			if !associated {
+				f["port_id"], f["fixed_ip_address"] = nil, nil
+			}
+			o.floatingIPs.items = append(o.floatingIPs.items, f)
+		}
+	}
+}
+
 // Stop takes the port of a virtual machine down, as when the VM is stopped.
 func (o *OVN) Stop(vm string) {
 	o.mu.Lock()
