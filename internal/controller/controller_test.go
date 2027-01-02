@@ -171,6 +171,8 @@ type api struct {
 	harm []string
 	// stale are the control plane nodes that the data of a backup still has pods of
 	stale map[string]bool
+	// domains are the ones CoreDNS knows
+	domains []string
 }
 
 func (a *api) call(ctx context.Context, do func() error) error {
@@ -330,6 +332,16 @@ func (a *api) DNSReady(ctx context.Context) (ready bool, err error) {
 
 func (a *api) MoveDNS(ctx context.Context, _ []kube.Node) (bool, error) {
 	return false, a.call(ctx, func() error { return nil })
+}
+
+func (a *api) SetNames(ctx context.Context, domains []string) (changed bool, err error) {
+	return changed, a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		changed = !slices.Equal(a.domains, domains)
+		a.domains = slices.Clone(domains)
+		return nil
+	})
 }
 
 func (a *api) RevokeToken(ctx context.Context, vm uuid.UUID) error {

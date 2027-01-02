@@ -567,7 +567,7 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 		if moved {
 			p.log.Info("CoreDNS moves from the control plane to the workers")
 		}
-		errs = append(errs, err, p.driver(ctx, api))
+		errs = append(errs, err, p.driver(ctx, api), p.answerNames(ctx, api))
 	}
 	more, err := p.volumes().Sweep(ctx, p.cluster.ID)
 	p.busy = p.busy || more

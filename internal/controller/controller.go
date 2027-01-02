@@ -45,6 +45,8 @@ type Kubernetes interface {
 	DNSReady(ctx context.Context) (bool, error)
 	// MoveDNS moves CoreDNS from the control plane to workers, if it is time to
 	MoveDNS(ctx context.Context, nodes []kube.Node) (bool, error)
+	// SetNames tells CoreDNS the domains of OVN, and whether that is new to it
+	SetNames(ctx context.Context, domains []string) (bool, error)
 	RevokeToken(ctx context.Context, vm uuid.UUID) error
 	SetNode(ctx context.Context, node kube.Node, want kube.NodeSettings) error
 	// Drain takes one step at emptying a node and returns the pods that are left
@@ -255,6 +257,8 @@ type pass struct {
 	busy bool
 	// entrance is set once it is known, see enter
 	entrance *entrance
+	// domains are those of the names the cluster has in the DNS of OVN, see nameNodes
+	domains []string
 }
 
 // marker tells in the other services whose an object is.

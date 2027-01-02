@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -75,6 +76,7 @@ func (p *pass) nameNodes(ctx context.Context) error {
 	if err != nil || network.Domain == nil || *network.Domain == "" {
 		return err
 	}
+	p.domains = []string{strings.TrimSuffix(*network.Domain, ".")}
 	ports, err := p.ports(ctx)
 	if err != nil {
 		return err
@@ -108,6 +110,30 @@ func (p *pass) nameNodes(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// answerNames lets the pods find the names of OVN, see kube.Cluster.SetNames.
+func (p *pass) answerNames(ctx context.Context, api Kubernetes) error {
+	domains := p.domains
+	if p.cluster.InternalEndpoint != nil {
+		endpoint, err := url.Parse(*p.cluster.InternalEndpoint)
+		if err != nil {
+			return err
+		}
+		// the load balancer may be in another network
+		if _, domain, _ := strings.Cut(endpoint.Hostname(), "."); domain != "" && !slices.Contains(domains, domain) {
+			domains = append(domains, domain)
+		}
+	}
+	if len(domains) == 0 {
+		// it may only be unknown now: what CoreDNS has does no harm
+		return nil
+	}
+	changed, err := api.SetNames(ctx, domains)
+	if changed {
+		p.log.WithField("domains", domains).Info("CoreDNS knows the domains of OVN")
+	}
+	return err
 }
 
 // ports are those of the VMs with the security groups of the cluster.

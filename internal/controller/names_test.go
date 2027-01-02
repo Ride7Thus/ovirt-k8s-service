@@ -2,6 +2,7 @@ package controller
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +30,13 @@ func (f *farm) domain(t *testing.T) string {
 	return *network.Domain
 }
 
+// knows are the domains CoreDNS has been told.
+func (f *farm) knows() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.api.domains)
+}
+
 func TestNames(t *testing.T) {
 	t.Parallel()
 	f := named(t, func(w *world) { w.ovn.ServeNames(false) })
@@ -51,6 +59,8 @@ func TestNames(t *testing.T) {
 		}
 		return len(want) == 4 && maps.Equal(f.ovn.Names(), want)
 	})
+
+	f.until(t, "CoreDNS knows the domain", func() bool { return slices.Equal(f.knows(), []string{"ovks.internal"}) })
 
 	// whoever has the network may turn it off: no cluster needs it
 	f.ovn.Change(f.network, map[string]any{"dns_domain": ""})
@@ -96,6 +106,10 @@ func TestWithoutNames(t *testing.T) {
 			}
 			if row := f.row(t, f.id); row.InternalEndpoint != nil || len(row.Issues) > 0 || len(f.ovn.Names()) > 0 {
 				t.Errorf("%v %+v %v", text(row.InternalEndpoint), row.Issues, f.ovn.Names())
+			}
+			// the other VMs of a network with a domain may have names
+			if got, refused := len(f.knows()), name == "the provider refuses only the names"; (got > 0) != refused {
+				t.Errorf("CoreDNS knows %v", f.knows())
 			}
 			if n := strings.Count(f.logs.String(), "the nodes get no names"); n > 1 {
 				t.Errorf("told %d times", n)

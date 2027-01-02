@@ -275,7 +275,9 @@ that other VMs share this costs them a little of their throughput.
 
 Where OVN serves names, the other VMs of the network reach the nodes of a cluster as `<node>.<domain>`, and its API as
 `https://<cluster>-api.<domain>:6443` (`internal_endpoint` of the cluster; the certificate has the name). Pods reach
-the VMs of this network that have a name, too: CoreDNS passes on what it does not know.
+the VMs of this network that have a name, too. For that the service gives CoreDNS a zone for the domain, in which no name
+has an IPv6 address: OVN knows only the IPv4 ones, and the resolver of Alpine would not find a name of which one of the
+two is missing. A zone of your own for the same domain in the configuration of CoreDNS takes its place.
 
 - It needs ovirt-provider-ovn with the extension `dns-integration`, which its administrator turns on
   (`[NETWORK] ovn-dns-enabled`) once **all hosts have an ovn-controller that answers correctly**: the one of

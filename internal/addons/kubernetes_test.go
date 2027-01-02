@@ -121,6 +121,11 @@ func TestKubernetes(t *testing.T) {
 	if err != nil || len(nodes) != 1 || nodes[0].VM != vm || nodes[0].Name != "prod-cp-1" || nodes[0].Ready {
 		t.Errorf("%v %+v", err, nodes)
 	}
+	for _, want := range []bool{true, false} {
+		if changed, err := cluster.SetNames(ctx, []string{"ovks.internal"}); err != nil || changed != want {
+			t.Errorf("the domain of OVN: changed %t, %v", changed, err)
+		}
+	}
 	// CoreDNS is on the control plane; as soon as there is a worker it moves, once
 	pod := func(name, on string) string {
 		return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"` + name + `","namespace":"kube-system","labels":{"k8s-app":"kube-dns"}},"spec":{"nodeName":"` + on +
