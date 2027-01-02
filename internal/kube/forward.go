@@ -87,7 +87,9 @@ func (c *Cluster) forward(ctx context.Context, pod *corev1.Pod, port int) (net.C
 	config := rest.CopyConfig(c.config)
 	// it is for one request, and this one stays
 	config.Timeout = 0
-	config.Dial = (&net.Dialer{Timeout: timeout}).DialContext
+	if config.Dial == nil {
+		config.Dial = (&net.Dialer{Timeout: timeout}).DialContext
+	}
 	dialer, err := portforward.NewSPDYOverWebsocketDialerForStreaming(address, config)
 	if err != nil {
 		return nil, err

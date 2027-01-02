@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/addons"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/link"
 )
 
 // driver gives a cluster that works the driver of its persistent volumes, once for every start of this
@@ -13,12 +14,13 @@ func (p *pass) driver(ctx context.Context, api Kubernetes) error {
 	if len(p.Settings.Volumes.StorageDomains) == 0 {
 		return nil
 	}
-	authorities, err := p.Settings.API.Authorities()
+	in, err := p.enter(ctx)
 	if err != nil {
 		return err
 	}
 	manifest, err := addons.Volumes{
-		URL: p.Settings.API.PublicURL + "/csi/v1/clusters/" + p.cluster.ID.String(), CA: authorities, Driver: p.Settings.Volumes.DriverImage,
+		URL: in.url() + "/csi/v1/clusters/" + p.cluster.ID.String(), IP: in.ip.String(), Host: link.Name,
+		CA: p.Settings.Authority, Driver: p.Settings.Volumes.DriverImage,
 	}.Manifest()
 	if err != nil {
 		return err

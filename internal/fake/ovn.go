@@ -78,6 +78,7 @@ func NewOVN(t testing.TB) *OVN {
 		api{prefix: "/neutron/v2.0", contract: contracts.Network, signedIn: o.signedIn, handlers: map[string]handler{
 			"listNetworks":     list("networks", &o.networks),
 			"showNetwork":      show("network", "network_id", &o.networks),
+			"updateNetwork":    o.updateNetwork,
 			"showSubnet":       show("subnet", "subnet_id", &o.subnets),
 			"listPorts":        list("ports", &o.ports),
 			"deletePort":       o.deletePort,
@@ -187,7 +188,7 @@ func (o *OVN) AddNetwork(name, cidr string) (network, subnet string) {
 	o.networks.add(object{
 		"id": network, "name": name, "tenant_id": tenant, "status": "ACTIVE", "admin_state_up": true,
 		"router:external": false, "port_security_enabled": false, "mtu": 1442, "description": "",
-		"ovn_metadata_enabled": true,
+		"ovn_metadata_enabled": true, "ovn_service_proxy_enabled": false, "ovn_service_proxy_ip": nil, "ovn_service_proxy_port": nil,
 	})
 	o.subnets.add(object{
 		"id": subnet, "name": name, "description": "", "cidr": prefix.String(), "network_id": network, "ip_version": 4,
@@ -203,6 +204,39 @@ func (o *OVN) Change(network string, attributes map[string]any) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	maps.Copy(o.networks.get(network), attributes)
+}
+
+// WithoutServiceProxy makes it a provider that does not know the service proxy of networks.
+func (o *OVN) WithoutServiceProxy() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.older.Store(true)
+	for _, network := range o.networks.items {
+		maps.DeleteFunc(network, func(name string, _ any) bool { return strings.HasPrefix(name, "ovn_service_proxy") })
+	}
+}
+
+// updateNetwork changes the service proxy; its address is the last one of the subnet.
+func (o *OVN) updateNetwork(r *request) (int, any) {
+	network := o.networks.get(r.PathValue("network_id"))
+	if network == nil {
+		return fail(http.StatusNotFound, "Network %s does not exist", r.PathValue("network_id"))
+	}
+	body := decode[struct {
+		Network struct {
+			ServiceProxy *bool `json:"ovn_service_proxy_enabled"`
+		} `json:"network"`
+	}](r)
+	if on := body.Network.ServiceProxy; on != nil {
+		network["ovn_service_proxy_enabled"], network["ovn_service_proxy_ip"], network["ovn_service_proxy_port"] = *on, nil, nil
+		if subnet := o.subnetOf(network["id"]); *on && subnet != nil {
+			prefix := netip.MustParsePrefix(subnet["cidr"].(string))
+			ip := prefix.Addr().As4()
+			ip[3] = 250
+			network["ovn_service_proxy_ip"], network["ovn_service_proxy_port"] = netip.AddrFrom4(ip).String(), 9443
+		}
+	}
+	return http.StatusOK, object{"network": network}
 }
 
 // AddRouter adds a router with interfaces in subnets and returns its id. external is the network

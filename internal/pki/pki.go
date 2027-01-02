@@ -64,7 +64,12 @@ type Bundle struct {
 	etcd       authority
 	// serviceAccount signs the tokens of the service accounts
 	serviceAccount pair
+	// of is the cluster
+	of uuid.UUID
 }
+
+// Cluster is the id of the cluster whose authorities these are.
+func (b *Bundle) Cluster() uuid.UUID { return b.of }
 
 // String keeps the keys out of logs.
 func (b *Bundle) String() string { return "the certificate authorities of a cluster" }
@@ -101,7 +106,7 @@ func Ensure(ctx context.Context, secrets Secrets, cluster uuid.UUID) (*Bundle, e
 	if err != nil {
 		return nil, err
 	}
-	return decode(stored)
+	return decode(stored, cluster)
 }
 
 // Load returns the authorities of a cluster, or store.ErrNotFound.
@@ -110,7 +115,7 @@ func Load(ctx context.Context, secrets Secrets, cluster uuid.UUID) (*Bundle, err
 	if err != nil {
 		return nil, err
 	}
-	return decode(stored)
+	return decode(stored, cluster)
 }
 
 func generate(now time.Time) (*Bundle, error) {
@@ -207,13 +212,13 @@ func (b *Bundle) encode() secret.Text {
 	return secret.New(string(data))
 }
 
-func decode(value secret.Text) (*Bundle, error) {
+func decode(value secret.Text, cluster uuid.UUID) (*Bundle, error) {
 	var s stored
 	if err := json.Unmarshal([]byte(value.Reveal()), &s); err != nil {
 		// without the error: it may show a part of the value
 		return nil, errors.New("the certificate authorities of the cluster cannot be read")
 	}
-	b := &Bundle{serviceAccount: s.ServiceAccount}
+	b := &Bundle{serviceAccount: s.ServiceAccount, of: cluster}
 	for _, part := range []struct {
 		name string
 		from pair

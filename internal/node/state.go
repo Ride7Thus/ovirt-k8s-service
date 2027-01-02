@@ -16,7 +16,9 @@ import (
 
 // pointer is what cloud-init writes: where the service is, and who this VM is.
 type pointer struct {
-	Server        string    `json:"server"`
+	Server string `json:"server"`
+	// Address is where Server is, host:port: no DNS server knows its name. "": it is where the name leads
+	Address       string    `json:"address"`
 	VMID          uuid.UUID `json:"vm_id"`
 	InstanceToken string    `json:"instance_token"`
 }

@@ -73,6 +73,12 @@ type Network struct {
 	PortSecurity bool `json:"port_security_enabled"`
 	// Physical is "" for a network of its own. The floating IPs of such a network do not answer.
 	Physical string `json:"provider:physical_network"`
+	// ServiceProxy: the hosts pass connections to ServiceIP and ServicePort on to this service. nil: the
+	// provider is too old for it
+	ServiceProxy *bool `json:"ovn_service_proxy_enabled"`
+	// ServiceIP is "" without an IPv4 subnet, and while ServiceProxy is off
+	ServiceIP   string `json:"ovn_service_proxy_ip"`
+	ServicePort int    `json:"ovn_service_proxy_port"`
 }
 
 // Subnet is a subnet of a network.

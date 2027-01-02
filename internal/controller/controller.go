@@ -75,6 +75,8 @@ type Settings struct {
 	Autoscaling config.Autoscaling
 	Nodes       config.Nodes
 	Volumes     config.Volumes
+	// Authority is the certificate authority this service proves itself with to the clusters, in PEM
+	Authority string
 }
 
 // Controller works on all clusters, on each by itself: one that does not answer is no matter for
@@ -249,6 +251,8 @@ type pass struct {
 	log       *logrus.Entry
 	// busy: something is under way, look again soon
 	busy bool
+	// entrance is set once it is known, see enter
+	entrance *entrance
 }
 
 // marker tells in the other services whose an object is.

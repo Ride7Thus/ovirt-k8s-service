@@ -265,7 +265,7 @@ func (p *pass) nobody(ctx context.Context, instances map[uuid.UUID]autoscaling.I
 			name = machine.Name
 		}
 		reason := fmt.Sprintf("The VM %s runs for more than %d minutes and has not asked for its configuration. "+
-			"The network of the nodes must let them reach %s", name, int(silence.Minutes()), p.Settings.API.PublicURL)
+			"%s", name, int(silence.Minutes()), proxyHint)
 		if p.ages.of(uuid.NewSHA1(vm.InstanceID, []byte("silent")), p.now()) == 0 {
 			if err := p.Store.AddEvent(ctx, store.Event{
 				ClusterID: p.cluster.ID, Type: openapi.EventTypeWarning, Reason: "NodeSilent", ResourceID: &id, Message: reason,

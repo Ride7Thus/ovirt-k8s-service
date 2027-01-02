@@ -107,6 +107,7 @@ type (
 		Name    string `yaml:"name"`
 		Cluster struct {
 			Server    string `yaml:"server"`
+			Name      string `yaml:"tls-server-name,omitempty"`
 			Authority string `yaml:"certificate-authority-data"`
 		} `yaml:"cluster"`
 	}
@@ -137,7 +138,7 @@ func (b *Bundle) AdminKubeconfig(cluster, server, user string, ttl time.Duration
 	if err != nil {
 		return secret.Text{}, time.Time{}, err
 	}
-	text, err := b.kubeconfig(cluster, server, user, client)
+	text, err := b.kubeconfig(cluster, server, "", user, client)
 	return text, client.ExpiresAt, err
 }
 
@@ -146,21 +147,21 @@ func (b *Bundle) AdminKubeconfig(cluster, server, user string, ttl time.Duration
 const AutoscalerUser = userPrefix + "cluster-autoscaler"
 
 // AutoscalerKubeconfig issues the kubeconfig of the cluster-autoscaler. Its rights are in the cluster
-// (package addons).
-func (b *Bundle) AutoscalerKubeconfig(cluster, server string, ttl time.Duration) (secret.Text, error) {
+// (package addons). name is the one in the certificate of the API when server is not where it is, or "".
+func (b *Bundle) AutoscalerKubeconfig(cluster, server, name string, ttl time.Duration) (secret.Text, error) {
 	client, err := b.ClientCertificate(AutoscalerUser, nil, ttl)
 	if err != nil {
 		return secret.Text{}, err
 	}
-	return b.kubeconfig(cluster, server, AutoscalerUser, client)
+	return b.kubeconfig(cluster, server, name, AutoscalerUser, client)
 }
 
-func (b *Bundle) kubeconfig(cluster, server, user string, client Client) (secret.Text, error) {
+func (b *Bundle) kubeconfig(cluster, server, name, user string, client Client) (secret.Text, error) {
 	// unlike the user, the name of the entry has the cluster in it: kubectl merges the files of
 	// several clusters by these names
 	entry := user + "/" + cluster
 	c := namedCluster{Name: cluster}
-	c.Cluster.Server, c.Cluster.Authority = server, base64Of(b.CACertificate())
+	c.Cluster.Server, c.Cluster.Name, c.Cluster.Authority = server, name, base64Of(b.CACertificate())
 	u := namedUser{Name: entry}
 	u.User.Certificate, u.User.Key = base64Of(client.Certificate), base64Of(client.Key.Reveal())
 	x := namedContext{Name: cluster}

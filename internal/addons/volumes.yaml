@@ -115,6 +115,8 @@ spec:
         - {key: CriticalAddonsOnly, operator: Exists}
       # the resolver of the node: the service is outside of the cluster
       dnsPolicy: Default
+      hostAliases:
+        - {ip: {{ json .IP }}, hostnames: [{{ json .Host }}]}
       containers:
         - name: driver
           image: {{ json .Driver }}

@@ -197,6 +197,25 @@ func TestPaths(t *testing.T) {
 }
 
 // Without an authenticator nothing but the information is open, whatever the request looks like.
+// What the VMs of the clusters may ask is not for the others, and the other way round.
+func TestSplit(t *testing.T) {
+	all := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	public, clusters := Split(all, logging.Discard())
+	for path, inside := range map[string]bool{
+		"/node/v1/bootstrap": true, "/csi/v1/clusters/1/volumes": true, "/v1/clusters": false, "/metrics": false, "/hooks/v1/lifecycle": false, "/": false,
+		"/nodes": false,
+	} {
+		for i, handler := range []http.Handler{public, clusters} {
+			want := inside == (i == 1)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+			if got := w.Code == http.StatusTeapot; got != want || !want && w.Code != http.StatusNotFound {
+				t.Errorf("%s: %d", path, w.Code)
+			}
+		}
+	}
+}
+
 func TestClosedWithoutAuthorization(t *testing.T) {
 	handler := newTest(t, io.Discard, nil, info(true, nil))
 	all, err := operations()

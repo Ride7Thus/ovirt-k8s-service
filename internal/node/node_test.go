@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,6 +69,7 @@ type machine struct {
 	snapshot              string
 	restores              int
 	runs, resets, disable int
+	links                 int
 	sleeps                []time.Duration
 
 	// cutAt is the event at which the power goes, before it or after
@@ -75,6 +77,8 @@ type machine struct {
 	after         bool
 	off           context.CancelFunc
 }
+
+var clusterID = uuid.New()
 
 func newMachine(t *testing.T, action openapi.BootstrapAction) *machine {
 	t.Helper()
@@ -93,10 +97,12 @@ func newMachine(t *testing.T, action openapi.BootstrapAction) *machine {
 	return m
 }
 
-func (m *machine) point(address string) {
+func (m *machine) point(server string) { m.pointTo(server, "") }
+
+func (m *machine) pointTo(server, address string) {
 	m.t.Helper()
 	text, err := json.Marshal(map[string]string{
-		"server": address, "vm_id": m.vm.String(), "vm_name": "prod-1", "instance_token": instanceToken,
+		"server": server, "address": address, "vm_id": m.vm.String(), "vm_name": "prod-1", "instance_token": instanceToken,
 	})
 	if err != nil {
 		m.t.Fatal(err)
@@ -181,7 +187,7 @@ func (m *machine) Bootstrap(_ context.Context, vm uuid.UUID, key, token secret.T
 	config := &openapi.BootstrapConfig{
 		Action: m.action, NodeName: "prod-1", ProviderID: "ovirt://" + vm.String(), KubeadmConfig: "token: " + joinToken + "\n",
 		Hosts: []openapi.HostsEntry{{IP: "10.0.0.2", Names: []string{"api.internal"}}}, HostsAfter: []openapi.HostsEntry{},
-		Files: []openapi.BootstrapFile{}, DataDisk: m.disk, Snapshot: m.backup,
+		ClusterID: clusterID, Files: []openapi.BootstrapFile{}, DataDisk: m.disk, Snapshot: m.backup,
 	}
 	if m.action != openapi.BootstrapActionJoin {
 		config.Files = []openapi.BootstrapFile{
@@ -244,6 +250,11 @@ func (m *machine) program(ctx context.Context, name string, args ...string) (str
 		switch line := name + " " + strings.Join(args, " "); {
 		case line == "systemctl disable ovks-node.service":
 			m.disable++
+		case line == "systemctl enable --now ovks-link.service":
+			if m.runs > 0 {
+				m.t.Error("the service cannot reach the API while kubeadm runs")
+			}
+			m.links++
 		case name == "ctr":
 			output, err = m.ctr(line)
 		case m.disk != nil && (name == "blkid" || name == "mkfs.ext4" || slices.Contains([]string{"daemon-reload", "enable"}, args[0])):
@@ -671,6 +682,46 @@ func TestOnlyTheService(t *testing.T) {
 	m.put(pointerPath, `{"instance_token": "`+instanceToken+`", oops`)
 	if err := m.start(); err == nil || strings.Contains(err.Error(), instanceToken) {
 		t.Errorf("a broken pointer: %v", err)
+	}
+}
+
+// No DNS server knows the name of the service: the VM is told the address.
+func TestLink(t *testing.T) {
+	for _, action := range []openapi.BootstrapAction{openapi.BootstrapActionInit, openapi.BootstrapActionJoinControlPlane, openapi.BootstrapActionJoin} {
+		m := newMachine(t, action)
+		var pointer map[string]string
+		if err := json.Unmarshal([]byte(m.read(pointerPath)), &pointer); err != nil {
+			t.Fatal(err)
+		}
+		server, err := url.Parse(pointer["server"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		// the name in the certificate of the test server, where nothing listens
+		m.pointTo("https://example.com:1/api", server.Host)
+		if err := m.start(); err != nil {
+			t.Fatal(err)
+		}
+		if action == openapi.BootstrapActionJoin {
+			if m.links != 0 || m.exists(linkPath) {
+				t.Error("a worker has no API to lead to")
+			}
+			continue
+		}
+		want := `{"address":"` + server.Host + `","name":"example.com","cluster_id":"` + clusterID.String() + `","node":"prod-1"}`
+		if got := m.read(linkPath); m.links != 1 || got != want {
+			t.Errorf("%s: %d starts with %s", action, m.links, got)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		agent := &Agent{Root: m.root, Logger: logging.Discard()}
+		if err := agent.Link(ctx); err != nil {
+			t.Error(err)
+		}
+		m.put(linkPath, `{"address": "10.0.0.250:9443"}`)
+		if err := agent.Link(ctx); err == nil {
+			t.Error("it connects as nobody")
+		}
 	}
 }
 

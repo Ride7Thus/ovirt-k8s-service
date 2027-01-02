@@ -1,5 +1,6 @@
 // Command ovks-node runs in the VMs of a cluster: it gets the configuration of its node from
-// ovks-server, runs kubeadm and reports the result.
+// ovks-server, runs kubeadm and reports the result. On a control plane node it also keeps a connection to
+// ovks-server, which reaches the API of the cluster through it.
 package main
 
 import (
@@ -23,23 +24,25 @@ func main() {
 	case "version":
 		fmt.Println(version.String("ovks-node"))
 	case "join":
-		if err := join(); err != nil {
-			fmt.Fprintln(os.Stderr, "ovks-node:", err)
-			os.Exit(1)
-		}
+		run((*node.Agent).Join)
+	case "link":
+		run((*node.Agent).Link)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: ovks-node join | version")
+		fmt.Fprintln(os.Stderr, "usage: ovks-node join | link | version")
 		os.Exit(2)
 	}
 }
 
-func join() error {
+func run(work func(*node.Agent, context.Context) error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	logger, err := logging.New(os.Stdout, "info")
-	if err != nil {
-		return err
+	if err == nil {
+		logger.WithField("version", version.Version).Info("started")
+		err = work(node.New(logger, os.Stdout), ctx)
 	}
-	logger.WithField("version", version.Version).Info("started")
-	return node.New(logger, os.Stdout).Join(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ovks-node:", err)
+		os.Exit(1)
+	}
 }

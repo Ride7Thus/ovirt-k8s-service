@@ -55,7 +55,7 @@ func (p plan) config() (*openapi.BootstrapConfig, error) {
 		return []openapi.HostsEntry{{IP: ip, Names: []string{apiName(c)}}}
 	}
 	config := &openapi.BootstrapConfig{
-		Action: p.action, NodeName: p.name, ProviderID: p.providerID,
+		Action: p.action, ClusterID: c.ID, NodeName: p.name, ProviderID: p.providerID,
 		Files: []openapi.BootstrapFile{}, HostsAfter: []openapi.HostsEntry{}, DataDisk: p.disk, Snapshot: p.snapshot,
 	}
 	var documents []object

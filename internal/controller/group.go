@@ -260,7 +260,7 @@ func (p *pass) launchTemplate(ctx context.Context, m machines) (uuid.UUID, error
 			return "", err
 		},
 		create: func(ctx context.Context) (string, error) {
-			start, err := p.initialization()
+			start, err := p.initialization(ctx)
 			if err != nil {
 				return "", err
 			}
@@ -307,7 +307,6 @@ func (p *pass) controlPlaneImage(ctx context.Context) (uuid.UUID, error) {
 // returns the versions of the launch template with the size and the image asked for, and the last one.
 func (p *pass) refresh(ctx context.Context, m machines) (map[int]bool, autoscaling.LaunchTemplateVersion, error) {
 	current, latest := map[int]bool{}, autoscaling.LaunchTemplateVersion{}
-	// the address of this service is in both
 	if _, err := p.notificationTarget(ctx); err != nil {
 		return nil, latest, err
 	}
@@ -319,7 +318,7 @@ func (p *pass) refresh(ctx context.Context, m machines) (map[int]bool, autoscali
 	if err != nil {
 		return nil, latest, err
 	}
-	want, err := p.initialization()
+	want, err := p.initialization(ctx)
 	if err != nil {
 		return nil, latest, err
 	}
@@ -366,13 +365,13 @@ func text(s *string) string {
 
 // initialization is what a VM starts with: where this service is and how to prove who it is. It has
 // no secret of the cluster. ovirt-autoscaling fills in what is in {{ }}.
-func (p *pass) initialization() (*autoscaling.Initialization, error) {
-	authorities, err := p.Settings.API.Authorities()
+func (p *pass) initialization(ctx context.Context) (*autoscaling.Initialization, error) {
+	in, err := p.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
 	pointer, err := json.Marshal(map[string]string{ // #nosec G101 -- the token is filled in later
-		"server": p.Settings.API.PublicURL, "vm_id": "{{ vm_id }}", "vm_name": "{{ vm_name }}", "instance_token": "{{ instance_token }}",
+		"server": in.url(), "address": in.address(), "vm_id": "{{ vm_id }}", "vm_name": "{{ vm_name }}", "instance_token": "{{ instance_token }}",
 	})
 	if err != nil {
 		return nil, err
@@ -390,7 +389,7 @@ func (p *pass) initialization() (*autoscaling.Initialization, error) {
 	}{
 		Files: []file{
 			{"/etc/ovirt-k8s-service/node.json", "0600", string(pointer) + "\n"},
-			{"/etc/pki/ovirt-k8s-service/ca.pem", "0644", authorities},
+			{"/etc/pki/ovirt-k8s-service/ca.pem", "0644", p.Settings.Authority},
 		},
 		Commands: [][]string{{"systemctl", "enable", "--now", "ovks-node.service"}},
 	})

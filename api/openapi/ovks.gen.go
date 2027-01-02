@@ -542,6 +542,9 @@ type BootstrapConfig struct {
 	// Action `restore` is `init` with the data of `snapshot`
 	Action BootstrapAction `json:"action"`
 
+	// ClusterID A control plane node connects to the service with it, which reaches the API of the cluster this way
+	ClusterID openapi_types.UUID `json:"cluster_id"`
+
 	// DataDisk A disk of the VM to mount before kubeadm runs. The data on it is of the cluster, not of the VM.
 	DataDisk *DataDisk       `json:"data_disk,omitempty"`
 	Files    []BootstrapFile `json:"files"`

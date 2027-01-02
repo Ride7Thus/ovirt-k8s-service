@@ -33,6 +33,23 @@ func TestDefaultsWithoutFiles(t *testing.T) {
 	if got := c.API.Address(); got != "127.0.0.1:8096" {
 		t.Errorf("address %s", got)
 	}
+	if got := c.Clusters.Address(); got != ":9443" {
+		t.Errorf("address for the clusters %s", got)
+	}
+}
+
+func TestClusters(t *testing.T) {
+	c, _, err := config.Load(t.TempDir(), t.TempDir(), []string{
+		"OVIRT_K8S_SERVICE__CLUSTERS__HOST=10.0.0.1", "OVIRT_K8S_SERVICE__CLUSTERS__PORT=9444",
+	})
+	if err != nil || c.Clusters.Address() != "10.0.0.1:9444" {
+		t.Errorf("%v %+v", err, c)
+	}
+	for _, port := range []string{"0", "65536", "http"} {
+		if _, _, err := config.Load(t.TempDir(), t.TempDir(), []string{"OVIRT_K8S_SERVICE__CLUSTERS__PORT=" + port}); err == nil {
+			t.Errorf("the port %s", port)
+		}
+	}
 }
 
 // Each source sets the port and leaves the rest to the ones before it.

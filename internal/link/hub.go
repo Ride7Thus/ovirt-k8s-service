@@ -232,3 +232,25 @@ func (s *session) dial(ctx context.Context) (net.Conn, error) {
 	}
 	return stream, nil
 }
+
+// Serve passes the connections of a listener on to the Kubernetes API of a cluster, for a program that
+// can only connect to an address. It returns when ctx is done; the listener is closed then.
+func (h *Hub) Serve(ctx context.Context, listener net.Listener, cluster uuid.UUID) {
+	defer context.AfterFunc(ctx, func() { _ = listener.Close() })()
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			_ = listener.Close()
+			return
+		}
+		go func() {
+			api, err := h.Dial(ctx, cluster)
+			if err != nil {
+				_ = conn.Close()
+				return
+			}
+			defer context.AfterFunc(ctx, func() { _ = api.Close(); _ = conn.Close() })()
+			join(conn, api)
+		}()
+	}
+}

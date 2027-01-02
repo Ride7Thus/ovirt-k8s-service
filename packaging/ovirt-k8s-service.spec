@@ -95,6 +95,7 @@ install -D -m 0644 packaging/httpd/z-ovirt-k8s-service-api.conf \
 
 install -D -m 0755 dist/ovks-node %{buildroot}%{_bindir}/ovks-node
 install -D -m 0644 packaging/systemd/ovks-node.service %{buildroot}%{_unitdir}/ovks-node.service
+install -D -m 0644 packaging/systemd/ovks-link.service %{buildroot}%{_unitdir}/ovks-link.service
 
 %pre common
 getent group %{name} >/dev/null || groupadd -r %{name}
@@ -155,14 +156,15 @@ else
 fi
 
 %post node
-%systemd_post ovks-node.service
+%systemd_post ovks-node.service ovks-link.service
 
 %preun node
-%systemd_preun ovks-node.service
+%systemd_preun ovks-node.service ovks-link.service
 
 # not restarted by an update: it may be at work
 %postun node
 %systemd_postun ovks-node.service
+%systemd_postun_with_restart ovks-link.service
 
 %files
 %license LICENSE LICENSE.cluster-autoscaler
@@ -190,6 +192,7 @@ fi
 %license LICENSE
 %{_bindir}/ovks-node
 %{_unitdir}/ovks-node.service
+%{_unitdir}/ovks-link.service
 %dir %attr(0755,root,root) %{_sysconfdir}/pki/%{name}
 
 %changelog

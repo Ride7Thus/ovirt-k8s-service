@@ -32,9 +32,12 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/controller"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/enginelog"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/httpapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/link"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/metrics"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/neighbours"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/seal"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/setup"
@@ -108,7 +111,18 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	defer database.Close()
 	database.ThinClusterMax = cfg.Nodes.ThinClusterMax
 	database.BackUpFirst = cfg.Backups.Every > 0
+	identity, err := link.LoadIdentity(ctx, database)
+	if err != nil {
+		return err
+	}
+	// the connections the control plane VMs have opened: the only way to the APIs of the clusters
+	links := link.NewHub(database, logger)
+	defer links.Close()
+	through := kube.Through(links.Dialer)
 	copies := backups.New(database, cfg.Backups, logger)
+	copies.Connect = func(endpoint string, authorities *pki.Bundle) (backups.Source, error) {
+		return through.Connect(endpoint, authorities)
+	}
 	started := time.Now()
 	options := httpapi.Options{
 		Backups: copies,
@@ -138,7 +152,7 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	}
 	if services.Autoscaling != nil && services.Engine != nil {
 		nodes := bootstrap.New(database, services.Autoscaling, services.Engine, logger)
-		nodes.Backups = copies
+		nodes.Backups, nodes.Issue = copies, through.Issue
 		options.Nodes = nodes
 	}
 	if services.Engine != nil {
@@ -148,18 +162,23 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	if err != nil {
 		return err
 	}
-	server := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		ErrorLog:          logging.Standard(logger),
-	}
+	public, clusterSide := httpapi.Split(handler, logger)
+	inside := http.NewServeMux()
+	inside.Handle(link.Path, links)
+	inside.Handle("/", clusterSide)
+	server, forClusters := newServer(public, logger), newServer(inside, logger)
+	forClusters.TLSConfig = identity.TLS()
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.API.Address())
 	if err != nil {
 		return err
 	}
+	entrance, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Clusters.Address())
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
 	logger.WithFields(logrus.Fields{
-		"version": version.Version, "commit": version.Commit, "address": listener.Addr().String(),
+		"version": version.Version, "commit": version.Commit, "address": listener.Addr().String(), "for_clusters": entrance.Addr().String(),
 	}).Info("started")
 
 	work := []func(context.Context){func(ctx context.Context) { <-ctx.Done() }}
@@ -168,10 +187,16 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	}
 	if services.Autoscaling != nil && services.Engine != nil && services.OVN != nil {
 		clusters := controller.New(database, services.Autoscaling, services.Engine, services.OVN,
-			controller.Settings{API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes, Volumes: cfg.Volumes}, logger)
+			controller.Settings{
+				API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes, Volumes: cfg.Volumes, Authority: identity.Authority(),
+			}, logger)
 		clusters.Backups = copies
-		work = append(work, clusters.Run, copies.Run,
-			autoscaler.New(database, services.Autoscaling, autoscaler.Settings(cfg.Autoscaler), logger).Run)
+		clusters.Connect = func(endpoint string, authorities *pki.Bundle) (controller.Kubernetes, error) {
+			return through.Connect(endpoint, authorities)
+		}
+		scaler := autoscaler.New(database, services.Autoscaling, autoscaler.Settings(cfg.Autoscaler), logger)
+		scaler.Through, scaler.Serve = through, links.Serve
+		work = append(work, clusters.Run, copies.Run, scaler.Run)
 	} else {
 		logger.Warn("nothing is done for the clusters: a service this one needs is not configured")
 	}
@@ -191,8 +216,9 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	// before the database is closed: the lease is given up in it
 	defer func() { stopController(); <-controllerDone }()
 
-	failed := make(chan error, 1)
+	failed := make(chan error, 2)
 	go func() { failed <- server.Serve(listener) }()
+	go func() { failed <- forClusters.ServeTLS(entrance, "", "") }()
 	select {
 	case err := <-failed:
 		return err
@@ -202,7 +228,18 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 	// ctx is done already: the requests in progress get a time of their own
 	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
-	return server.Shutdown(stopping)
+	// the control plane VMs connect again by themselves
+	links.Close()
+	return errors.Join(server.Shutdown(stopping), forClusters.Shutdown(stopping))
+}
+
+func newServer(handler http.Handler, logger *logrus.Logger) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          logging.Standard(logger),
+	}
 }
 
 // openStore opens the database and brings its tables up to date.

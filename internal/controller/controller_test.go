@@ -476,6 +476,7 @@ func start(t *testing.T) *world {
 		API:         config.API{PublicURL: receiver.URL, PublicCAFile: ca},
 		Nodes:       config.Nodes{DrainTimeout: 15 * time.Minute},
 		Autoscaling: config.Autoscaling{Profile: w.autoscaling.Profile, NotificationCAFile: "/run/ovirt-autoscaling/ca.pem"},
+		Authority:   authorities.CACertificate(),
 	}
 	return w
 }

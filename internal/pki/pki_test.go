@@ -100,7 +100,7 @@ func TestDamagedSecret(t *testing.T) {
 	for name, value := range map[string]secret.Text{
 		"no JSON": secret.New("hidden"), "empty": secret.New("{}"), "the key of another one": mixed.encode(),
 	} {
-		if _, err := decode(value); err == nil || strings.Contains(err.Error(), "hidden") {
+		if _, err := decode(value, uuid.New()); err == nil || strings.Contains(err.Error(), "hidden") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

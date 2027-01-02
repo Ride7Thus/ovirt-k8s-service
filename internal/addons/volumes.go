@@ -18,6 +18,8 @@ type Volumes struct {
 	URL string
 	// CA has the certificate authorities of URL
 	CA string
+	// IP is where the host of URL is, which no DNS server knows
+	IP, Host string
 	// Driver is the image of ovirt-csi-driver
 	Driver string
 }

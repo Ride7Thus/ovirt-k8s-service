@@ -35,6 +35,7 @@ case $family in
     debian) deb=$work/deb
         install -D -m 0755 dist/ovks-node "$deb/usr/bin/ovks-node"
         install -D -m 0644 packaging/systemd/ovks-node.service "$deb/usr/lib/systemd/system/ovks-node.service"
+        install -D -m 0644 packaging/systemd/ovks-link.service "$deb/usr/lib/systemd/system/ovks-link.service"
         install -D -m 0644 LICENSE "$deb/usr/share/doc/ovirt-k8s-service-node/copyright"
         install -d -m 0755 "$deb/etc/pki/ovirt-k8s-service"
         mkdir "$deb/DEBIAN"

@@ -264,7 +264,7 @@ func (p *pass) joins(ctx context.Context, m *masters, id uuid.UUID, vm autoscali
 	name, reason, late := m.name(id), "", false
 	switch {
 	case row == nil && p.ages.of(id, p.now()) > joinTimeout:
-		late, reason = true, "it has not asked for its configuration; the network of the nodes must let it reach "+p.Settings.API.PublicURL
+		late, reason = true, notAsked
 	case row == nil:
 		return "A control plane VM starts", nil
 	case row.BootstrapState == openapi.NodeBootstrapStateWaiting:

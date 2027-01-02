@@ -52,7 +52,7 @@ func TestCreate(t *testing.T) {
 		w.expect(t, id, secured)
 
 		want := []string{
-			"createToken", "createLoadBalancer", "createFloatingIp", "create_launch_template", "create_group",
+			"createToken", "createLoadBalancer", "createFloatingIp", "updateNetwork", "create_launch_template", "create_group",
 			"create_notification_target", "create_lifecycle_hook", "create_lifecycle_hook", "attach_load_balancer", "update_group",
 			"complete_instance_lifecycle_action",
 		}
@@ -197,7 +197,7 @@ func TestSettingsForNewNodes(t *testing.T) {
 	if err := json.Unmarshal([]byte(cloud.Files[0].Content), &pointer); err != nil {
 		t.Fatal(err)
 	}
-	if pointer["server"] != w.settings.API.PublicURL || pointer["vm_id"] != "{{ vm_id }}" || pointer["instance_token"] != "{{ instance_token }}" ||
+	if pointer["server"] != "https://service.ovks.internal:9443" || pointer["address"] != "10.0.0.250:9443" || pointer["vm_id"] != "{{ vm_id }}" || pointer["instance_token"] != "{{ instance_token }}" ||
 		cloud.Files[0].Permissions != "0600" || cloud.Files[0].Path != "/etc/ovirt-k8s-service/node.json" {
 		t.Errorf("%v %+v", pointer, cloud.Files[0])
 	}

@@ -1867,8 +1867,12 @@ components:
         bootstrap_key: {$ref: '#/components/schemas/BootstrapKey'}
     BootstrapConfig:
       type: object
-      required: [action, node_name, provider_id, files, kubeadm_config, hosts, hosts_after]
+      required: [action, cluster_id, node_name, provider_id, files, kubeadm_config, hosts, hosts_after]
       properties:
+        cluster_id:
+          type: string
+          format: uuid
+          description: A control plane node connects to the service with it, which reaches the API of the cluster this way
         action:
           type: string
           x-go-type-name: BootstrapAction

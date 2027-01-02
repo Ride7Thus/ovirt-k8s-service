@@ -363,7 +363,7 @@ func (p *pass) late(ctx context.Context, reachable bool, g *store.NodeGroup, vm 
 	case row != nil && (row.BootstrapState == openapi.NodeBootstrapStateFailed || row.BootstrapState == openapi.NodeBootstrapStateRejected):
 		// there is an event that tells why
 	case reachable && age > joinTimeout:
-		id, name, reason := vm.InstanceID.String(), vm.InstanceID.String(), "it has not asked for its configuration; the network of the nodes must let it reach "+p.Settings.API.PublicURL
+		id, name, reason := vm.InstanceID.String(), vm.InstanceID.String(), notAsked
 		if row != nil {
 			name, reason = row.Name, "it has not become ready: "+cmp(text(row.BootstrapMessage), "it has its configuration")
 		}

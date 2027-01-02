@@ -26,7 +26,7 @@ func TestDriverOfTheVolumes(t *testing.T) {
 	f.restart(t)
 	f.until(t, "the driver is there", func() bool { return len(f.drivers()) == 1 })
 	got := f.drivers()[0]
-	for _, want := range []string{f.settings.API.PublicURL + "/csi/v1/clusters/" + f.id.String(), "registry.example.com/csi:1", "BEGIN CERTIFICATE"} {
+	for _, want := range []string{"https://service.ovks.internal:9443/csi/v1/clusters/" + f.id.String(), `{ip: "10.0.0.250", hostnames: ["service.ovks.internal"]}`, "registry.example.com/csi:1", "BEGIN CERTIFICATE"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %s", want)
 		}

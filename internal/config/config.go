@@ -43,6 +43,7 @@ const (
 // Config is all settings of the service.
 type Config struct {
 	API         API
+	Clusters    Clusters
 	Auth        Auth
 	Database    Database
 	Engine      Engine
@@ -59,16 +60,16 @@ type Config struct {
 type API struct {
 	Host string
 	Port int
-	// PublicURL is the address of the API for the nodes and for ovirt-autoscaling; by default the
+	// PublicURL is the address of the API for the users and for ovirt-autoscaling; by default the
 	// one behind the Apache of the engine
 	PublicURL string
-	// PublicCAFile has the certificate authorities of PublicURL: a node trusts no others
+	// PublicCAFile has the certificate authorities of PublicURL
 	PublicCAFile string
 	// MetricsToken is asked for by GET /metrics; not set: that is open
 	MetricsToken secret.Text
 }
 
-// Authorities returns the certificates of PublicCAFile and nothing else of it: they go into the VMs.
+// Authorities returns the certificates of PublicCAFile and nothing else of it.
 func (a API) Authorities() (string, error) {
 	data, err := os.ReadFile(a.PublicCAFile) // #nosec G304 -- named in the configuration
 	if err != nil {
@@ -99,6 +100,17 @@ func (a API) LocalURL() string {
 	}
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(a.Port))
 }
+
+// Clusters is where the service listens for the VMs of the clusters. The hosts of oVirt pass their
+// connections on to it.
+type Clusters struct {
+	// Host is "" for all addresses of this host
+	Host string
+	Port int
+}
+
+// Address is the listen address.
+func (c Clusters) Address() string { return net.JoinHostPort(c.Host, strconv.Itoa(c.Port)) }
 
 // Auth tells who may use the API.
 type Auth struct {
@@ -205,6 +217,18 @@ var settings = map[string]setter{
 			return errors.New("must be a port number, 1..65535")
 		}
 		c.API.Port = port
+		return nil
+	},
+	"clusters/host": func(c *Config, v string) error {
+		c.Clusters.Host = v
+		return nil
+	},
+	"clusters/port": func(c *Config, v string) error {
+		port, err := strconv.Atoi(v)
+		if err != nil || port < 1 || port > 65535 {
+			return errors.New("must be a port number, 1..65535")
+		}
+		c.Clusters.Port = port
 		return nil
 	},
 	"api/public-url": func(c *Config, v string) error {
@@ -395,7 +419,8 @@ func setURL(field *string, value string) error {
 func defaults() *Config {
 	return &Config{
 		// behind the Apache of the engine at /ovirt-k8s-service-api/
-		API: API{Host: "127.0.0.1", Port: 8096, PublicCAFile: "/etc/pki/ovirt-engine/apache-ca.pem"},
+		API:      API{Host: "127.0.0.1", Port: 8096, PublicCAFile: "/etc/pki/ovirt-engine/apache-ca.pem"},
+		Clusters: Clusters{Port: 9443},
 		// SuperUser
 		Auth: Auth{RoleID: "00000000-0000-0000-0000-000000000001", CacheTime: time.Minute},
 		// the copy of the CA of the engine that ovirt-autoscaling makes for itself

@@ -175,6 +175,22 @@ func newHandler(options Options, server openapi.StrictServerInterface) (http.Han
 	return logRequests(options.Logger, mux), nil
 }
 
+// Split returns the paths for everybody and the ones for the VMs of the clusters, which are served at
+// another address: neither answers the paths of the other.
+func Split(all http.Handler, logger *logrus.Logger) (public, clusters http.Handler) {
+	a := &api{Options: Options{Logger: logger}}
+	only := func(wanted bool) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if (strings.HasPrefix(r.URL.Path, "/node/") || strings.HasPrefix(r.URL.Path, "/csi/")) != wanted {
+				a.writeError(w, r, &Error{Status: http.StatusNotFound, Detail: "Not found"})
+				return
+			}
+			all.ServeHTTP(w, r)
+		})
+	}
+	return only(false), only(true)
+}
+
 // guard lets a request through to next when the caller is allowed and, only then looked at, the
 // request is valid.
 func (a *api) guard(op operation, next http.Handler) http.Handler {

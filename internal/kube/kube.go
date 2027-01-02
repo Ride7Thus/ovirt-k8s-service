@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -40,9 +41,20 @@ type Cluster struct {
 	authorities *pki.Bundle
 }
 
+// Dial connects to the API of a cluster, whatever the address is.
+type Dial = func(ctx context.Context, network, address string) (net.Conn, error)
+
+// Through is how the APIs of the clusters are reached; nil: by their addresses.
+type Through func(cluster uuid.UUID) Dial
+
+// Connect is Through.Connect by the address.
+func Connect(endpoint string, authorities *pki.Bundle) (*Cluster, error) {
+	return Through(nil).Connect(endpoint, authorities)
+}
+
 // Connect makes a client with a certificate of its own. Nothing is sent yet. The group has all
 // rights without a binding, which the service needs before there is any.
-func Connect(endpoint string, authorities *pki.Bundle) (*Cluster, error) {
+func (t Through) Connect(endpoint string, authorities *pki.Bundle) (*Cluster, error) {
 	client, err := authorities.ClientCertificate("ovirt-k8s-service", []string{"system:masters"}, certificateTTL)
 	if err != nil {
 		return nil, err
@@ -53,6 +65,9 @@ func Connect(endpoint string, authorities *pki.Bundle) (*Cluster, error) {
 			CAData:   []byte(authorities.CACertificate()),
 			CertData: []byte(client.Certificate), KeyData: []byte(client.Key.Reveal()),
 		},
+	}
+	if t != nil {
+		config.Dial = t(authorities.Cluster())
 	}
 	api, err := kubernetes.NewForConfig(config)
 	if err != nil {
@@ -127,9 +142,14 @@ func (c *Cluster) RevokeToken(ctx context.Context, vm uuid.UUID) error {
 	return nil
 }
 
-// Issue makes the token of a joining node valid in its cluster.
+// Issue is Through.Issue by the address.
 func Issue(ctx context.Context, endpoint string, authorities *pki.Bundle, token BootstrapToken, node string) error {
-	cluster, err := Connect(endpoint, authorities)
+	return Through(nil).Issue(ctx, endpoint, authorities, token, node)
+}
+
+// Issue makes the token of a joining node valid in its cluster.
+func (t Through) Issue(ctx context.Context, endpoint string, authorities *pki.Bundle, token BootstrapToken, node string) error {
+	cluster, err := t.Connect(endpoint, authorities)
 	if err != nil {
 		return err
 	}

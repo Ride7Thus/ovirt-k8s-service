@@ -59,6 +59,9 @@ Then make a cluster configuration profile in ovirt-autoscaling for the groups of
 group: this service refuses groups that are larger. **Never make the limit smaller than a control plane VM:**
 ovirt-autoscaling would delete it. Its data disk stays, but the cluster is down until the limit is larger again.
 
+The VMs of the clusters reach this service, and it reaches them, only through the hosts they run on: see
+[below](#connection-with-the-clusters) for what each host needs.
+
 The nodes need a template with their image (`make node-image`: Rocky Linux 9, Debian 13 or Ubuntu with containerd, the
 kubelet, kubeadm and all container images a cluster starts with; its `.json` lists the packages and
 the digests). With the service running, put both files on the host of the engine and
@@ -92,11 +95,12 @@ The host of the engine is the usual place, also for dozens of clusters. A VM of 
 load of the service and its updates away from the engine: worth it for many clusters with
 autoscaling, which takes about 100 MB for each of them. The VM has EL9, a static address and
 
-- port 443 open for the nodes of the clusters, the host of the engine and the users;
+- port 443 open for the host of the engine and the users, and port 9443 for
+  [the hosts](#connection-with-the-clusters);
 - a way to the engine on port 443 and to ovirt-provider-ovn on the ports of its services: 35357,
   9696 and its `octavia-port`;
 - a certificate for its name in the Apache (`/etc/httpd/conf.d/ssl.conf`). One that the engine signs is
-  the least work: the nodes, ovirt-autoscaling and the UI trust its authority already.
+  the least work: ovirt-autoscaling and the UI trust its authority already.
 
   ```bash
   # on the VM
@@ -167,9 +171,8 @@ chown -R ovirt-k8s-service: /etc/pki/ovirt-k8s-service/keys /var/lib/ovirt-k8s-s
 systemctl start ovirt-k8s-service
 ```
 
-and take your own settings along. The clusters go on all the time. ovirt-autoscaling, the nodes that come
-later and the driver of the volumes get the new address from the service itself; a node that runs does not need
-it. Never start the old one again: both would manage the same clusters.
+and take your own settings along. Then set `target` on [the hosts](#connection-with-the-clusters) to the new
+address. The clusters go on all the time; ovirt-autoscaling gets the new address from the service itself. Never start the old one again: both would manage the same clusters.
 
 To rotate the key, add a line with a higher number, `2 <32 random bytes in base64>`: new secrets use
 it, the old ones still need the old line.
@@ -232,6 +235,41 @@ during an upgrade. The number is chosen when the cluster is made and does not ch
   the cluster stops with that host.
 - The service suspends the process `ReplaceUnhealthy` of the group in ovirt-autoscaling, and does so again
   when somebody resumes it: that process could replace all three at once.
+
+## Connection with the clusters
+
+No cluster needs a way to the service through its routers, and no floating IP or security group can cut the two
+off from each other. The network of the nodes gets an address for the service, which every host answers by itself
+and passes on over the management network:
+
+    VM of a cluster --> address in its own network --> its host --> this service, port 9443
+
+This needs
+
+- ovirt-provider-ovn with the service proxy of networks. The service turns it on for the network of a cluster
+  (`ovn_service_proxy_enabled`), and again if somebody turns it off; that is an event of the cluster;
+- ovirt-ovn-metadata-agent with the service proxy on **every host where nodes may run**, with the address of this
+  service, an IP address, in `/etc/ovirt-ovn-metadata-agent/conf.d/50-ovirt-k8s-service.conf`:
+
+  ```ini
+  [SERVICE_PROXY]
+  target = 192.0.2.10:9443
+  ```
+
+- port 9443 of this service open for the hosts:
+  `firewall-cmd --permanent --add-port=9443/tcp && firewall-cmd --reload`;
+- a network of OVN without a physical network for the nodes.
+
+A VM on a host without the proxy never becomes a node: the cluster says that it has not asked for its configuration.
+
+The port has only what the clusters need: the configuration of the nodes, the volumes of the cluster, and the
+connections of the control plane VMs. Each of these VMs keeps one open (`ovks-link.service`, with a token signed by
+the key of its cluster), and the service reaches the Kubernetes API only through them. The certificate of the port is
+of an authority of the service itself, which is in its database. The load balancer with its floating IP stays, for
+`kubectl` and for the users of the cluster.
+
+OVN tracks the connections of a network with a service proxy, as it does in one with security groups. In a network
+that other VMs share this costs them a little of their throughput.
 
 ## Network of the pods
 
@@ -397,9 +435,10 @@ written at every start.
 | Section | Key | Default | |
 |---|---|---|---|
 | `API` | `host`, `port` | `127.0.0.1`, `8096` | where the API listens, behind the engine's Apache at `/ovirt-k8s-service-api/` |
-| | `public-url` | `https://<host of the engine>/ovirt-k8s-service-api` | the address for the nodes and for ovirt-autoscaling |
-| | `public-ca-file` | `/etc/pki/ovirt-engine/apache-ca.pem` | its certificate authorities; the nodes trust no others |
+| | `public-url` | `https://<host of the engine>/ovirt-k8s-service-api` | the address for the users and for ovirt-autoscaling |
+| | `public-ca-file` | `/etc/pki/ovirt-engine/apache-ca.pem` | its certificate authorities |
 | | `metrics-token` | | `GET /metrics` asks for this bearer token; without it that is open |
+| `CLUSTERS` | `host`, `port` | all addresses, `9443` | where the service listens for [the clusters](#connection-with-the-clusters) |
 | `AUTH` | `admin-role-id` | `00000000-0000-0000-0000-000000000001` | the role of the engine a user must have: SuperUser |
 | | `admin-role-scope` | `system` | `system`: on the whole system; `any`: on any object |
 | | `token-cache-seconds` | `60` | how long a user is let in without asking the engine again, 0..3600 |

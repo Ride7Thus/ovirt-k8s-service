@@ -28,12 +28,15 @@ const (
 	pointerPath = "/etc/ovirt-k8s-service/node.json"
 	caPath      = "/etc/pki/ovirt-k8s-service/ca.pem"
 	hostsPath   = "/etc/hosts"
+	linkPath    = "/etc/ovirt-k8s-service/link.json"
+	keyPath     = "/etc/kubernetes/pki/sa.key"
 	stateDir    = "/var/lib/ovirt-k8s-service"
 	// the configuration of kubeadm has a token: it is in memory only
 	kubeadmPath = "/run/ovirt-k8s-service/kubeadm.yaml"
 
 	criSocket = "unix:///run/containerd/containerd.sock"
 	unit      = "ovks-node.service"
+	linkUnit  = "ovks-link.service"
 
 	// keepData skips the phase of `kubeadm reset` that deletes the data of etcd too
 	keepData = "--skip-phases=remove-etcd-member"
@@ -101,7 +104,7 @@ func (a *Agent) Join(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
-	web, err := newHTTP(a.path(caPath))
+	web, err := newHTTP(a.path(caPath), who.Address)
 	if err != nil {
 		return err
 	}
@@ -232,6 +235,11 @@ func (j *joining) attempt(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = os.Remove(j.path(kubeadmPath)) }()
+	if config.Action != openapi.BootstrapActionJoin {
+		if err := j.startLink(ctx, config); err != nil {
+			return err
+		}
+	}
 	j.progress(ctx, "")
 
 	if !again { // as late as possible: from here on a control plane node cannot try again
