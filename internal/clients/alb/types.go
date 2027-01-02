@@ -2,6 +2,7 @@ package alb
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/secret"
@@ -52,6 +53,8 @@ type Listener struct {
 	Name           string
 	Protocol       string
 	Port           int32
+	// Allowed are the networks that may connect, in order; nil for everybody
+	Allowed []string
 	// Certificates are the ids; the first one is for clients that name no host
 	Certificates []string
 }
@@ -62,6 +65,7 @@ type listener struct {
 	Name           string   `json:"name"`
 	Protocol       string   `json:"protocol"`
 	Port           int32    `json:"protocol_port"`
+	Allowed        []string `json:"allowed_cidrs"`
 	Default        *string  `json:"default_tls_container_ref"`
 	Others         []string `json:"sni_container_refs"`
 }
@@ -76,7 +80,7 @@ func split(certificates []string) (first *string, others []string) {
 // MarshalJSON writes it as Octavia has it.
 func (l Listener) MarshalJSON() ([]byte, error) {
 	first, others := split(l.Certificates)
-	return json.Marshal(listener{l.ID, l.LoadBalancerID, l.Name, l.Protocol, l.Port, first, others})
+	return json.Marshal(listener{l.ID, l.LoadBalancerID, l.Name, l.Protocol, l.Port, l.Allowed, first, others})
 }
 
 // UnmarshalJSON reads it as Octavia has it.
@@ -85,7 +89,8 @@ func (l *Listener) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &of); err != nil {
 		return err
 	}
-	*l = Listener{ID: of.ID, LoadBalancerID: of.LoadBalancerID, Name: of.Name, Protocol: of.Protocol, Port: of.Port}
+	*l = Listener{ID: of.ID, LoadBalancerID: of.LoadBalancerID, Name: of.Name, Protocol: of.Protocol, Port: of.Port, Allowed: of.Allowed}
+	slices.Sort(l.Allowed)
 	if of.Default != nil {
 		l.Certificates = append([]string{*of.Default}, of.Others...)
 	}

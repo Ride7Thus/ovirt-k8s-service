@@ -116,7 +116,8 @@ func (n *Neighbours) Ready() error {
 	defer n.mu.Unlock()
 	n.check()
 	for _, d := range n.last {
-		if d.State != openapi.DependencyStateOk {
+		// the clusters work without application load balancers
+		if d.State != openapi.DependencyStateOk && d.Name != openapi.DependencyNameLoadbalancing {
 			return fmt.Errorf("no cluster can be created: %s: %s", d.Name, *d.Message)
 		}
 	}
@@ -128,12 +129,13 @@ func (n *Neighbours) Ready() error {
 func (n *Neighbours) check() {
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
-	services := []struct {
+	type service struct {
 		name  openapi.DependencyName
 		least string
 		// version returns "" when the service does not tell it
 		version func(context.Context) (string, error)
-	}{
+	}
+	services := []service{
 		{openapi.DependencyNameAutoscaling, autoscaling.MinVersion, func(ctx context.Context) (string, error) {
 			return n.Autoscaling.CheckVersion(ctx)
 		}},
@@ -143,6 +145,12 @@ func (n *Neighbours) check() {
 		{openapi.DependencyNameEngine, "", func(ctx context.Context) (string, error) {
 			return n.Engine.Version(ctx)
 		}},
+	}
+	if n.cfg.ALB.URL != "" {
+		n.missing[alb.Name] = n.missing[engine.Name]
+		services = append(services, service{openapi.DependencyNameLoadbalancing, "", func(ctx context.Context) (string, error) {
+			return "", n.ALB.Check(ctx)
+		}})
 	}
 	result, errs := make([]openapi.Dependency, len(services)), make([]error, len(services))
 	var wait sync.WaitGroup

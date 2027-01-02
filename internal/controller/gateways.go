@@ -103,7 +103,7 @@ func (p *pass) gateways(ctx context.Context, api Kubernetes, seen []kube.Node) e
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the load balancer of the Gateway %s: %w", b.Name, err))
 		}
-		p.busy = p.busy || !outcome.Ready
+		p.busy = p.busy || !outcome.Ready && b.Closed == ""
 		items = append(items, item)
 		for j := range objects.Gateways {
 			if g := &objects.Gateways[j]; g.UID == b.UID && b.SetStatus(g, outcome) {
@@ -266,6 +266,9 @@ func (w *balancing) balance(ctx context.Context, b *gateway.Balancer, there alb.
 		return err
 	}()
 	outcome.Ready, outcome.Message = status.Ready, status.Message
+	if err == nil && b.Closed != "" {
+		outcome.Ready, outcome.Message = false, b.Closed
+	}
 	item := describeBalancer(b, pools, status)
 	if there.ID != "" {
 		item.ID = &there.ID
@@ -276,6 +279,8 @@ func (w *balancing) balance(ctx context.Context, b *gateway.Balancer, there alb.
 	switch {
 	case err != nil:
 		outcome.Ready, outcome.Message = false, describe(err)
+		item.Status = openapi.LoadBalancerStatusFAILED
+	case b.Closed != "":
 		item.Status = openapi.LoadBalancerStatusFAILED
 	case outcome.Ready:
 		item.Status = openapi.LoadBalancerStatusACTIVE
@@ -459,19 +464,28 @@ func (w *balancing) listeners(ctx context.Context, b *gateway.Balancer, id strin
 			certificates = append(certificates, refs[name])
 		}
 		l, open := have[port.Number]
+		if b.Closed != "" && l.Protocol != port.Protocol {
+			// nobody knows who may connect to a new one
+			continue
+		}
 		if open && l.Protocol != port.Protocol {
 			if err := w.ALB.DeleteListener(ctx, l.ID); notFoundIsFine(err) != nil {
 				return nil, err
 			}
 			open = false
 		}
+		allowed := b.Allowed
+		if b.Closed != "" {
+			allowed = l.Allowed
+		}
 		switch {
 		case !open:
 			err = w.ALB.CreateListener(ctx, alb.Listener{
-				LoadBalancerID: id, Name: fmt.Sprintf("port-%d", port.Number), Protocol: port.Protocol, Port: port.Number, Certificates: certificates,
+				LoadBalancerID: id, Name: fmt.Sprintf("port-%d", port.Number), Protocol: port.Protocol, Port: port.Number, Allowed: allowed,
+				Certificates: certificates,
 			})
-		case !slices.Equal(l.Certificates, certificates):
-			err = w.ALB.SetCertificates(ctx, l.ID, certificates)
+		case !slices.Equal(l.Certificates, certificates) || !slices.Equal(l.Allowed, allowed):
+			err = w.ALB.UpdateListener(ctx, l.ID, certificates, allowed)
 		}
 		if err != nil {
 			return nil, err
@@ -568,7 +582,7 @@ func node(m alb.MemberStatus) openapi.LoadBalancerNode {
 // describeBalancer is a load balancer for the users.
 func describeBalancer(b *gateway.Balancer, pools map[string]string, status alb.Status) openapi.LoadBalancer {
 	item := openapi.LoadBalancer{
-		Namespace: b.Name.Namespace, Name: b.Name.Name, Internal: b.Internal, Listeners: []openapi.LoadBalancerListener{},
+		Namespace: b.Name.Namespace, Name: b.Name.Name, Internal: b.Internal, AllowedCidrs: append([]string{}, b.Allowed...), Listeners: []openapi.LoadBalancerListener{},
 		Routes: []openapi.LoadBalancerRoute{}, Rules: []openapi.LoadBalancerRule{}, Services: []openapi.LoadBalancerService{},
 	}
 	for _, l := range b.Listeners {

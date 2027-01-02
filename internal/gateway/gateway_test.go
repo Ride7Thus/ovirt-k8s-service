@@ -273,6 +273,28 @@ spec:
 	}
 }
 
+// Who may connect: what cannot be read opens nothing.
+func TestAllowed(t *testing.T) {
+	for list, want := range map[string]string{
+		"203.0.113.7/24, 10.0.0.1,203.0.113.0/24": "10.0.0.1/32 203.0.113.0/24", "0.0.0.0/0": "0.0.0.0/0",
+		"": "closed", "10.0.0.0/8,": "closed", "office": "closed", "10.0.0.0/33": "closed", "2001:db8::/32": "closed", "::1": "closed",
+	} {
+		o := objects(t, edge)
+		o.Gateways[0].Annotations = map[string]string{gateway.AllowedCIDRs: list}
+		b := one(t, o)
+		got := strings.Join(b.Allowed, " ")
+		if b.Closed != "" {
+			got = "closed"
+		}
+		if got != want || b.Closed != "" && len(b.Allowed) != 0 {
+			t.Errorf("%q: %q %q", list, b.Allowed, b.Closed)
+		}
+	}
+	if b := one(t, objects(t, edge)); b.Allowed != nil || b.Closed != "" {
+		t.Errorf("without the annotation: %q %q", b.Allowed, b.Closed)
+	}
+}
+
 // A route of another namespace comes in only where the listener lets it.
 func TestNamespaces(t *testing.T) {
 	route := "metadata: {name: r}\nspec: {parentRefs: [{name: edge, namespace: shop}], rules: [{backendRefs: [{name: web, port: 80}]}]}"

@@ -182,9 +182,10 @@ func (e ClusterStepName) Valid() bool {
 
 // Defines values for DependencyName.
 const (
-	DependencyNameAutoscaling DependencyName = "autoscaling"
-	DependencyNameEngine      DependencyName = "engine"
-	DependencyNameProviderOvn DependencyName = "provider-ovn"
+	DependencyNameAutoscaling   DependencyName = "autoscaling"
+	DependencyNameEngine        DependencyName = "engine"
+	DependencyNameLoadbalancing DependencyName = "loadbalancing"
+	DependencyNameProviderOvn   DependencyName = "provider-ovn"
 )
 
 // Valid indicates whether the value is a known member of the DependencyName enum.
@@ -193,6 +194,8 @@ func (e DependencyName) Valid() bool {
 	case DependencyNameAutoscaling:
 		return true
 	case DependencyNameEngine:
+		return true
+	case DependencyNameLoadbalancing:
 		return true
 	case DependencyNameProviderOvn:
 		return true
@@ -866,14 +869,16 @@ type DataSnapshot struct {
 
 // Dependency defines model for Dependency.
 type Dependency struct {
-	Message    *string         `json:"message"`
-	MinVersion *string         `json:"min_version"`
-	Name       DependencyName  `json:"name"`
-	State      DependencyState `json:"state"`
-	Version    *string         `json:"version"`
+	Message    *string `json:"message"`
+	MinVersion *string `json:"min_version"`
+
+	// Name loadbalancing is there only when it is configured. Clusters are created without it, too
+	Name    DependencyName  `json:"name"`
+	State   DependencyState `json:"state"`
+	Version *string         `json:"version"`
 }
 
-// DependencyName defines model for Dependency.Name.
+// DependencyName loadbalancing is there only when it is configured. Clusters are created without it, too
 type DependencyName string
 
 // DependencyState defines model for Dependency.State.
@@ -1025,6 +1030,9 @@ type LabelValue = string
 type LoadBalancer struct {
 	// Address Where its users reach it: the floating IP, or its own address when it is internal
 	Address *string `json:"address"`
+
+	// AllowedCidrs Who may connect, empty for everybody
+	AllowedCidrs []string `json:"allowed_cidrs"`
 
 	// ID The one in ovirt-loadbalancing-provider; null before it is made
 	ID *string `json:"id"`

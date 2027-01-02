@@ -309,12 +309,13 @@ components:
     Protocol: {type: string, enum: [HTTP, TERMINATED_HTTPS]}
     Listener:
       type: object
-      required: [id, name, protocol, protocol_port, default_tls_container_ref, sni_container_refs]
+      required: [id, name, protocol, protocol_port, allowed_cidrs, default_tls_container_ref, sni_container_refs]
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
         protocol: {$ref: '#/components/schemas/Protocol'}
         protocol_port: {$ref: '#/components/schemas/Port'}
+        allowed_cidrs: {type: array, nullable: true, items: {type: string}, description: 'Who may connect, null: everybody'}
         default_tls_container_ref: {type: string, nullable: true}
         sni_container_refs: {type: array, items: {type: string}}
     ListenerCreate:
@@ -326,12 +327,14 @@ components:
         name: {type: string}
         protocol: {$ref: '#/components/schemas/Protocol'}
         protocol_port: {$ref: '#/components/schemas/Port'}
+        allowed_cidrs: {type: array, nullable: true, items: {type: string}, description: 'Who may connect, null: everybody'}
         default_tls_container_ref: {type: string, nullable: true, description: The id of a certificate}
         sni_container_refs: {type: array, items: {type: string}}
     ListenerUpdate:
       type: object
       additionalProperties: false
       properties:
+        allowed_cidrs: {type: array, nullable: true, items: {type: string}, description: 'Who may connect, null: everybody'}
         default_tls_container_ref: {type: string, nullable: true}
         sni_container_refs: {type: array, items: {type: string}}
     Pool:

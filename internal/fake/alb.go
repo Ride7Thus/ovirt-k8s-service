@@ -163,7 +163,7 @@ func (a *ALB) Objects() []string {
 		if l["default_tls_container_ref"] != nil {
 			count++
 		}
-		all = append(all, fmt.Sprintf("listener %s:%v certificates %d", l["protocol"], l["protocol_port"], count))
+		all = append(all, fmt.Sprintf("listener %s:%v certificates %d for %v", l["protocol"], l["protocol_port"], count, l["allowed_cidrs"]))
 	}
 	for _, p := range a.pools.items {
 		names := []string{}
@@ -264,12 +264,13 @@ type listenerRequest struct {
 	LoadbalancerID string `json:"loadbalancer_id"`
 	Name, Protocol string
 	ProtocolPort   int      `json:"protocol_port"`
+	Allowed        []string `json:"allowed_cidrs"`
 	Default        *string  `json:"default_tls_container_ref"`
 	Others         []string `json:"sni_container_refs"`
 }
 
-func (l listenerRequest) certificates() object {
-	o := object{"default_tls_container_ref": nil, "sni_container_refs": append([]string{}, l.Others...)}
+func (l listenerRequest) changeable() object {
+	o := object{"allowed_cidrs": l.Allowed, "default_tls_container_ref": nil, "sni_container_refs": append([]string{}, l.Others...)}
 	if l.Default != nil {
 		o["default_tls_container_ref"] = *l.Default
 	}
@@ -289,7 +290,7 @@ func (a *ALB) createListener(r *request) (int, any) {
 	l := object{
 		"id": uuid.NewString(), "loadbalancer_id": body.LoadbalancerID, "name": body.Name, "protocol": body.Protocol, "protocol_port": body.ProtocolPort,
 	}
-	maps.Copy(l, body.certificates())
+	maps.Copy(l, body.changeable())
 	if status, answer := a.certificatesOf(l); status != 0 {
 		return status, answer
 	}
@@ -302,7 +303,7 @@ func (a *ALB) updateListener(r *request) (int, any) {
 		return a.missing("Listener", r.PathValue("id"))
 	}
 	changed := maps.Clone(l)
-	maps.Copy(changed, decode[struct{ Listener listenerRequest }](r).Listener.certificates())
+	maps.Copy(changed, decode[struct{ Listener listenerRequest }](r).Listener.changeable())
 	if status, answer := a.certificatesOf(changed); status != 0 {
 		return status, answer
 	}

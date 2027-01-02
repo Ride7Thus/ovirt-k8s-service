@@ -37,6 +37,12 @@ func New(address string, token *clients.Token, web *http.Client) *Client {
 	}}
 }
 
+// Check tells whether the service answers and takes the account.
+func (c *Client) Check(ctx context.Context) error {
+	_, err := c.LoadBalancers(ctx, "ovks:check")
+	return err
+}
+
 // LoadBalancers lists the ones with all of the tags.
 func (c *Client) LoadBalancers(ctx context.Context, tags ...string) ([]LoadBalancer, error) {
 	var answer struct {
@@ -82,11 +88,11 @@ func (c *Client) CreateListener(ctx context.Context, body Listener) error {
 	return c.call(ctx, http.MethodPost, "/v2/lbaas/listeners", nil, map[string]any{"listener": body}, nil)
 }
 
-// SetCertificates gives a listener its certificates: the first one is for clients that name no host.
-func (c *Client) SetCertificates(ctx context.Context, listener string, certificates []string) error {
+// UpdateListener gives a listener its certificates and the networks that may connect.
+func (c *Client) UpdateListener(ctx context.Context, listener string, certificates, allowed []string) error {
 	first, others := split(certificates)
 	return c.call(ctx, http.MethodPut, "/v2/lbaas/listeners/"+url.PathEscape(listener), nil, map[string]any{
-		"listener": map[string]any{"default_tls_container_ref": first, "sni_container_refs": others},
+		"listener": map[string]any{"default_tls_container_ref": first, "sni_container_refs": others, "allowed_cidrs": allowed},
 	}, nil)
 }
 

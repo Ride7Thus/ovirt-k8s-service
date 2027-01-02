@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ const (
 	ControllerName = "k8s-service.ovirt.org/alb"
 	// Internal is the annotation of a Gateway that gets no floating IP: "true".
 	Internal = "k8s-service.ovirt.org/internal"
+	// AllowedCIDRs is the annotation with the networks that may connect, separated by commas. Without it everybody may.
+	AllowedCIDRs = "k8s-service.ovirt.org/allowed-cidrs"
 )
 
 // Name of an object in a cluster.
@@ -53,7 +56,11 @@ type Balancer struct {
 	// Generation is the one of the Gateway this was made from
 	Generation int64
 	// Internal: it has no floating IP
-	Internal     bool
+	Internal bool
+	// Allowed are the networks that may connect, in order; nil for everybody
+	Allowed []string
+	// Closed: who may connect cannot be read. No port is opened then, and the open ones keep what they had
+	Closed       string
 	Ports        []Port
 	Certificates map[Name]Certificate
 	// Pools by their names
@@ -186,6 +193,12 @@ func translate(g *api.Gateway, objects Objects) Balancer {
 		Name: nameOf(g), UID: g.UID, Generation: g.Generation, Internal: g.Annotations[Internal] == "true",
 		Certificates: map[Name]Certificate{}, Pools: map[string]Pool{},
 	}
+	if list, given := g.Annotations[AllowedCIDRs]; given {
+		var err error
+		if b.Allowed, err = networks(list); err != nil {
+			b.Closed = "The annotation " + AllowedCIDRs + ": " + err.Error() + ". No port is opened, and the open ones stay as they are"
+		}
+	}
 	protocols := map[int32]string{}
 	for i := range g.Spec.Listeners {
 		b.listen(&g.Spec.Listeners[i], objects, protocols)
@@ -208,6 +221,24 @@ func translate(g *api.Gateway, objects Objects) Balancer {
 		b.Routes = append(b.Routes, e.Route)
 	}
 	return b
+}
+
+// networks reads a list of IPv4 networks and addresses.
+func networks(list string) ([]string, error) {
+	var found []string
+	for part := range strings.SplitSeq(list, ",") {
+		part = strings.TrimSpace(part)
+		if address, err := netip.ParseAddr(part); err == nil && address.Is4() {
+			part += "/32"
+		}
+		network, err := netip.ParsePrefix(part)
+		if err != nil || !network.Addr().Is4() {
+			return nil, fmt.Errorf("%q is no IPv4 network, such as 203.0.113.0/24", part)
+		}
+		found = append(found, network.Masked().String())
+	}
+	slices.Sort(found)
+	return slices.Compact(found), nil
 }
 
 // listen adds a listener of the Gateway.

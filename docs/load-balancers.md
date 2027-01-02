@@ -34,6 +34,7 @@ the cluster, and no account of oVirt gets into it.
 |---|---|
 | `Gateway` | a load balancer and a floating IP |
 | `Gateway` with the annotation `k8s-service.ovirt.org/internal: "true"` | a load balancer without a floating IP |
+| ... with the annotation `k8s-service.ovirt.org/allowed-cidrs: "203.0.113.0/24, 198.51.100.7"` | only these IPv4 networks and addresses may connect. When the list cannot be read, no port is opened, the open ones stay as they are, and the status says so |
 | listeners | a listener for each port; the certificates of one port are told apart by the host name |
 | the `Secret` of a listener | a certificate, renewed when the secret changes |
 | `Service` of a route | a pool with the worker nodes; without workers, the control plane nodes |

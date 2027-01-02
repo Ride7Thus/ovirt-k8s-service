@@ -235,6 +235,28 @@ func TestGateway(t *testing.T) {
 		t.Errorf("failed: %+v", item)
 	}
 
+	// only some may connect; a list nobody can read changes nothing and opens no port
+	allow := func(list string, more ...gatewayapi.Listener) openapi.LoadBalancer {
+		f.edit(func(o *gateway.Objects) {
+			o.Gateways[0].Annotations = map[string]string{gateway.AllowedCIDRs: list}
+			o.Gateways[0].Spec.Listeners = append(o.Gateways[0].Spec.Listeners, more...)
+		})
+		f.round(t)
+		return f.shown(t)[0]
+	}
+	if item := allow("198.51.100.0/24"); item.Status != openapi.LoadBalancerStatusACTIVE || !slices.Equal(item.AllowedCidrs, []string{"198.51.100.0/24"}) ||
+		!has(service.Objects(), "HTTP:80 certificates 0 for [198.51.100.0/24]", "HTTPS:443 certificates 1 for [198.51.100.0/24]") {
+		t.Errorf("some may connect: %+v\n%s", item, strings.Join(service.Objects(), "\n"))
+	}
+	if item := allow("the office", parse[gatewayapi.Listener](t, "{name: late, protocol: HTTP, port: 8080}")); item.Status != openapi.LoadBalancerStatusFAILED ||
+		item.StatusReason == nil || !strings.Contains(*item.StatusReason, "the office") || has(service.Objects(), ":8080") ||
+		!has(service.Objects(), "HTTP:80 certificates 0 for [198.51.100.0/24]") {
+		t.Errorf("an unreadable list: %+v\n%s", item, strings.Join(service.Objects(), "\n"))
+	}
+	if item := allow("198.51.100.0/24"); item.Status != openapi.LoadBalancerStatusACTIVE || !has(service.Objects(), "HTTP:8080 certificates 0 for [198.51.100.0/24]") {
+		t.Errorf("a readable list: %+v\n%s", item, strings.Join(service.Objects(), "\n"))
+	}
+
 	// internal, and only HTTP
 	f.edit(func(o *gateway.Objects) {
 		o.Gateways[0].Annotations = map[string]string{gateway.Internal: "true"}
