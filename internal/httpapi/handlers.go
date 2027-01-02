@@ -35,6 +35,8 @@ func (h handlers) GetInfo(ctx context.Context, _ openapi.GetInfoRequestObject) (
 		ControlPlaneReplicas: controlPlaneReplicas,
 		ThinClusterMaxNodes:  h.ThinClusterMax,
 		KubernetesVersions:   bootstrap.Versions,
+
+		ApplicationLoadBalancers: h.LoadBalancers,
 	}, nil
 }
 

@@ -43,6 +43,7 @@ type Clusters interface {
 	UpgradeNodeGroup(ctx context.Context, id uuid.UUID, user string) (*store.NodeGroup, error)
 	AddBackup(ctx context.Context, cluster uuid.UUID, reason openapi.BackupReason, user string) (*store.Backup, error)
 	Backups(ctx context.Context, cluster uuid.UUID) ([]store.Backup, error)
+	LoadBalancers(ctx context.Context, cluster uuid.UUID) ([]openapi.LoadBalancer, error)
 	RestoreCluster(ctx context.Context, id, backup uuid.UUID, user string) (*store.Cluster, error)
 	UpgradeCluster(ctx context.Context, id uuid.UUID, version, user string) (*store.Cluster, error)
 	DeleteNodeGroup(ctx context.Context, id uuid.UUID, user string, now bool) (*store.NodeGroup, error)
@@ -93,6 +94,8 @@ type Options struct {
 	Clusters Clusters
 	// ThinClusterMax is how many workers a cluster with one control plane node can have
 	ThinClusterMax int32
+	// LoadBalancers: a Gateway in a cluster gets an application load balancer
+	LoadBalancers bool
 	// Neighbours are the services this one works with
 	Neighbours Neighbours
 	// Nodes answers the VMs of the clusters; nil when a service it needs is not configured

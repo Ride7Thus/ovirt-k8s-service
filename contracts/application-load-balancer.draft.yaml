@@ -1,0 +1,382 @@
+openapi: 3.0.3
+info:
+  title: ovirt-loadbalancing-provider, as ovirt-k8s-service needs it
+  version: 0.0.0-draft
+  description: >-
+    A draft from the side of the client: the part of the Octavia API that ovirt-k8s-service uses, with the provider
+    `envoy`. `load-balancer-v2.yaml` of the service takes its place when it has application load balancers.
+security:
+  - bearer: []
+paths:
+  /v2/lbaas/loadbalancers:
+    get:
+      operationId: listLoadBalancers
+      parameters:
+        - {name: tags, in: query, schema: {type: string}, description: All of them, separated by commas}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loadbalancers]
+                properties:
+                  loadbalancers: {type: array, items: {$ref: '#/components/schemas/LoadBalancer'}}
+        default: {$ref: '#/components/responses/Fault'}
+    post:
+      operationId: createLoadBalancer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [loadbalancer]
+              properties:
+                loadbalancer: {$ref: '#/components/schemas/LoadBalancerCreate'}
+      responses:
+        '201':
+          description: Created. A list finds it by its tags from now on
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loadbalancer]
+                properties:
+                  loadbalancer: {$ref: '#/components/schemas/LoadBalancer'}
+        default: {$ref: '#/components/responses/Fault'}
+  /v2/lbaas/loadbalancers/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    put:
+      operationId: updateLoadBalancer
+      description: Takes the load balancer over, or releases it with null
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [loadbalancer]
+              properties:
+                loadbalancer:
+                  type: object
+                  additionalProperties: false
+                  required: [operator]
+                  properties:
+                    operator: {nullable: true, allOf: [{$ref: '#/components/schemas/OperatorInput'}]}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loadbalancer]
+                properties:
+                  loadbalancer: {$ref: '#/components/schemas/LoadBalancer'}
+        default: {$ref: '#/components/responses/Fault'}
+    delete:
+      operationId: deleteLoadBalancer
+      parameters:
+        - {name: cascade, in: query, schema: {type: boolean}}
+      responses:
+        '204': {description: It goes with all that is below it}
+        default: {$ref: '#/components/responses/Fault'}
+  /v2/lbaas/listeners:
+    get:
+      operationId: listListeners
+      parameters:
+        - {name: loadbalancer_id, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [listeners]
+                properties:
+                  listeners: {type: array, items: {$ref: '#/components/schemas/Listener'}}
+        default: {$ref: '#/components/responses/Fault'}
+    post:
+      operationId: createListener
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [listener]
+              properties:
+                listener: {$ref: '#/components/schemas/ListenerCreate'}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [listener]
+                properties:
+                  listener: {$ref: '#/components/schemas/Listener'}
+        default: {$ref: '#/components/responses/Fault'}
+  /v2/lbaas/listeners/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    put:
+      operationId: updateListener
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [listener]
+              properties:
+                listener: {$ref: '#/components/schemas/ListenerUpdate'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [listener]
+                properties:
+                  listener: {$ref: '#/components/schemas/Listener'}
+        default: {$ref: '#/components/responses/Fault'}
+    delete:
+      operationId: deleteListener
+      responses:
+        '204': {description: Deleted}
+        default: {$ref: '#/components/responses/Fault'}
+  /v2/lbaas/pools:
+    get:
+      operationId: listPools
+      parameters:
+        - {name: loadbalancer_id, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pools]
+                properties:
+                  pools: {type: array, items: {$ref: '#/components/schemas/Pool'}}
+        default: {$ref: '#/components/responses/Fault'}
+    post:
+      operationId: createPool
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pool]
+              properties:
+                pool: {$ref: '#/components/schemas/PoolCreate'}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pool]
+                properties:
+                  pool: {$ref: '#/components/schemas/Pool'}
+        default: {$ref: '#/components/responses/Fault'}
+  /v2/lbaas/pools/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    delete:
+      operationId: deletePool
+      responses:
+        '204': {description: Deleted}
+        '409': {$ref: '#/components/responses/Fault'}
+        default: {$ref: '#/components/responses/Fault'}
+  /v2/lbaas/pools/{id}/members:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    get:
+      operationId: listMembers
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [members]
+                properties:
+                  members:
+                    type: array
+                    items: {$ref: '#/components/schemas/MemberInfo'}
+        default: {$ref: '#/components/responses/Fault'}
+    put:
+      operationId: replaceMembers
+      description: >-
+        The ones that stay keep their connections. One that is not in the list gets no new requests; the ones it has go on
+        until the time of the drain is over
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [members]
+              properties:
+                members: {type: array, items: {$ref: '#/components/schemas/Member'}}
+      responses:
+        '202': {description: Accepted}
+        default: {$ref: '#/components/responses/Fault'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, description: A token of the engine}
+  parameters:
+    id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+  responses:
+    Fault:
+      description: As Octavia has it
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [faultstring, error]
+            properties:
+              faultstring: {type: string}
+              error:
+                type: object
+                required: [message]
+                properties:
+                  message: {type: string}
+  schemas:
+    Tags: {type: array, items: {type: string}}
+    Port: {type: integer, minimum: 1, maximum: 65535}
+    OperatorInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties: &operator
+        name: {type: string, minLength: 1, maxLength: 128}
+        url: {type: string, nullable: true, maxLength: 2048}
+        webadmin_place: {type: string, nullable: true, maxLength: 128}
+        member_users:
+          type: array
+          items: {type: string}
+          description: Full names of other users of the engine, who may change the members of its pools and nothing else
+    Operator:
+      type: object
+      description: Who manages it, as olb-v1.yaml tells. Only this user may change it
+      required: [name, url, webadmin_place, user_id, user_name]
+      properties:
+        <<: *operator
+        user_id: {type: string}
+        user_name: {type: string}
+    LoadBalancer:
+      type: object
+      required: [id, name, tags, provider, vip_address, vip_port_id, operating_status, member_security_group_id, operator]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        tags: {$ref: '#/components/schemas/Tags'}
+        provider: {type: string, enum: [ovn, envoy]}
+        vip_address: {type: string}
+        vip_port_id: {type: string}
+        operating_status: {type: string, enum: [ONLINE, OFFLINE, DEGRADED, ERROR, NO_MONITOR]}
+        member_security_group_id:
+          type: string
+          nullable: true
+          description: >-
+            The security group its nodes reach the members from, the same one as long as the load balancer lives. null in a network
+            without port security
+        operator: {nullable: true, allOf: [{$ref: '#/components/schemas/Operator'}]}
+    LoadBalancerCreate:
+      type: object
+      additionalProperties: false
+      required: [name, provider, vip_subnet_id]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        provider: {type: string, enum: [ovn, envoy]}
+        vip_subnet_id: {type: string, format: uuid}
+        tags: {$ref: '#/components/schemas/Tags'}
+        operator: {nullable: true, allOf: [{$ref: '#/components/schemas/OperatorInput'}]}
+    Protocol: {type: string, enum: [HTTP, TERMINATED_HTTPS]}
+    Listener:
+      type: object
+      required: [id, name, protocol, protocol_port, allowed_cidrs, default_tls_container_ref, sni_container_refs]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        protocol: {$ref: '#/components/schemas/Protocol'}
+        protocol_port: {$ref: '#/components/schemas/Port'}
+        allowed_cidrs: {type: array, nullable: true, items: {type: string}, description: 'Who may connect, null: everybody'}
+        default_tls_container_ref: {type: string, nullable: true}
+        sni_container_refs: {type: array, items: {type: string}}
+    ListenerCreate:
+      type: object
+      additionalProperties: false
+      required: [loadbalancer_id, name, protocol, protocol_port]
+      properties:
+        loadbalancer_id: {type: string, format: uuid}
+        name: {type: string}
+        protocol: {$ref: '#/components/schemas/Protocol'}
+        protocol_port: {$ref: '#/components/schemas/Port'}
+        allowed_cidrs: {type: array, nullable: true, items: {type: string}, description: 'Who may connect, null: everybody'}
+        default_tls_container_ref: {type: string, nullable: true, description: The id of a certificate}
+        sni_container_refs: {type: array, items: {type: string}}
+    ListenerUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        allowed_cidrs: {type: array, nullable: true, items: {type: string}, description: 'Who may connect, null: everybody'}
+        default_tls_container_ref: {type: string, nullable: true}
+        sni_container_refs: {type: array, items: {type: string}}
+    Pool:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+    PoolCreate:
+      type: object
+      additionalProperties: false
+      required: [loadbalancer_id, name, protocol, lb_algorithm, healthmonitor]
+      properties:
+        loadbalancer_id: {type: string, format: uuid}
+        name: {type: string}
+        protocol: {type: string, enum: [HTTP]}
+        lb_algorithm: {type: string, enum: [ROUND_ROBIN, LEAST_CONNECTIONS]}
+        healthmonitor:
+          type: object
+          additionalProperties: false
+          required: [type, delay, timeout, max_retries, max_retries_down]
+          properties:
+            type: {type: string, enum: [TCP, HTTP]}
+            delay: {type: integer, minimum: 1}
+            timeout: {type: integer, minimum: 1}
+            max_retries: {type: integer, minimum: 1}
+            max_retries_down: {type: integer, minimum: 1}
+            url_path: {type: string}
+    Member:
+      type: object
+      additionalProperties: false
+      required: [name, address, protocol_port]
+      properties:
+        name: {type: string}
+        address: {type: string, format: ipv4}
+        protocol_port: {$ref: '#/components/schemas/Port'}
+        monitor_port: {$ref: '#/components/schemas/Port'}
+    MemberInfo:
+      type: object
+      required: [name, address, protocol_port, monitor_port]
+      properties:
+        name: {type: string}
+        address: {type: string, format: ipv4}
+        protocol_port: {$ref: '#/components/schemas/Port'}
+        monitor_port: {type: integer, nullable: true}

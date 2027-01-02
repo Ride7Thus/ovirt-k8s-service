@@ -13,4 +13,11 @@ var (
 	LoadBalancer []byte
 	//go:embed network-v2.yaml
 	Network []byte
+	// Balancing is what ovirt-loadbalancing-provider has beside the Octavia API: routes, certificates.
+	//go:embed olb-v1.yaml
+	Balancing []byte
+	// ApplicationLoadBalancer is a draft of this service: the Octavia API of ovirt-loadbalancing-provider has no
+	// application load balancers yet.
+	//go:embed application-load-balancer.draft.yaml
+	ApplicationLoadBalancer []byte
 )

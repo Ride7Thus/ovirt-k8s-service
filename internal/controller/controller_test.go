@@ -17,16 +17,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	gatewayapi "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/addons"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/alb"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/etcd"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/gateway"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
@@ -45,7 +48,9 @@ type world struct {
 	account     *engine.Client
 	networks    *ovn.Client
 	settings    Settings
-	logs        *logBuffer
+	// balancers is for the clusters with application load balancers, or nil
+	balancers *alb.Client
+	logs      *logBuffer
 
 	network, subnet, external string
 	profile, template         uuid.UUID
@@ -171,6 +176,9 @@ type api struct {
 	harm []string
 	// stale are the control plane nodes that the data of a backup still has pods of
 	stale map[string]bool
+	// gateways are the objects of the Gateway API, installed how often the cluster was given it
+	gateways  gateway.Objects
+	installed int
 	// domains are the ones CoreDNS knows
 	domains []string
 }
@@ -292,6 +300,57 @@ func (a *api) InstallVolumes(ctx context.Context, manifest []byte) error {
 		a.world.mu.Lock()
 		defer a.world.mu.Unlock()
 		a.volumes = append(a.volumes, string(manifest))
+		return nil
+	})
+}
+
+func (a *api) InstallGateways(ctx context.Context) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		a.installed++
+		return nil
+	})
+}
+
+// Gateways gives copies, as a real API does.
+func (a *api) Gateways(ctx context.Context) (o gateway.Objects, err error) {
+	return o, a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		o.Services, o.Secrets = maps.Clone(a.gateways.Services), maps.Clone(a.gateways.Secrets)
+		for i := range a.gateways.Gateways {
+			o.Gateways = append(o.Gateways, *a.gateways.Gateways[i].DeepCopy())
+		}
+		for i := range a.gateways.Routes {
+			o.Routes = append(o.Routes, *a.gateways.Routes[i].DeepCopy())
+		}
+		return nil
+	})
+}
+
+func (a *api) SetGatewayStatus(ctx context.Context, g *gatewayapi.Gateway) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		for i := range a.gateways.Gateways {
+			if a.gateways.Gateways[i].UID == g.UID {
+				a.gateways.Gateways[i].Status = g.Status
+			}
+		}
+		return nil
+	})
+}
+
+func (a *api) SetRouteStatus(ctx context.Context, r *gatewayapi.HTTPRoute) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		for i := range a.gateways.Routes {
+			if a.gateways.Routes[i].Name == r.Name {
+				a.gateways.Routes[i].Status = r.Status
+			}
+		}
 		return nil
 	})
 }
@@ -502,6 +561,7 @@ func (w *world) controller(t *testing.T) *Controller {
 	}
 	c := New(w.db.Store, w.groups, w.account, w.networks, w.settings, logger)
 	c.Connect = func(endpoint string, _ *pki.Bundle) (Kubernetes, error) { return w.api(endpoint), nil }
+	c.ALB = w.balancers
 	c.settle, c.every, c.soon = 0, 5*time.Millisecond, 5*time.Millisecond
 	return c
 }

@@ -128,7 +128,7 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 		Backups: copies,
 		Logger:  logger, Started: started, ControllerActive: database.ControllerActive,
 		Metrics:  metrics.Handler(database, started, cfg.API.MetricsToken, logger),
-		Clusters: database, ThinClusterMax: cfg.Nodes.ThinClusterMax, Neighbours: services,
+		Clusters: database, ThinClusterMax: cfg.Nodes.ThinClusterMax, Neighbours: services, LoadBalancers: services.ALB != nil,
 		Authenticators: map[string]httpapi.Authenticator{
 			"instanceToken": httpapi.InstanceToken,
 			"volumeToken":   httpapi.VolumeToken(database),
@@ -191,7 +191,7 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 				API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes, Volumes: cfg.Volumes, Authority: identity.Authority(),
 				Domain: cfg.Clusters.DNSDomain,
 			}, logger)
-		clusters.Backups = copies
+		clusters.Backups, clusters.ALB = copies, services.ALB
 		clusters.Connect = func(endpoint string, authorities *pki.Bundle) (controller.Kubernetes, error) {
 			return through.Connect(endpoint, authorities)
 		}

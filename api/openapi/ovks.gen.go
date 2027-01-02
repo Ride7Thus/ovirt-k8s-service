@@ -182,9 +182,10 @@ func (e ClusterStepName) Valid() bool {
 
 // Defines values for DependencyName.
 const (
-	DependencyNameAutoscaling DependencyName = "autoscaling"
-	DependencyNameEngine      DependencyName = "engine"
-	DependencyNameProviderOvn DependencyName = "provider-ovn"
+	DependencyNameAutoscaling   DependencyName = "autoscaling"
+	DependencyNameEngine        DependencyName = "engine"
+	DependencyNameLoadbalancing DependencyName = "loadbalancing"
+	DependencyNameProviderOvn   DependencyName = "provider-ovn"
 )
 
 // Valid indicates whether the value is a known member of the DependencyName enum.
@@ -193,6 +194,8 @@ func (e DependencyName) Valid() bool {
 	case DependencyNameAutoscaling:
 		return true
 	case DependencyNameEngine:
+		return true
+	case DependencyNameLoadbalancing:
 		return true
 	case DependencyNameProviderOvn:
 		return true
@@ -297,6 +300,27 @@ func (e KubernetesVersionStatus) Valid() bool {
 	case KubernetesVersionStatusAvailable:
 		return true
 	case KubernetesVersionStatusDeprecated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LoadBalancerStatus.
+const (
+	LoadBalancerStatusACTIVE  LoadBalancerStatus = "ACTIVE"
+	LoadBalancerStatusFAILED  LoadBalancerStatus = "FAILED"
+	LoadBalancerStatusPENDING LoadBalancerStatus = "PENDING"
+)
+
+// Valid indicates whether the value is a known member of the LoadBalancerStatus enum.
+func (e LoadBalancerStatus) Valid() bool {
+	switch e {
+	case LoadBalancerStatusACTIVE:
+		return true
+	case LoadBalancerStatusFAILED:
+		return true
+	case LoadBalancerStatusPENDING:
 		return true
 	default:
 		return false
@@ -845,14 +869,16 @@ type DataSnapshot struct {
 
 // Dependency defines model for Dependency.
 type Dependency struct {
-	Message    *string         `json:"message"`
-	MinVersion *string         `json:"min_version"`
-	Name       DependencyName  `json:"name"`
-	State      DependencyState `json:"state"`
-	Version    *string         `json:"version"`
+	Message    *string `json:"message"`
+	MinVersion *string `json:"min_version"`
+
+	// Name loadbalancing is there only when it is configured. Clusters are created without it, too
+	Name    DependencyName  `json:"name"`
+	State   DependencyState `json:"state"`
+	Version *string         `json:"version"`
 }
 
-// DependencyName defines model for Dependency.Name.
+// DependencyName loadbalancing is there only when it is configured. Clusters are created without it, too
 type DependencyName string
 
 // DependencyState defines model for Dependency.State.
@@ -906,7 +932,9 @@ type HostsEntry struct {
 
 // Info defines model for Info.
 type Info struct {
-	Commit string `json:"commit"`
+	// ApplicationLoadBalancers A Gateway in a cluster gets an application load balancer
+	ApplicationLoadBalancers bool   `json:"application_load_balancers"`
+	Commit                   string `json:"commit"`
 
 	// ControlPlaneReplicas The numbers of control plane nodes this version of the service can create
 	ControlPlaneReplicas []ControlPlaneReplicas `json:"control_plane_replicas"`
@@ -997,6 +1025,134 @@ type KubernetesVersionUpdate struct {
 
 // LabelValue defines model for LabelValue.
 type LabelValue = string
+
+// LoadBalancer The application load balancer of a Gateway
+type LoadBalancer struct {
+	// Address Where its users reach it: the floating IP, or its own address when it is internal
+	Address *string `json:"address"`
+
+	// AllowedCidrs Who may connect, empty for everybody. null when the annotation of the Gateway cannot be read
+	AllowedCidrs *[]string `json:"allowed_cidrs"`
+
+	// ID The one in ovirt-loadbalancing-provider; null before it is made
+	ID *string `json:"id"`
+
+	// Internal Only the VMs in the networks behind the router reach it
+	Internal  bool                   `json:"internal"`
+	Listeners []LoadBalancerListener `json:"listeners"`
+
+	// Name Of the Gateway
+	Name string `json:"name"`
+
+	// Namespace Of the Gateway
+	Namespace string `json:"namespace"`
+
+	// Routes The HTTPRoute objects that name the Gateway
+	Routes []LoadBalancerRoute `json:"routes"`
+
+	// Rules What becomes of a request, the first rule that fits
+	Rules []LoadBalancerRule `json:"rules"`
+
+	// Services Where requests go to
+	Services []LoadBalancerService `json:"services"`
+
+	// Status PENDING until it has the last change of the objects in the cluster
+	Status LoadBalancerStatus `json:"status"`
+
+	// StatusReason Why it is not ACTIVE
+	StatusReason *string `json:"status_reason"`
+}
+
+// LoadBalancerStatus PENDING until it has the last change of the objects in the cluster
+type LoadBalancerStatus string
+
+// LoadBalancerCertificate defines model for LoadBalancerCertificate.
+type LoadBalancerCertificate struct {
+	Hostnames []string `json:"hostnames"`
+
+	// Name Of its Secret in the namespace of the Gateway
+	Name     string    `json:"name"`
+	NotAfter time.Time `json:"not_after"`
+}
+
+// LoadBalancerListener defines model for LoadBalancerListener.
+type LoadBalancerListener struct {
+	Certificates []LoadBalancerCertificate `json:"certificates"`
+
+	// Hostname null: every name
+	Hostname *string `json:"hostname"`
+	Name     string  `json:"name"`
+	Port     int32   `json:"port"`
+
+	// Problem Why it does not work
+	Problem *string `json:"problem"`
+
+	// Protocol Example: HTTPS
+	Protocol string `json:"protocol"`
+
+	// Routes How many HTTPRoute objects it has
+	Routes int32 `json:"routes"`
+}
+
+// LoadBalancerNode defines model for LoadBalancerNode.
+type LoadBalancerNode struct {
+	// Healthy It gets requests
+	Healthy bool `json:"healthy"`
+
+	// Message Why not
+	Message *string `json:"message"`
+	Name    string  `json:"name"`
+}
+
+// LoadBalancerRoute defines model for LoadBalancerRoute.
+type LoadBalancerRoute struct {
+	Hostnames []string `json:"hostnames"`
+	Name      string   `json:"name"`
+	Namespace string   `json:"namespace"`
+
+	// Problem What is wrong with it: some or all of its requests are not served
+	Problem *string `json:"problem"`
+}
+
+// LoadBalancerRule One of `services`, `redirect` and `respond`
+type LoadBalancerRule struct {
+	// Hostname null: every name
+	Hostname *string `json:"hostname"`
+
+	// Method null: all of them
+	Method *string `json:"method"`
+	Path   string  `json:"path"`
+
+	// PathExact false: all paths below it too
+	PathExact bool    `json:"path_exact"`
+	Ports     []int32 `json:"ports"`
+
+	// Redirect The address it is sent to, as `https://{host}{path}`
+	Redirect *string `json:"redirect"`
+
+	// Respond The HTTP status it is answered with
+	Respond *int32 `json:"respond"`
+
+	// Route <namespace>/<name> of the HTTPRoute
+	Route    string               `json:"route"`
+	Services []LoadBalancerTarget `json:"services"`
+}
+
+// LoadBalancerService defines model for LoadBalancerService.
+type LoadBalancerService struct {
+	// Name <namespace>/<name>:<port> of the Service
+	Name  string             `json:"name"`
+	Nodes []LoadBalancerNode `json:"nodes"`
+}
+
+// LoadBalancerTarget defines model for LoadBalancerTarget.
+type LoadBalancerTarget struct {
+	// Service The `name` of one of the `services`
+	Service string `json:"service"`
+
+	// Weight Its part of the requests
+	Weight int32 `json:"weight"`
+}
 
 // MinorVersion A minor version of Kubernetes
 //
@@ -1476,6 +1632,9 @@ type ServerInterface interface {
 	// CreateKubeconfig Issue a kubeconfig of a cluster administrator
 	// (POST /v1/clusters/{cluster_id}/kubeconfig)
 	CreateKubeconfig(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// ListLoadBalancers The application load balancers of a cluster
+	// (GET /v1/clusters/{cluster_id}/load-balancers)
+	ListLoadBalancers(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
 	// ListNodeGroups The node groups of a cluster
 	// (GET /v1/clusters/{cluster_id}/node-groups)
 	ListNodeGroups(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
@@ -2122,6 +2281,32 @@ func (siw *ServerInterfaceWrapper) CreateKubeconfig(w http.ResponseWriter, r *ht
 	handler.ServeHTTP(w, r)
 }
 
+// ListLoadBalancers operation middleware
+func (siw *ServerInterfaceWrapper) ListLoadBalancers(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster_id" -------------
+	var clusterID ClusterID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster_id", r.PathValue("cluster_id"), &clusterID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListLoadBalancers(w, r, clusterID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListNodeGroups operation middleware
 func (siw *ServerInterfaceWrapper) ListNodeGroups(w http.ResponseWriter, r *http.Request) {
 
@@ -2748,6 +2933,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/backups", wrapper.ListBackups)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/backups", wrapper.CreateBackup)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/clusters/{cluster_id}/backups/{backup_id}", wrapper.DeleteBackup)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/load-balancers", wrapper.ListLoadBalancers)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/restore", wrapper.RestoreCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/events", wrapper.ListEvents)
@@ -4951,6 +5137,101 @@ func (response CreateKubeconfigdefaultJSONResponse) VisitCreateKubeconfigRespons
 	return err
 }
 
+type ListLoadBalancersRequestObject struct {
+	ClusterID ClusterID `json:"cluster_id"`
+}
+
+type ListLoadBalancersResponseObject interface {
+	VisitListLoadBalancersResponse(w http.ResponseWriter) error
+}
+
+type ListLoadBalancers200JSONResponse []LoadBalancer
+
+func (response ListLoadBalancers200JSONResponse) VisitListLoadBalancersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLoadBalancers401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListLoadBalancers401JSONResponse) VisitListLoadBalancersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLoadBalancers403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ListLoadBalancers403JSONResponse) VisitListLoadBalancersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLoadBalancers404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListLoadBalancers404JSONResponse) VisitListLoadBalancersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLoadBalancers422JSONResponse struct{ InvalidJSONResponse }
+
+func (response ListLoadBalancers422JSONResponse) VisitListLoadBalancersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLoadBalancersdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListLoadBalancersdefaultJSONResponse) VisitListLoadBalancersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListNodeGroupsRequestObject struct {
 	ClusterID ClusterID `json:"cluster_id"`
 }
@@ -6914,6 +7195,9 @@ type StrictServerInterface interface {
 	// CreateKubeconfig Issue a kubeconfig of a cluster administrator
 	// (POST /v1/clusters/{cluster_id}/kubeconfig)
 	CreateKubeconfig(ctx context.Context, request CreateKubeconfigRequestObject) (CreateKubeconfigResponseObject, error)
+	// ListLoadBalancers The application load balancers of a cluster
+	// (GET /v1/clusters/{cluster_id}/load-balancers)
+	ListLoadBalancers(ctx context.Context, request ListLoadBalancersRequestObject) (ListLoadBalancersResponseObject, error)
 	// ListNodeGroups The node groups of a cluster
 	// (GET /v1/clusters/{cluster_id}/node-groups)
 	ListNodeGroups(ctx context.Context, request ListNodeGroupsRequestObject) (ListNodeGroupsResponseObject, error)
@@ -7615,6 +7899,32 @@ func (sh *strictHandler) CreateKubeconfig(w http.ResponseWriter, r *http.Request
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateKubeconfigResponseObject); ok {
 		if err := validResponse.VisitCreateKubeconfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListLoadBalancers operation middleware
+func (sh *strictHandler) ListLoadBalancers(w http.ResponseWriter, r *http.Request, clusterID ClusterID) {
+	var request ListLoadBalancersRequestObject
+
+	request.ClusterID = clusterID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListLoadBalancers(ctx, request.(ListLoadBalancersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListLoadBalancers")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListLoadBalancersResponseObject); ok {
+		if err := validResponse.VisitListLoadBalancersResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

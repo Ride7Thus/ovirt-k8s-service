@@ -46,6 +46,7 @@ func (p *pass) setDriver(manifest string) {
 	defer p.mu.Unlock()
 	if manifest == "" {
 		delete(p.drivers, p.cluster.ID)
+		delete(p.classes, p.cluster.ID)
 		return
 	}
 	p.drivers[p.cluster.ID] = manifest

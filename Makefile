@@ -75,11 +75,12 @@ lint: ## golangci-lint (.golangci.yml), go.mod and the generated code
 generate: ## Go code of the API contracts (api/openapi, contracts)
 	$(call run,$(GO_IMAGE)) sh -euc '$(call generate,.)'
 
-contracts-sync: ## Copy the contracts of the neighbours from ../ovirt-autoscaling and ../ovirt-provider-ovn
+contracts-sync: ## Copy the contracts of the neighbours from their repositories in ..
 	cp $(NEIGHBOURS)/ovirt-autoscaling/docs/openapi/autoscaling-v2.yaml contracts/
 	cd $(NEIGHBOURS)/ovirt-provider-ovn/docs/openapi && \
 		cp identity-v2.yaml load-balancer-v2.yaml network-v2.yaml $(CURDIR)/contracts/
-	for r in ovirt-autoscaling ovirt-provider-ovn; do \
+	cp $(NEIGHBOURS)/ovirt-loadbalancing-provider/docs/openapi/olb-v1.yaml contracts/
+	for r in ovirt-autoscaling ovirt-provider-ovn ovirt-loadbalancing-provider; do \
 		echo "$$r $$(git -C $(NEIGHBOURS)/$$r describe --always --dirty --abbrev=12 --exclude '*')"; \
 	done > contracts/SOURCES
 

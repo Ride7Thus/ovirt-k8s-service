@@ -50,7 +50,7 @@ func start(t *testing.T, change func(*config.Config)) *world {
 // expect compares "<state> <version> <message>" by the service.
 func expect(t *testing.T, got []openapi.Dependency, want map[openapi.DependencyName]string) {
 	t.Helper()
-	if len(got) != 3 {
+	if len(got) != len(want) {
 		t.Fatalf("%d services", len(got))
 	}
 	for _, d := range got {
@@ -79,6 +79,22 @@ func TestAllThere(t *testing.T) {
 	if err := w.Ready(); err != nil {
 		t.Error(err)
 	}
+}
+
+// The clusters do without application load balancers.
+func TestLoadBalancing(t *testing.T) {
+	w := start(t, func(c *config.Config) { c.ALB.URL = "http://127.0.0.1:1" })
+	expect(t, w.Dependencies(), map[openapi.DependencyName]string{
+		"autoscaling": "Ok", "provider-ovn": "Ok", "engine": "Ok", "loadbalancing": "Unavailable does not answer",
+	})
+	if err := w.Ready(); err != nil {
+		t.Error(err)
+	}
+	address := fake.NewALB(t, w.ovn).URL
+	w = start(t, func(c *config.Config) { c.ALB.URL = address })
+	expect(t, w.Dependencies(), map[openapi.DependencyName]string{
+		"autoscaling": "Ok", "provider-ovn": "Ok", "engine": "Ok", "loadbalancing": "Ok",
+	})
 }
 
 func TestTooOld(t *testing.T) {

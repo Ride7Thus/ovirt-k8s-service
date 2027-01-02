@@ -100,6 +100,14 @@ type Cluster struct {
 	UpdatedAt time.Time
 }
 
+// ClusterLoadBalancers are the application load balancers of a cluster as they were seen last, for the users: nothing
+// is decided by them.
+type ClusterLoadBalancers struct {
+	ClusterID uuid.UUID              `gorm:"primaryKey"`
+	Items     []openapi.LoadBalancer `gorm:"serializer:json;default:'[]'"`
+	UpdatedAt time.Time
+}
+
 // ClusterStep is a step of the creation of a cluster.
 type ClusterStep struct {
 	ClusterID  uuid.UUID               `gorm:"primaryKey"`

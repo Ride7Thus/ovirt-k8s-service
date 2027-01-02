@@ -71,6 +71,12 @@ type failure struct {
 	message string
 }
 
+// versioned is an answer with an ETag.
+type versioned struct {
+	etag string
+	body any
+}
+
 // page is an answer in HTML.
 type page string
 
@@ -273,10 +279,17 @@ func (s *server) answer(input *openapi3filter.RequestValidationInput, a api, ope
 	if _, failed := answer.(failure); failed || answer == nil {
 		return status, answer
 	}
+	v, tagged := answer.(versioned)
+	if tagged {
+		answer = v.body
+	}
 	// as long as nobody changes it
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		s.t.Errorf("fake %s: %s: %v", s.name, operation, err)
+	}
+	if tagged {
+		return status, versioned{v.etag, json.RawMessage(encoded)}
 	}
 	return status, json.RawMessage(encoded)
 }
@@ -348,6 +361,10 @@ func (s *server) setStatus(index, status int) {
 func (s *server) write(w http.ResponseWriter, input *openapi3filter.RequestValidationInput, operation string, index, status int, answer any) {
 	if f, failed := answer.(failure); failed {
 		answer = s.errorBody(operation, f.status, f.message)
+	}
+	if v, tagged := answer.(versioned); tagged {
+		w.Header().Set("ETag", v.etag)
+		answer = v.body
 	}
 	s.setStatus(index, status)
 	body := s.send(w, status, answer)
