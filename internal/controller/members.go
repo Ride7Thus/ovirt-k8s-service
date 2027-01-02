@@ -59,6 +59,14 @@ func (m *masters) name(vm uuid.UUID) string {
 	return vm.String()
 }
 
+// goes tells that a VM is being deleted. Its node may be forgotten already.
+func (m *masters) goes(vm uuid.UUID) string {
+	if m.row(vm) == nil && nodeOf(m.seen, vm) == nil {
+		return "A control plane VM is being deleted"
+	}
+	return "The VM of " + m.name(vm) + " is being deleted"
+}
+
 func (m *masters) member(name string) *etcd.Member {
 	if i := slices.IndexFunc(m.members, func(e etcd.Member) bool { return e.Name == name }); i >= 0 {
 		return &m.members[i]
@@ -227,7 +235,7 @@ func (p *pass) master(ctx context.Context, m *masters, id uuid.UUID, vm autoscal
 		return p.dismiss(ctx, m, id)
 	case leaving(vm) || vm.TerminationRequested != nil:
 		p.busy = true
-		return "The VM of " + m.name(id) + " is being deleted", nil
+		return m.goes(id), nil
 	case waiting(vm):
 		return p.joins(ctx, m, id, vm)
 	case !in(vm, autoscaling.InstanceLifecycleStateInService):
@@ -344,7 +352,7 @@ func (p *pass) dismiss(ctx context.Context, m *masters, id uuid.UUID) (string, e
 	}
 	name, node := m.name(id), nodeOf(m.seen, id)
 	if action == nil {
-		return "The VM of " + name + " is being deleted", nil
+		return m.goes(id), nil
 	}
 	if e := m.member(name); e != nil && !e.Learner && !m.without(id) {
 		return "The VM of " + name + " is to be deleted, and etcd cannot do without it: it is held back for up to 48 hours", p.extend(ctx, action)
