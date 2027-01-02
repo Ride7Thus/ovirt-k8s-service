@@ -177,6 +177,35 @@ func TestGateway(t *testing.T) {
 		t.Errorf("a new certificate: %v", got)
 	}
 
+	// a renewal the service refuses: the old one stays, and the users see why
+	f.edit(func(o *gateway.Objects) { o.Secrets[inShop("shop-tls")] = certificateFor(t, "shop.example.com") })
+	service.Fail("replaceCertificate", fake.Status(http.StatusBadRequest))
+	f.round(t)
+	if item := f.shown(t)[0]; item.Status != openapi.LoadBalancerStatusACTIVE || item.Listeners[1].Problem == nil || !has(service.Objects(), "HTTPS:443 certificates 1") {
+		t.Errorf("a refused renewal: %+v\n%s", item, strings.Join(service.Objects(), "\n"))
+	}
+	f.round(t)
+	if item := f.shown(t)[0]; item.Listeners[1].Problem != nil {
+		t.Errorf("a renewal at last: %+v", item)
+	}
+
+	// a new one it refuses: the port has nothing to show, the others are served
+	f.edit(func(o *gateway.Objects) {
+		o.Secrets[inShop("other-tls")] = certificateFor(t, "other.example.com")
+		o.Gateways[0].Spec.Listeners = append(o.Gateways[0].Spec.Listeners, parse[gatewayapi.Listener](t,
+			"{name: other, protocol: HTTPS, port: 8443, tls: {certificateRefs: [{name: other-tls}]}}"))
+	})
+	service.Fail("createCertificate", fake.Status(http.StatusBadRequest))
+	f.round(t)
+	if item := f.shown(t)[0]; item.Status != openapi.LoadBalancerStatusACTIVE || item.Listeners[1].Problem != nil || item.Listeners[2].Problem == nil ||
+		has(service.Objects(), ":8443") || !has(service.Objects(), "HTTPS:443 certificates 1") {
+		t.Errorf("a refused certificate: %+v\n%s", item, strings.Join(service.Objects(), "\n"))
+	}
+	f.round(t)
+	if item := f.shown(t)[0]; item.Listeners[2].Problem != nil || !has(service.Objects(), "HTTPS:8443 certificates 1") {
+		t.Errorf("a certificate at last: %+v", item)
+	}
+
 	// what the nodes of the load balancer do not have yet, and who is ill
 	service.Delay(true)
 	f.round(t)

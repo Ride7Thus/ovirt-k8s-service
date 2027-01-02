@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/alb"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/gateway"
@@ -299,7 +300,11 @@ func (w *balancing) sync(ctx context.Context, b *gateway.Balancer, id string, po
 	refs := map[gateway.Name]string{}
 	for name, c := range b.Certificates {
 		ref, err := w.certificate(ctx, name.String(), c)
-		if err != nil {
+		if clients.IsRefused(err) {
+			// only the listeners with it suffer; a renewal that is refused leaves the one before
+			w.log.WithError(err).WithField("secret", name.String()).Warn("the certificate of a Gateway is refused")
+			b.Refuse(name, describe(err), ref != "")
+		} else if err != nil {
 			return err
 		}
 		refs[name] = ref

@@ -279,6 +279,27 @@ func (b *Balancer) certificate(ref api.SecretObjectReference, objects Objects) (
 	return name, nil
 }
 
+// Refuse tells the listeners with a certificate that the load balancer does not take it. kept: it goes on with the one it
+// had from this secret before. Without any certificate left a port is not served.
+func (b *Balancer) Refuse(secret Name, why string, kept bool) {
+	problem := &Problem{string(api.ListenerReasonInvalidCertificateRef), "The Secret " + secret.Name + " is refused: " + why}
+	if kept {
+		problem.Message += ". The certificate before it stays"
+	}
+	for i := range b.Listeners {
+		if l := &b.Listeners[i]; l.works() && slices.Contains(l.Certificates, secret) {
+			l.Unresolved = problem
+		}
+	}
+	if kept {
+		return
+	}
+	for i := range b.Ports {
+		b.Ports[i].Certificates = slices.DeleteFunc(b.Ports[i].Certificates, func(n Name) bool { return n == secret })
+	}
+	b.Ports = slices.DeleteFunc(b.Ports, func(p Port) bool { return p.Protocol == alb.HTTPS && len(p.Certificates) == 0 })
+}
+
 func certificate(s *corev1.Secret) (Certificate, error) {
 	chain, key := s.Data[corev1.TLSCertKey], s.Data[corev1.TLSPrivateKeyKey]
 	if len(chain) == 0 || len(key) == 0 {
