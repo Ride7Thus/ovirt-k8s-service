@@ -27,6 +27,8 @@ import (
 
 const (
 	etcdPort = 2379
+	// podTimeout is for the connection to one of several pods
+	podTimeout = 5 * time.Second
 	// bufferSize is the one client-go has
 	bufferSize = 33 << 10
 )
@@ -44,27 +46,48 @@ func (c *Cluster) Snapshot(ctx context.Context, w io.Writer) (int64, error) {
 	return etcd.Snapshot(ctx, dial, config, w)
 }
 
-// etcd returns the way to an etcd that is ready, to the one on the node last only if there is no other.
+// etcd returns the way to an etcd that is ready: to the one on the node last only if no other answers. For
+// most of a minute the pod of a node that is lost counts as ready, too.
 func (c *Cluster) etcd(ctx context.Context, last string) (etcd.Dial, *tls.Config, error) {
 	pods, err := c.api.CoreV1().Pods(metav1.NamespaceSystem).List(ctx, metav1.ListOptions{LabelSelector: "component=etcd,tier=control-plane"})
 	if err != nil {
 		return nil, nil, fmt.Errorf("the pods of etcd: %w", err)
 	}
-	var pod *corev1.Pod
-	for i := range pods.Items {
-		p := &pods.Items[i]
-		ready := p.DeletionTimestamp == nil && slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+	ready := slices.DeleteFunc(pods.Items, func(p corev1.Pod) bool {
+		return p.DeletionTimestamp != nil || !slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
 			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
 		})
-		if ready && (pod == nil || pod.Spec.NodeName == last) {
-			pod = p
-		}
-	}
-	if pod == nil {
+	})
+	if len(ready) == 0 {
 		return nil, nil, ErrNoEtcd
 	}
+	slices.SortStableFunc(ready, func(a, b corev1.Pod) int {
+		switch last {
+		case a.Spec.NodeName:
+			return 1
+		case b.Spec.NodeName:
+			return -1
+		}
+		return 0
+	})
 	config, err := c.authorities.EtcdClient(certificateTTL)
-	return func(ctx context.Context) (net.Conn, error) { return c.forward(ctx, pod, etcdPort) }, config, err
+	return func(ctx context.Context) (net.Conn, error) {
+		var errs []error
+		for i := range ready {
+			conn, err := c.tryPod(ctx, &ready[i])
+			if err == nil {
+				return conn, nil
+			}
+			errs = append(errs, err)
+		}
+		return nil, errors.Join(errs...)
+	}, config, err
+}
+
+func (c *Cluster) tryPod(ctx context.Context, pod *corev1.Pod) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, podTimeout)
+	defer cancel()
+	return c.forward(ctx, pod, etcdPort)
 }
 
 // EtcdMembers returns the members of etcd.

@@ -8,14 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	constants "k8s.io/apimachinery/pkg/util/portforward"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/streaming/pkg/httpstream"
 	"k8s.io/streaming/pkg/httpstream/spdy"
@@ -41,12 +42,27 @@ func (s secrets) AddClusterSecret(_ context.Context, _ uuid.UUID, name string, v
 
 // The way to etcd is the one of all requests: nothing connects to the address of the cluster.
 func TestForwardGoesThrough(t *testing.T) {
+	var lost atomic.Int32
 	cluster := uuid.New()
 	authorities, err := pki.Ensure(t.Context(), secrets{}, cluster)
 	if err != nil {
 		t.Fatal(err)
 	}
+	condition := `"status":{"conditions":[{"type":"Ready","status":"True"}]}`
 	api := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/namespaces/kube-system/pods":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[
+				{"metadata":{"name":"etcd-one","namespace":"kube-system"},"spec":{"nodeName":"one"},`+condition+`},
+				{"metadata":{"name":"etcd-new","namespace":"kube-system"},"spec":{"nodeName":"new"}},
+				{"metadata":{"name":"etcd-lost","namespace":"kube-system"},"spec":{"nodeName":"lost"},`+condition+`}]}`)
+			return
+		case "/api/v1/namespaces/kube-system/pods/etcd-lost/portforward":
+			lost.Add(1)
+			http.Error(w, "the kubelet does not answer", http.StatusBadGateway)
+			return
+		}
 		if r.URL.Path != "/api/v1/namespaces/kube-system/pods/etcd-one/portforward" || len(r.TLS.PeerCertificates) != 1 {
 			t.Errorf("%s with %d certificates", r.URL, len(r.TLS.PeerCertificates))
 		}
@@ -89,11 +105,19 @@ func TestForwardGoesThrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.config.Insecure, c.config.CAData = true, nil
+	if c.api, err = kubernetes.NewForConfig(c.config); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	conn, err := c.forward(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "etcd-one", Namespace: "kube-system"}}, etcdPort)
+	// the pod of the node that is lost is ready still
+	dial, _, err := c.etcd(ctx, "one")
 	if err != nil {
 		t.Fatal(err)
+	}
+	conn, err := dial(ctx)
+	if err != nil || lost.Load() != 1 {
+		t.Fatal(err, lost.Load())
 	}
 	if got, err := io.ReadAll(conn); err != nil || string(got) != "port 2379" || asked != cluster {
 		t.Errorf("%q, %v, through %s", got, err, asked)
