@@ -295,7 +295,8 @@ func TestSecurityGroups(t *testing.T) {
 	w.autoscaling.Pass()
 
 	vm := must[[]autoscaling.Instance](t)(w.client.GroupInstances(ctx, group.ID))[0].InstanceID
-	if ports := must[[]ovn.Port](t)(w.provider.Ports(ctx, ovn.Filter{"device_id": vm.String()})); len(ports) != 1 {
+	// the device of a port is the NIC
+	if ports := must[[]ovn.Port](t)(w.provider.Ports(ctx, ovn.Filter{"device_owner": ovn.VMInterface})); len(ports) != 1 || ports[0].DeviceID == vm.String() {
 		t.Errorf("ports %+v", ports)
 	}
 	if err := w.provider.DeleteSecurityGroup(ctx, nodes.ID); err == nil {

@@ -109,6 +109,13 @@ func TestSeveralOneBreaks(t *testing.T) {
 	f.until(t, "it is told", func() bool {
 		return strings.Contains(f.issue(t, openapi.HealthIssueCodeControlPlaneUnhealthy), "2 of 3 control plane nodes work")
 	})
+	f.silent = true
+	f.round(t)
+	if f.issue(t, openapi.HealthIssueCodeControlPlaneUnhealthy) == "" {
+		t.Error("it is forgotten when the API does not answer once")
+	}
+	f.silent = false
+	f.round(t)
 	f.advance(brokenTimeout)
 	f.until(t, "it goes", func() bool { return !f.autoscaling.Exists(broken) })
 	f.fine(t)

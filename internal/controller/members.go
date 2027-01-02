@@ -211,7 +211,10 @@ func (p *pass) lost(ctx context.Context, m *masters) ([]openapi.HealthIssue, err
 	}
 	all := int(p.cluster.ControlPlaneReplicas)
 	if running >= quorum(all) {
-		return nil, nil
+		// what was wrong with one of them is not over because nobody can look
+		return slices.DeleteFunc(slices.Clone(p.cluster.Issues), func(i openapi.HealthIssue) bool {
+			return i.Code != openapi.HealthIssueCodeControlPlaneUnhealthy
+		}), nil
 	}
 	return []openapi.HealthIssue{{
 		Code: openapi.HealthIssueCodeEtcdQuorumLost, ResourceIds: []string{},
