@@ -9,7 +9,7 @@ info:
     'Authorization: Bearer <token>' or 'X-Auth-Token: <token>', of a user the [AUTH] auth-plugin
     allows. /healthz and /metrics are open (probes, Prometheus); /metrics asks for the token of
     [API] metrics-token when it is set.
-  version: 2.3.1
+  version: 2.4.0
 paths:
   /healthz:
     get:
@@ -5118,6 +5118,14 @@ components:
             type: array
           title: Detail
           description: The message; for a request outside the schema (422) the list of its problems
+        code:
+          anyOf:
+          - type: string
+            const: managed
+          - type: 'null'
+          title: Code
+          description: 'managed: the 403 is not about the rights of the user, but another user manages
+            the object (operator). Missing otherwise'
       type: object
       required:
       - detail

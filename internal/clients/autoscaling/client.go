@@ -315,16 +315,24 @@ func done(a answer) error {
 	return a.err
 }
 
+// released tells what helps when the account of this service was deleted and added again: it is another user then.
+const released = ". If that is the account of this service, and was made anew: release what it manages with " +
+	"ovirt-autoscaling-setup managed release on the host of ovirt-autoscaling, then restart ovirt-k8s-service"
+
 // message reads the errors of FastAPI: {"detail": <text>} or a list of the invalid fields.
 func message(body []byte) string {
 	var fault struct {
 		Detail json.RawMessage `json:"detail"`
+		Code   string          `json:"code"`
 	}
 	if json.Unmarshal(body, &fault) != nil {
 		return ""
 	}
 	var text string
 	if json.Unmarshal(fault.Detail, &text) == nil {
+		if fault.Code == string(ErrorCodeManaged) {
+			text += released
+		}
 		return text
 	}
 	var fields []struct {

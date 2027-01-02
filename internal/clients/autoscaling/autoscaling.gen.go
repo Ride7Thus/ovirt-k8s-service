@@ -68,6 +68,21 @@ func (e ActivityStatus) Valid() bool {
 	}
 }
 
+// Defines values for ErrorCode.
+const (
+	ErrorCodeManaged ErrorCode = "managed"
+)
+
+// Valid indicates whether the value is a known member of the ErrorCode enum.
+func (e ErrorCode) Valid() bool {
+	switch e {
+	case ErrorCodeManaged:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GroupHealthCheckType.
 const (
 	GroupHealthCheckTypeLb    GroupHealthCheckType = "lb"
@@ -797,9 +812,15 @@ type DesiredConfiguration struct {
 
 // Error The body of every error answer
 type Error struct {
+	// Code managed: the 403 is not about the rights of the user, but another user manages the object (operator). Missing otherwise
+	Code *ErrorCode `json:"code"`
+
 	// Detail The message; for a request outside the schema (422) the list of its problems
 	Detail Error_Detail `json:"detail"`
 }
+
+// ErrorCode defines model for Error.Code.
+type ErrorCode string
 
 // ErrorDetail0 defines model for Error.Detail.0.
 type ErrorDetail0 = string

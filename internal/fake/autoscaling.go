@@ -101,7 +101,13 @@ type message struct {
 // in the provider.
 func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
 	a := &Autoscaling{Profile: uuid.New(), CPUMax: 256, RAMMax: 1024, engine: engine, ovn: ovn, version: "2.4.0"}
-	a.errorBody = func(_ string, _ int, message string) any { return object{"detail": message} }
+	a.errorBody = func(_ string, status int, message string) any {
+		body := object{"detail": message}
+		if status == http.StatusForbidden && strings.Contains(message, " is managed by ") {
+			body["code"] = "managed"
+		}
+		return body
+	}
 	a.start(t, "autoscaling", api{
 		contract: contracts.Autoscaling, zoneless: []string{"created_at", "updated_at"}, signedIn: a.signedIn, after: a.deliver,
 		handlers: map[string]handler{
