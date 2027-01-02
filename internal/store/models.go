@@ -74,6 +74,8 @@ type Cluster struct {
 	StatusReason *string
 	// Endpoint is the address of the API for users and for this service, https://<floating IP>:6443
 	Endpoint *string
+	// InternalEndpoint is the address of the API by name for the VMs in its network; nil: there is no DNS
+	InternalEndpoint *string
 	// VIPAddress is the address of the API for the nodes
 	VIPAddress      *string `gorm:"column:vip_address"`
 	CACertificate   *string `gorm:"column:ca_certificate"`

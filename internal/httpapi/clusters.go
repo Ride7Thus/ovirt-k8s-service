@@ -119,7 +119,7 @@ func clusterOf(row *store.Cluster) openapi.Cluster {
 		},
 		OvirtClusterID: row.OvirtClusterID, SSHAuthorizedKeys: slices.Clone(row.SSHAuthorizedKeys),
 		DeletionProtection: row.DeletionProtection, Tags: openapi.Tags{},
-		Status: row.Status, StatusReason: row.StatusReason, Endpoint: row.Endpoint,
+		Status: row.Status, StatusReason: row.StatusReason, Endpoint: row.Endpoint, InternalEndpoint: row.InternalEndpoint,
 		Health:    openapi.ClusterHealth{Issues: slices.Clone(row.Issues)},
 		Summary:   openapi.ClusterSummary{NodesDesired: row.ControlPlaneReplicas},
 		Progress:  []openapi.ClusterStep{},

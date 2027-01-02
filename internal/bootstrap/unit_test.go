@@ -78,6 +78,12 @@ func TestConfig(t *testing.T) {
 				t.Errorf("%s: no %q in\n%s", action, text, config.KubeadmConfig)
 			}
 		}
+		if internal := "https://prod-api.ovks.internal:6443"; action == openapi.BootstrapActionInit {
+			p.cluster.InternalEndpoint = &internal
+			if config, err = p.config(); err != nil || !strings.Contains(config.KubeadmConfig, "- prod-api.ovks.internal\n") {
+				t.Errorf("the certificate has not the name in the network: %v\n%s", err, config.KubeadmConfig)
+			}
+		}
 		p.cluster.VIPAddress = nil
 		if _, err := p.config(); err == nil {
 			t.Errorf("%s without an address of the API", action)

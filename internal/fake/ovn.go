@@ -27,7 +27,9 @@ type OVN struct {
 
 	networks, subnets, ports, routers, floatingIPs collection
 	// strands: the ports of virtual machines that are gone stay
-	strands                                         bool
+	strands bool
+	// names: it serves the DNS of OVN, and refuses what is for it when refusesNames is set
+	names, refusesNames                             bool
 	loadBalancers, listeners, pools, healthMonitors collection
 	securityGroups                                  collection
 }
@@ -82,6 +84,7 @@ func NewOVN(t testing.TB) *OVN {
 			"showSubnet":       show("subnet", "subnet_id", &o.subnets),
 			"listPorts":        list("ports", &o.ports),
 			"deletePort":       o.deletePort,
+			"updatePort":       o.updatePort,
 			"showRouter":       show("router", "router_id", &o.routers),
 			"listFloatingIps":  list("floatingips", &o.floatingIPs),
 			"createFloatingIp": o.createFloatingIP,
@@ -216,7 +219,52 @@ func (o *OVN) WithoutServiceProxy() {
 	}
 }
 
-// updateNetwork changes the service proxy; its address is the last one of the subnet.
+// ServeNames makes it a provider that serves the DNS of OVN; with refuses it takes neither domains nor names.
+func (o *OVN) ServeNames(refuses bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.names, o.refusesNames = true, refuses
+	for _, network := range o.networks.items {
+		network["dns_domain"] = ""
+	}
+	for _, port := range o.ports.items {
+		port["dns_name"], port["dns_assignment"] = "", []any{}
+	}
+}
+
+// Names are the ports with a name: the owner of each.
+func (o *OVN) Names() map[string]string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	names := map[string]string{}
+	for _, p := range o.ports.items {
+		if name, _ := p["dns_name"].(string); name != "" {
+			names[name] = p["device_owner"].(string)
+		}
+	}
+	return names
+}
+
+func (o *OVN) updatePort(r *request) (int, any) {
+	port := o.ports.get(r.PathValue("port_id"))
+	if port == nil {
+		return fail(http.StatusNotFound, "Port %s does not exist", r.PathValue("port_id"))
+	}
+	name := decode[struct {
+		Port struct {
+			Name *string `json:"dns_name"`
+		} `json:"port"`
+	}](r).Port.Name
+	if name != nil && o.names {
+		if o.refusesNames {
+			return fail(http.StatusBadRequest, "Invalid input for dns_name")
+		}
+		port["dns_name"] = *name
+	}
+	return http.StatusOK, object{"port": port}
+}
+
+// updateNetwork changes the domain and the service proxy; its address is the last one of the subnet.
 func (o *OVN) updateNetwork(r *request) (int, any) {
 	network := o.networks.get(r.PathValue("network_id"))
 	if network == nil {
@@ -224,9 +272,16 @@ func (o *OVN) updateNetwork(r *request) (int, any) {
 	}
 	body := decode[struct {
 		Network struct {
-			ServiceProxy *bool `json:"ovn_service_proxy_enabled"`
+			ServiceProxy *bool   `json:"ovn_service_proxy_enabled"`
+			Domain       *string `json:"dns_domain"`
 		} `json:"network"`
 	}](r)
+	if domain := body.Network.Domain; domain != nil && o.names {
+		if o.refusesNames {
+			return fail(http.StatusBadRequest, "Invalid input for dns_domain")
+		}
+		network["dns_domain"] = *domain
+	}
 	if on := body.Network.ServiceProxy; on != nil {
 		network["ovn_service_proxy_enabled"], network["ovn_service_proxy_ip"], network["ovn_service_proxy_port"] = *on, nil, nil
 		if subnet := o.subnetOf(network["id"]); *on && subnet != nil {
@@ -274,12 +329,16 @@ func (o *OVN) subnetOf(network any) object {
 }
 
 func (o *OVN) addPort(name string, subnet object, address, device, owner string) object {
-	return o.ports.add(object{
+	port := o.ports.add(object{
 		"id": uuid.NewString(), "name": name, "description": "", "network_id": subnet["network_id"], "tenant_id": tenant,
 		"security_groups": []any{}, "port_security_enabled": false, "admin_state_up": true, "status": "ACTIVE",
 		"device_id": device, "device_owner": owner,
 		"fixed_ips": []object{{"subnet_id": subnet["id"], "ip_address": address}},
 	})
+	if o.names {
+		port["dns_name"], port["dns_assignment"] = "", []any{}
+	}
+	return port
 }
 
 // freeAddress returns the first address of a subnet nothing has.

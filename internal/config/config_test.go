@@ -50,6 +50,16 @@ func TestClusters(t *testing.T) {
 			t.Errorf("the port %s", port)
 		}
 	}
+	for domain, want := range map[string]string{"": "", "K8s.Example.org.": "k8s.example.org"} {
+		if c, _, err := config.Load(t.TempDir(), t.TempDir(), []string{"OVIRT_K8S_SERVICE__CLUSTERS__DNS_DOMAIN=" + domain}); err != nil || c.Clusters.DNSDomain != want {
+			t.Errorf("the domain %q: %v %+v", domain, err, c)
+		}
+	}
+	for _, domain := range []string{"internal", "a_b.internal", "-a.internal", "10.0.0.1", "cluster.local", "a.cluster.local"} {
+		if _, _, err := config.Load(t.TempDir(), t.TempDir(), []string{"OVIRT_K8S_SERVICE__CLUSTERS__DNS_DOMAIN=" + domain}); err == nil {
+			t.Errorf("the domain %s", domain)
+		}
+	}
 }
 
 // Each source sets the port and leaves the rest to the ones before it.

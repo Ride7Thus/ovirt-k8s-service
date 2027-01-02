@@ -530,7 +530,7 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 	issues = append(issues, entry...)
 	_, strays := p.strayPorts(ctx)
 	leaves, waits, err := p.lookAtControlPlane(ctx, api, seen)
-	errs := []error{lookup, strays, err}
+	errs := []error{lookup, strays, err, p.nameNodes(ctx)}
 	if err != nil {
 		// an upgrade does not go on without knowing how the control plane is
 		waits = cmp(waits, describe(err))

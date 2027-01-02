@@ -271,6 +271,23 @@ of an authority of the service itself, which is in its database. The load balanc
 OVN tracks the connections of a network with a service proxy, as it does in one with security groups. In a network
 that other VMs share this costs them a little of their throughput.
 
+## Names in the network of the nodes
+
+Where OVN serves names, the other VMs of the network reach the nodes of a cluster as `<node>.<domain>`, and its API as
+`https://<cluster>-api.<domain>:6443` (`internal_endpoint` of the cluster; the certificate has the name). Pods reach
+the VMs of this network that have a name, too: CoreDNS passes on what it does not know.
+
+- It needs ovirt-provider-ovn with the extension `dns-integration`, which its administrator turns on
+  (`[NETWORK] ovn-dns-enabled`) once **all hosts have an ovn-controller that answers correctly**: the one of
+  OVN 22.09 that comes with oVirt 4.5 gives CoreDNS and systemd-resolved malformed answers.
+- The service takes the domain of the network (`dns_domain`). When a cluster is created in a network that has none, the
+  network gets the one of `[CLUSTERS] dns-domain`, by default `ovks.internal`; its other VMs then get this domain as
+  their search list from DHCP. With `dns-domain` empty the service gives no network a domain.
+- No cluster depends on it. Without the extension, or when the provider refuses, clusters are created and work
+  the same, and `internal_endpoint` is `null`. A cluster from such a time keeps it so; its nodes get names as soon as
+  their network has a domain.
+- The names are only known in the network itself, not across its router.
+
 ## Network of the pods
 
 Every cluster comes with Cilium, beside kube-proxy; the pods of different nodes talk through VXLAN. `hostPort`,

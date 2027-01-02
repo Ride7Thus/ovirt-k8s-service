@@ -77,6 +77,8 @@ type Settings struct {
 	Volumes     config.Volumes
 	// Authority is the certificate authority this service proves itself with to the clusters, in PEM
 	Authority string
+	// Domain is for the names of the VMs of a network that has none; "": it gets none
+	Domain string
 }
 
 // Controller works on all clusters, on each by itself: one that does not answer is no matter for

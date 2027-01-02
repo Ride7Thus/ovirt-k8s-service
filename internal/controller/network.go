@@ -139,7 +139,10 @@ func (p *pass) loadBalancer(ctx context.Context) error {
 		return waitFor("The load balancer %s has no address or pool yet", name)
 	}
 	p.cluster.VIPAddress = &balancer.VIPAddress
-	return p.Store.SetClusterFacts(ctx, p.cluster, "vip_address")
+	if err := p.Store.SetClusterFacts(ctx, p.cluster, "vip_address"); err != nil {
+		return err
+	}
+	return p.nameAPI(ctx, subnet, balancer.VIPPortID)
 }
 
 func (p *pass) floatingIP(ctx context.Context) error {

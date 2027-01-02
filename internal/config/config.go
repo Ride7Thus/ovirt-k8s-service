@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -107,6 +108,8 @@ type Clusters struct {
 	// Host is "" for all addresses of this host
 	Host string
 	Port int
+	// DNSDomain is for the names of the VMs in the networks of the clusters that have no domain; "": they get none
+	DNSDomain string
 }
 
 // Address is the listen address.
@@ -202,6 +205,9 @@ type Logging struct{ Level string }
 
 type setter func(c *Config, value string) error
 
+// domain has at least two labels, the last one not a number.
+var domain = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
 // settings maps "section/key" to the field it sets.
 var settings = map[string]setter{
 	"api/host": func(c *Config, v string) error {
@@ -229,6 +235,17 @@ var settings = map[string]setter{
 			return errors.New("must be a port number, 1..65535")
 		}
 		c.Clusters.Port = port
+		return nil
+	},
+	"clusters/dns-domain": func(c *Config, v string) error {
+		v = strings.ToLower(strings.TrimSuffix(v, "."))
+		if v != "" && (len(v) > 200 || !domain.MatchString(v)) {
+			return errors.New("must be a domain, as ovks.internal")
+		}
+		if v == "cluster.local" || strings.HasSuffix(v, ".cluster.local") {
+			return errors.New("must not be cluster.local, the domain of the services inside of every cluster")
+		}
+		c.Clusters.DNSDomain = v
 		return nil
 	},
 	"api/public-url": func(c *Config, v string) error {
@@ -420,7 +437,7 @@ func defaults() *Config {
 	return &Config{
 		// behind the Apache of the engine at /ovirt-k8s-service-api/
 		API:      API{Host: "127.0.0.1", Port: 8096, PublicCAFile: "/etc/pki/ovirt-engine/apache-ca.pem"},
-		Clusters: Clusters{Port: 9443},
+		Clusters: Clusters{Port: 9443, DNSDomain: "ovks.internal"},
 		// SuperUser
 		Auth: Auth{RoleID: "00000000-0000-0000-0000-000000000001", CacheTime: time.Minute},
 		// the copy of the CA of the engine that ovirt-autoscaling makes for itself

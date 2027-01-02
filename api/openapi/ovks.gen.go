@@ -606,6 +606,9 @@ type Cluster struct {
 	Health   ClusterHealth      `json:"health"`
 	ID       openapi_types.UUID `json:"id"`
 
+	// InternalEndpoint The Kubernetes API by name for the VMs in the network of its load balancer, e.g. https://prod-api.ovks.internal:6443. null when that network had no DNS as the cluster was created
+	InternalEndpoint *string `json:"internal_endpoint"`
+
 	// KubernetesVersion A minor version of Kubernetes
 	//
 	// Example: 1.37

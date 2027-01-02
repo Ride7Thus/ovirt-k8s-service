@@ -172,22 +172,11 @@ const strayAfter = 2 * time.Minute
 // deletion of its security groups; and the engine gives its MAC address to another VM, which then has no
 // network. The port of a VM that is only stopped is down, too, and stays.
 func (p *pass) strayPorts(ctx context.Context) (string, error) {
-	groups := map[string]bool{}
-	for _, kind := range []string{store.ResourceNodesSecurityGroup, store.ResourceControlPlaneSecurityGroup} {
-		if r := p.resource(kind); r != nil && r.ExternalID != nil {
-			groups[*r.ExternalID] = true
-		}
-	}
-	if len(groups) == 0 {
-		return "", nil
-	}
-	ports, err := p.OVN.Ports(ctx, ovn.Filter{"device_owner": ovn.VMInterface})
+	ports, err := p.ports(ctx)
 	if err != nil {
 		return "", err
 	}
-	ports = slices.DeleteFunc(ports, func(port ovn.Port) bool {
-		return port.Status != "DOWN" || !slices.ContainsFunc(port.SecurityGroups, func(g string) bool { return groups[g] })
-	})
+	ports = slices.DeleteFunc(ports, func(port ovn.Port) bool { return port.Status != "DOWN" })
 	// all VMs are asked for only when those with the name of the cluster do not explain a port: there may be
 	// thousands, and a VM may have been renamed
 	for _, prefix := range []string{p.cluster.Name + "-", ""} {
@@ -198,7 +187,7 @@ func (p *pass) strayPorts(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		ports = slices.DeleteFunc(ports, func(port ovn.Port) bool { return nics[port.DeviceID] })
+		ports = slices.DeleteFunc(ports, func(port ovn.Port) bool { return nics[port.DeviceID] != "" })
 	}
 	left := ""
 	for _, port := range ports {

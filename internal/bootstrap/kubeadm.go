@@ -101,6 +101,14 @@ func (p plan) initialize() ([]object, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the endpoint of the cluster %s: %w", c.ID, err)
 	}
+	names := []string{public.Hostname(), *c.VIPAddress, apiName(c), localhost}
+	if c.InternalEndpoint != nil {
+		internal, err := url.Parse(*c.InternalEndpoint)
+		if err != nil {
+			return nil, fmt.Errorf("the internal endpoint of the cluster %s: %w", c.ID, err)
+		}
+		names = append(names, internal.Hostname())
+	}
 	registration := p.registration()
 	if p.disk != nil || p.snapshot != nil {
 		// the data of the VM before, or lost+found
@@ -125,7 +133,7 @@ func (p plan) initialize() ([]object, error) {
 		"controlPlaneEndpoint": net.JoinHostPort(apiName(c), apiPort),
 		"networking":           object{"podSubnet": c.PodCIDR, "serviceSubnet": c.ServiceCIDR},
 		// the certificate of every control plane node is made from it
-		"apiServer":         object{"certSANs": []string{public.Hostname(), *c.VIPAddress, apiName(c), localhost}, "extraArgs": hardened},
+		"apiServer":         object{"certSANs": names, "extraArgs": hardened},
 		"controllerManager": object{"extraArgs": hardened},
 		"scheduler":         object{"extraArgs": hardened},
 	}, {

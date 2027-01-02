@@ -189,6 +189,7 @@ func serve(ctx context.Context, logger *logrus.Logger, cfg *config.Config) error
 		clusters := controller.New(database, services.Autoscaling, services.Engine, services.OVN,
 			controller.Settings{
 				API: cfg.API, Autoscaling: cfg.Autoscaling, Nodes: cfg.Nodes, Volumes: cfg.Volumes, Authority: identity.Authority(),
+				Domain: cfg.Clusters.DNSDomain,
 			}, logger)
 		clusters.Backups = copies
 		clusters.Connect = func(endpoint string, authorities *pki.Bundle) (controller.Kubernetes, error) {

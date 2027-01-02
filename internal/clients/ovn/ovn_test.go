@@ -109,6 +109,33 @@ func TestClusterNetwork(t *testing.T) {
 	}
 }
 
+func TestNames(t *testing.T) {
+	server, client := start(t, clients.Timeout)
+	id, subnet := server.AddNetwork("k8s", "10.0.0.0/24")
+	network, err := client.Network(t.Context(), id)
+	if err != nil || network.Domain != nil {
+		t.Fatalf("a provider without names: %v %+v", err, network)
+	}
+	if network, err = client.SetDomain(t.Context(), network, "ovks.internal."); err != nil || network.Domain != nil {
+		t.Errorf("it takes the domain: %v %+v", err, network)
+	}
+	server.ServeNames(false)
+	if network, err = client.SetDomain(t.Context(), network, "ovks.internal."); err != nil || network.Domain == nil || *network.Domain != "ovks.internal." {
+		t.Errorf("%v %+v", err, network)
+	}
+	balancer, err := client.CreateLoadBalancer(t.Context(), balancer(subnet))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.NamePort(t.Context(), balancer.VIPPortID, "prod-api"); err != nil || server.Names()["prod-api"] != "Octavia" {
+		t.Errorf("%v %v", err, server.Names())
+	}
+	server.ServeNames(true)
+	if err := client.NamePort(t.Context(), balancer.VIPPortID, "prod-api"); !clients.IsRefused(err) {
+		t.Error(err)
+	}
+}
+
 func TestServiceProxy(t *testing.T) {
 	server, client := start(t, clients.Timeout)
 	id, _ := server.AddNetwork("k8s", "10.0.0.0/24")
