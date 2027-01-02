@@ -9,7 +9,7 @@ info:
     'Authorization: Bearer <token>' or 'X-Auth-Token: <token>', of a user the [AUTH] auth-plugin
     allows. /healthz and /metrics are open (probes, Prometheus); /metrics asks for the token of
     [API] metrics-token when it is set.
-  version: 2.3.1
+  version: 2.4.0
 paths:
   /healthz:
     get:
@@ -70,7 +70,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -421,7 +422,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -453,16 +455,32 @@ paths:
       tags:
       - groups
       summary: List Groups
+      description: All of them, also those another service manages (operator)
       operationId: list_groups
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
+      parameters:
+      - name: managed
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: 'true: only what a service manages (operator), false: only the rest; without it
+            all'
+          title: Managed
+        description: 'true: only what a service manages (operator), false: only the rest; without it all'
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/Group'
-                type: array
                 title: Response List Groups
         '401':
           description: No token, or the engine does not accept it
@@ -471,7 +489,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -495,21 +514,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
     post:
       tags:
       - groups
       summary: Create Group
-      description: 'The name is unique: a repeated request gets 409 instead of making a second group'
+      description: |-
+        The name is unique: a repeated request gets 409 instead of making a second group. With an
+        operator the group is managed: only the user of this request may change it, its policies,
+        hooks, notifications, load balancers, refreshes and instances.
       operationId: create_group
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/GroupCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -524,7 +546,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -555,9 +578,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
   /v2/groups/{group_id}:
     get:
       tags:
@@ -589,7 +609,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -623,6 +644,9 @@ paths:
       tags:
       - groups
       summary: Update Group
+      description: |-
+        operator: a service takes over a group nobody manages (one it made before 2.4.0), changes its
+        own one, or releases the group with null
       operationId: update_group
       security:
       - HTTPBearer: []
@@ -655,7 +679,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -725,7 +750,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -792,7 +818,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -859,7 +886,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -933,7 +961,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1018,7 +1047,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1094,7 +1124,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1165,7 +1196,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1229,7 +1261,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1295,7 +1328,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1356,7 +1390,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1422,7 +1457,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1478,7 +1514,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1531,7 +1568,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1583,7 +1621,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1641,7 +1680,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1707,7 +1747,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1763,7 +1804,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1804,16 +1846,32 @@ paths:
       tags:
       - launch templates
       summary: List Launch Templates
+      description: All of them, also those another service manages (operator)
       operationId: list_launch_templates
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
+      parameters:
+      - name: managed
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: 'true: only what a service manages (operator), false: only the rest; without it
+            all'
+          title: Managed
+        description: 'true: only what a service manages (operator), false: only the rest; without it all'
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/LaunchTemplate'
-                type: array
                 title: Response List Launch Templates
         '401':
           description: No token, or the engine does not accept it
@@ -1822,7 +1880,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1846,21 +1905,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
     post:
       tags:
       - launch templates
       summary: Create Launch Template
-      description: A launch template with its version 1, which is the default and the latest one
+      description: |-
+        A launch template with its version 1, which is the default and the latest one. With an
+        operator only the user of this request may change it, add versions and launch groups with it.
       operationId: create_launch_template
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/LaunchTemplateCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -1875,7 +1936,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1905,9 +1967,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
   /v2/launch-templates/{launch_template_id}:
     get:
       tags:
@@ -1939,7 +1998,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -1973,7 +2033,9 @@ paths:
       tags:
       - launch templates
       summary: Update Launch Template
-      description: 'default_version: groups with ''$Default'' launch that version from now on'
+      description: |-
+        default_version: groups with '$Default' launch that version from now on. operator: as of a
+        group; groups that launch the template already keep it
       operationId: update_launch_template
       security:
       - HTTPBearer: []
@@ -2006,7 +2068,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2068,7 +2131,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2139,7 +2203,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2212,7 +2277,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2282,7 +2348,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2345,7 +2412,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2400,6 +2468,17 @@ paths:
             format: uuid
           - type: 'null'
           title: Autoscaling Group Id
+      - name: managed
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: 'true: only the instances of managed groups, false: only the others; without it
+            all'
+          title: Managed
+        description: 'true: only the instances of managed groups, false: only the others; without it all'
       responses:
         '200':
           description: Successful Response
@@ -2417,7 +2496,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2472,7 +2552,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2561,7 +2642,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2635,7 +2717,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2707,7 +2790,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2785,7 +2869,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2862,7 +2947,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -2932,7 +3018,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3014,7 +3101,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3085,7 +3173,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3146,7 +3235,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3210,7 +3300,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3280,7 +3371,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3350,7 +3442,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3420,7 +3513,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3494,7 +3588,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3563,7 +3658,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3628,7 +3724,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3693,7 +3790,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3757,7 +3855,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3824,7 +3923,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3891,7 +3991,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -3959,7 +4060,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4023,7 +4125,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4058,16 +4161,32 @@ paths:
       tags:
       - notifications
       summary: List Notification Targets
+      description: All of them, also those another service manages (operator)
       operationId: list_notification_targets
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
+      parameters:
+      - name: managed
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: 'true: only what a service manages (operator), false: only the rest; without it
+            all'
+          title: Managed
+        description: 'true: only what a service manages (operator), false: only the rest; without it all'
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/NotificationTarget'
-                type: array
                 title: Response List Notification Targets
         '401':
           description: No token, or the engine does not accept it
@@ -4076,7 +4195,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4100,20 +4220,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
     post:
       tags:
       - notifications
       summary: Create Notification Target
+      description: With an operator only the user of this request may change it, test it and send to it
       operationId: create_notification_target
+      security:
+      - HTTPBearer: []
+      - APIKeyHeader: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/NotificationTargetCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -4128,7 +4249,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4164,9 +4286,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      security:
-      - HTTPBearer: []
-      - APIKeyHeader: []
   /v2/notification-targets/{target_id}:
     get:
       tags:
@@ -4198,7 +4317,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4232,6 +4352,7 @@ paths:
       tags:
       - notifications
       summary: Update Notification Target
+      description: 'operator: as of a group'
       operationId: update_notification_target
       security:
       - HTTPBearer: []
@@ -4264,7 +4385,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4332,7 +4454,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4400,7 +4523,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4464,7 +4588,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4539,7 +4664,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4602,7 +4728,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4676,7 +4803,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4744,7 +4872,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
-          description: The user is not allowed to manage autoscaling
+          description: The user is not allowed to manage autoscaling, or the object has an operator (or
+            belongs to a group that has one) and only its user may change or use it
           content:
             application/json:
               schema:
@@ -4989,6 +5118,14 @@ components:
             type: array
           title: Detail
           description: The message; for a request outside the schema (422) the list of its problems
+        code:
+          anyOf:
+          - type: string
+            const: managed
+          - type: 'null'
+          title: Code
+          description: 'managed: the 403 is not about the rights of the user, but another user manages
+            the object (operator). Missing otherwise'
       type: object
       required:
       - detail
@@ -5130,6 +5267,11 @@ components:
           type: array
           title: Suspended Processes
           description: The processes that are suspended (suspend-processes)
+        operator:
+          anyOf:
+          - $ref: '#/components/schemas/Operator'
+          - type: 'null'
+          description: 'The service that manages the group and all that belongs to it; null: nobody'
         id:
           type: string
           format: uuid
@@ -5353,6 +5495,12 @@ components:
           title: Suspended Processes
           description: Processes suspended from the start, like suspend-processes right after the creation
             but without a moment in between
+        operator:
+          anyOf:
+          - $ref: '#/components/schemas/OperatorInput'
+          - type: 'null'
+          description: 'For a service that makes the object for itself: only the user of this request
+            may change it'
       type: object
       required:
       - name
@@ -5557,6 +5705,12 @@ components:
           - type: 'null'
           description: 'null: the VMs leave the affinity groups of this setting, and the one the service
             made is removed'
+        operator:
+          anyOf:
+          - $ref: '#/components/schemas/OperatorInput'
+          - type: 'null'
+          description: 'The user of this request manages the object from now on; null: nobody does any
+            more. Of a managed one only its user may change this'
       type: object
       title: GroupUpdate
       description: Only the fields given change
@@ -6111,6 +6265,11 @@ components:
         latest_version:
           type: integer
           title: Latest Version
+        operator:
+          anyOf:
+          - $ref: '#/components/schemas/Operator'
+          - type: 'null'
+          description: 'null: nobody manages it'
         created_at:
           type: string
           format: date-time
@@ -6146,6 +6305,12 @@ components:
         version:
           $ref: '#/components/schemas/LaunchTemplateData'
           description: The data of version 1
+        operator:
+          anyOf:
+          - $ref: '#/components/schemas/OperatorInput'
+          - type: 'null'
+          description: 'For a service that makes the object for itself: only the user of this request
+            may change it'
       type: object
       required:
       - name
@@ -6266,6 +6431,12 @@ components:
             exclusiveMinimum: 0.0
           - type: 'null'
           title: Default Version
+        operator:
+          anyOf:
+          - $ref: '#/components/schemas/OperatorInput'
+          - type: 'null'
+          description: 'The user of this request manages the object from now on; null: nobody does any
+            more. Of a managed one only its user may change this'
       type: object
       title: LaunchTemplateUpdate
     LaunchTemplateVersion:
@@ -7224,6 +7395,11 @@ components:
           type: array
           title: Used By
           description: Lifecycle hooks and groups that send to it
+        operator:
+          anyOf:
+          - $ref: '#/components/schemas/Operator'
+          - type: 'null'
+          description: 'null: nobody manages it'
         created_at:
           type: string
           format: date-time
@@ -7317,6 +7493,12 @@ components:
           title: Secret
           description: Webhook HMAC key, AWS secret access key or AMQP password; stored encrypted, never
             read back
+        operator:
+          anyOf:
+          - $ref: '#/components/schemas/OperatorInput'
+          - type: 'null'
+          description: 'For a service that makes the object for itself: only the user of this request
+            may change it'
       type: object
       required:
       - name
@@ -7390,6 +7572,12 @@ components:
             maxLength: 4096
           - type: 'null'
           title: Secret
+        operator:
+          anyOf:
+          - $ref: '#/components/schemas/OperatorInput'
+          - type: 'null'
+          description: 'The user of this request manages the object from now on; null: nobody does any
+            more. Of a managed one only its user may change this'
       type: object
       title: NotificationTargetUpdate
       description: 'The fields given change; secret: a new one, '''' removes it, missing keeps it'
@@ -7407,6 +7595,83 @@ components:
       required:
       - delivered
       title: NotificationTestResult
+    Operator:
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: \S
+          title: Name
+          description: Shown to people as the one who manages it, e.g. 'Kubernetes'
+        url:
+          anyOf:
+          - type: string
+            maxLength: 2048
+            pattern: ^(https?://[^\s/]\S*|/([^/\\\s]\S*)?)$
+          - type: 'null'
+          title: Url
+          description: 'Page of the object it belongs to, in the UI of the service: http(s), or a path
+            of the engine host, e.g. /ovirt-k8s-service-ui/#/clusters/<id>'
+        webadmin_place:
+          anyOf:
+          - type: string
+            maxLength: 128
+            pattern: ^[A-Za-z0-9_.-]+$
+          - type: 'null'
+          title: Webadmin Place
+          description: 'Place of that UI in WebAdmin (of its menu item), e.g. ''kubernetes'': inside WebAdmin
+            the url opens there; without it in a new tab'
+        user_id:
+          type: string
+          title: User Id
+          description: Id of the engine user that may change it
+        user_name:
+          type: string
+          title: User Name
+          description: Its name in the engine, e.g. ovirt-k8s-service@internal-authz
+      type: object
+      required:
+      - name
+      - user_id
+      - user_name
+      title: Operator
+      description: 'The service that manages the object: only its engine user may change it, the others
+        get 403'
+    OperatorInput:
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: \S
+          title: Name
+          description: Shown to people as the one who manages it, e.g. 'Kubernetes'
+        url:
+          anyOf:
+          - type: string
+            maxLength: 2048
+            pattern: ^(https?://[^\s/]\S*|/([^/\\\s]\S*)?)$
+          - type: 'null'
+          title: Url
+          description: 'Page of the object it belongs to, in the UI of the service: http(s), or a path
+            of the engine host, e.g. /ovirt-k8s-service-ui/#/clusters/<id>'
+        webadmin_place:
+          anyOf:
+          - type: string
+            maxLength: 128
+            pattern: ^[A-Za-z0-9_.-]+$
+          - type: 'null'
+          title: Webadmin Place
+          description: 'Place of that UI in WebAdmin (of its menu item), e.g. ''kubernetes'': inside WebAdmin
+            the url opens there; without it in a new tab'
+      type: object
+      required:
+      - name
+      title: OperatorInput
+      description: |-
+        The service that makes the object for itself, like the operator of an AWS Auto Scaling group.
+        From then on only its engine user, the one of the token of this request, may change it
     Placement:
       properties:
         affinity:

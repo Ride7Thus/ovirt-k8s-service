@@ -86,11 +86,29 @@ func (w *world) states(t *testing.T, group uuid.UUID) []string {
 	return states
 }
 
+func TestManagedByAnother(t *testing.T) {
+	w := start(t, clients.Timeout)
+	g := w.group(t)
+	if g = must[autoscaling.Group](t)(w.client.UpdateGroup(t.Context(), g.ID, autoscaling.GroupUpdate{Operator: &autoscaling.OperatorInput{Name: "Kubernetes"}})); g.Operator == nil {
+		t.Fatal("nobody manages the group")
+	}
+	// the account is deleted and added again
+	w.engine.AddAccount(fake.Username, fake.Password.Reveal(), fake.SuperUser)
+	_, err := w.client.UpdateGroup(t.Context(), g.ID, autoscaling.GroupUpdate{MaxSize: to(2)})
+	if !clients.IsForbidden(err) || !strings.Contains(err.Error(), "is managed by Kubernetes") || !strings.Contains(err.Error(), "managed release") {
+		t.Errorf("another user: %v", err)
+	}
+	w.autoscaling.Release()
+	if _, err := w.client.UpdateGroup(t.Context(), g.ID, autoscaling.GroupUpdate{MaxSize: to(2)}); err != nil {
+		t.Errorf("released: %v", err)
+	}
+}
+
 func TestVersion(t *testing.T) {
 	w := start(t, clients.Timeout)
 	for version, good := range map[string]bool{
-		"2.3.0": true, "2.3.0.dev3": true, "2.3.1rc1": true, "2.10.0": true, "3.0.0": true,
-		"2.0.0": false, "2.2.9": false, "1.9.9": false, "unknown": false, "": false,
+		"2.4.0": true, "2.4.0.dev3": true, "2.4.1rc1": true, "2.10.0": true, "3.0.0": true,
+		"2.0.0": false, "2.3.9": false, "1.9.9": false, "unknown": false, "": false,
 	} {
 		w.autoscaling.SetVersion(version)
 		found, err := w.client.CheckVersion(t.Context())

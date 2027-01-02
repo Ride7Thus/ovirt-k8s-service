@@ -323,7 +323,7 @@ func TestNoClusterWithOldAutoscaling(t *testing.T) {
 	scaling.SetVersion("2.0.0")
 	answer := call(t, handler, http.MethodPost, "/v1/clusters", minimalCluster)
 	if answer.Code != http.StatusBadGateway ||
-		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.3.0 or later is needed") {
+		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.4.0 or later is needed") {
 		t.Errorf("%d %s", answer.Code, answer.Body)
 	}
 }

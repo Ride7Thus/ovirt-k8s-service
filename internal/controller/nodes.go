@@ -561,7 +561,7 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 			return 0, context.Cause(ctx)
 		}
 	}
-	errs = append(errs, p.sweep(ctx, api, seen, nodes, known))
+	errs = append(errs, p.sweep(ctx, api, seen, nodes, known), p.takeOver(ctx))
 	if api != nil && p.cluster.Status == openapi.ClusterStatusACTIVE {
 		moved, err := api.MoveDNS(ctx, seen)
 		if moved {

@@ -22,10 +22,10 @@ import (
 const (
 	// Name of the service.
 	Name = "autoscaling"
-	// MinVersion is the first one that leaves the nodes to its clients and has security groups. An
-	// older one drains nodes itself, in the one Kubernetes cluster it knows. 2.1.0 deletes the
-	// persistent volumes attached to a VM together with it.
-	MinVersion = "2.3.0"
+	// MinVersion is the first one that keeps others from changing the groups of a service. One before
+	// 2.3.0 drains nodes itself, in the one Kubernetes cluster it knows. 2.1.0 deletes the persistent
+	// volumes attached to a VM together with it.
+	MinVersion = "2.4.0"
 )
 
 // Client calls ovirt-autoscaling with the account of the engine client.
@@ -121,12 +121,17 @@ func (p ClusterProfile) Room(cpu, gigabytes int32) int32 {
 
 // LaunchTemplates lists the launch templates. Their names are unique.
 func (c *Client) LaunchTemplates(ctx context.Context) ([]LaunchTemplate, error) {
-	return read[[]LaunchTemplate](c, one(c.api.ListLaunchTemplates(ctx)))
+	return read[[]LaunchTemplate](c, one(c.api.ListLaunchTemplates(ctx, nil)))
 }
 
 // CreateLaunchTemplate creates a launch template with its version 1.
 func (c *Client) CreateLaunchTemplate(ctx context.Context, body LaunchTemplateCreate) (LaunchTemplate, error) {
 	return read[LaunchTemplate](c, one(c.api.CreateLaunchTemplate(ctx, body)))
+}
+
+// UpdateLaunchTemplate changes the fields that are not nil.
+func (c *Client) UpdateLaunchTemplate(ctx context.Context, id uuid.UUID, body LaunchTemplateUpdate) (LaunchTemplate, error) {
+	return read[LaunchTemplate](c, one(c.api.UpdateLaunchTemplate(ctx, id, body)))
 }
 
 // DeleteLaunchTemplate is a conflict while a group uses it.
@@ -146,7 +151,7 @@ func (c *Client) CreateLaunchTemplateVersion(ctx context.Context, id uuid.UUID, 
 
 // NotificationTargets lists the notification targets. Their names are unique.
 func (c *Client) NotificationTargets(ctx context.Context) ([]NotificationTarget, error) {
-	return read[[]NotificationTarget](c, one(c.api.ListNotificationTargets(ctx)))
+	return read[[]NotificationTarget](c, one(c.api.ListNotificationTargets(ctx, nil)))
 }
 
 // CreateNotificationTarget creates a target; it gets a test notification.
@@ -161,7 +166,7 @@ func (c *Client) UpdateNotificationTarget(ctx context.Context, id uuid.UUID, bod
 
 // Groups lists all groups. Their names are unique.
 func (c *Client) Groups(ctx context.Context) ([]Group, error) {
-	return read[[]Group](c, one(c.api.ListGroups(ctx)))
+	return read[[]Group](c, one(c.api.ListGroups(ctx, nil)))
 }
 
 // CreateGroup creates a group. Create it empty: the lifecycle hooks do not apply to the machines
@@ -310,16 +315,24 @@ func done(a answer) error {
 	return a.err
 }
 
+// released tells what helps when the account of this service was deleted and added again: it is another user then.
+const released = ". If that is the account of this service, and was made anew: release what it manages with " +
+	"ovirt-autoscaling-setup managed release on the host of ovirt-autoscaling, then restart ovirt-k8s-service"
+
 // message reads the errors of FastAPI: {"detail": <text>} or a list of the invalid fields.
 func message(body []byte) string {
 	var fault struct {
 		Detail json.RawMessage `json:"detail"`
+		Code   string          `json:"code"`
 	}
 	if json.Unmarshal(body, &fault) != nil {
 		return ""
 	}
 	var text string
 	if json.Unmarshal(fault.Detail, &text) == nil {
+		if fault.Code == string(ErrorCodeManaged) {
+			text += released
+		}
 		return text
 	}
 	var fields []struct {

@@ -13,6 +13,9 @@ actions:
   - target: $.components.schemas.GroupUpdate.properties.*
     update:
       x-omitempty: true
+  - target: $.components.schemas.LaunchTemplateUpdate.properties.*
+    update:
+      x-omitempty: true
   - target: $.components.schemas.NotificationTargetUpdate.properties.*
     update:
       x-omitempty: true

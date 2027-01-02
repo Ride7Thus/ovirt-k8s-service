@@ -132,6 +132,7 @@ func (p *pass) ensureMachines(ctx context.Context, m machines) (uuid.UUID, error
 				ScalingMode: new(autoscaling.GroupCreateScalingModeManual), HealthCheckType: new(autoscaling.GroupCreateHealthCheckTypeOvirt),
 				InstanceMaintenancePolicy:        &m.policy,
 				NewInstancesProtectedFromScaleIn: new(m.group == nil), TerminationNoticeSeconds: new(0), Tags: p.tags(m),
+				Operator: p.operator(),
 			})
 			return g.ID.String(), err
 		},
@@ -271,7 +272,7 @@ func (p *pass) launchTemplate(ctx context.Context, m machines) (uuid.UUID, error
 				}
 			}
 			t, err := p.Autoscaling.CreateLaunchTemplate(ctx, autoscaling.LaunchTemplateCreate{
-				Name: m.name, Description: &marker, Version: autoscaling.LaunchTemplateData{
+				Name: m.name, Description: &marker, Operator: p.operator(), Version: autoscaling.LaunchTemplateData{
 					TemplateID: image, ClusterID: m.ovirtCluster,
 					CPU: new(int(m.cpu)), MemoryGb: new(int(m.memory)), DiskSizeGb: new(int(m.disk)),
 					VnicProfiles: &[]autoscaling.VnicProfileAssignment{{Nic: ImageNic, VnicProfileID: m.profile}},
@@ -458,14 +459,16 @@ func (c *Controller) notificationTarget(ctx context.Context) (uuid.UUID, error) 
 	if err != nil {
 		return uuid.Nil, err
 	}
+	operator := managed(clustersPage)
 	for _, t := range targets {
-		if t.Name == name && text(t.URL) == address && text(t.CaFile) == c.Settings.Autoscaling.NotificationCAFile {
+		if t.Name == name && manages(t.Operator, operator) && text(t.URL) == address && text(t.CaFile) == c.Settings.Autoscaling.NotificationCAFile {
 			c.target = t.ID
 			return t.ID, nil
 		}
 		if t.Name == name {
 			t, err := c.Autoscaling.UpdateNotificationTarget(ctx, t.ID, autoscaling.NotificationTargetUpdate{
 				URL: &address, Secret: &secret, CaFile: &c.Settings.Autoscaling.NotificationCAFile, VerifyTLS: new(true),
+				Operator: operator,
 			})
 			if err == nil {
 				c.target = t.ID
@@ -475,6 +478,7 @@ func (c *Controller) notificationTarget(ctx context.Context) (uuid.UUID, error) 
 	}
 	t, err := c.Autoscaling.CreateNotificationTarget(ctx, autoscaling.NotificationTargetCreate{
 		Name: name, Type: "webhook", URL: &address, Secret: &secret, CaFile: &c.Settings.Autoscaling.NotificationCAFile, VerifyTLS: new(true),
+		Operator: operator,
 	})
 	if err == nil {
 		c.target = t.ID
