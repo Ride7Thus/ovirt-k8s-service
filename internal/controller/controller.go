@@ -110,6 +110,8 @@ type Controller struct {
 	target uuid.UUID
 	// drivers are the manifests of the volumes the clusters have got since this instance started
 	drivers map[uuid.UUID]string
+	// taken are the clusters whose groups and launch templates are known to be managed by this service
+	taken map[uuid.UUID]bool
 
 	ages ages
 }
@@ -123,8 +125,8 @@ func New(database *store.Store, groups *autoscaling.Client, machines *engine.Cli
 		Connect: func(endpoint string, authorities *pki.Bundle) (Kubernetes, error) {
 			return kube.Connect(endpoint, authorities)
 		},
-		drivers: map[uuid.UUID]string{},
-		now:     time.Now, settle: settle, every: 2 * time.Second, soon: 5 * time.Second, started: time.Now(),
+		drivers: map[uuid.UUID]string{}, taken: map[uuid.UUID]bool{},
+		now: time.Now, settle: settle, every: 2 * time.Second, soon: 5 * time.Second, started: time.Now(),
 	}
 }
 
@@ -200,7 +202,7 @@ func (c *Controller) Run(ctx context.Context) {
 func (c *Controller) begin() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.started, c.target, c.drivers = c.now(), uuid.Nil, map[uuid.UUID]string{}
+	c.started, c.target, c.drivers, c.taken = c.now(), uuid.Nil, map[uuid.UUID]string{}, map[uuid.UUID]bool{}
 	c.ages.forget()
 }
 

@@ -862,9 +862,12 @@ type Group struct {
 	NetworkInterfaces *[]NetworkInterface `json:"network_interfaces,omitempty"`
 
 	// NewInstancesProtectedFromScaleIn New instances are protected from scale in (they can still be removed via the API)
-	NewInstancesProtectedFromScaleIn *bool             `json:"new_instances_protected_from_scale_in,omitempty"`
-	ScalingMode                      *GroupScalingMode `json:"scaling_mode,omitempty"`
-	SoftScaleDownEnabled             *bool             `json:"soft_scale_down_enabled,omitempty"`
+	NewInstancesProtectedFromScaleIn *bool `json:"new_instances_protected_from_scale_in,omitempty"`
+
+	// Operator The service that manages the group and all that belongs to it; null: nobody
+	Operator             *Operator         `json:"operator"`
+	ScalingMode          *GroupScalingMode `json:"scaling_mode,omitempty"`
+	SoftScaleDownEnabled *bool             `json:"soft_scale_down_enabled,omitempty"`
 
 	// SuspendedProcesses The processes that are suspended (suspend-processes)
 	SuspendedProcesses *[]SuspendedProcess `json:"suspended_processes,omitempty"`
@@ -931,9 +934,12 @@ type GroupCreate struct {
 	NetworkInterfaces *[]NetworkInterface `json:"network_interfaces,omitempty"`
 
 	// NewInstancesProtectedFromScaleIn New instances are protected from scale in (they can still be removed via the API)
-	NewInstancesProtectedFromScaleIn *bool                   `json:"new_instances_protected_from_scale_in,omitempty"`
-	ScalingMode                      *GroupCreateScalingMode `json:"scaling_mode,omitempty"`
-	SoftScaleDownEnabled             *bool                   `json:"soft_scale_down_enabled,omitempty"`
+	NewInstancesProtectedFromScaleIn *bool `json:"new_instances_protected_from_scale_in,omitempty"`
+
+	// Operator For a service that makes the object for itself: only the user of this request may change it
+	Operator             *OperatorInput          `json:"operator"`
+	ScalingMode          *GroupCreateScalingMode `json:"scaling_mode,omitempty"`
+	SoftScaleDownEnabled *bool                   `json:"soft_scale_down_enabled,omitempty"`
 
 	// SuspendedProcesses Processes suspended from the start, like suspend-processes right after the creation but without a moment in between
 	SuspendedProcesses *[]SuspendProcess  `json:"suspended_processes,omitempty"`
@@ -973,12 +979,15 @@ type GroupUpdate struct {
 	NamingTemplate *string `json:"naming_template,omitempty"`
 
 	// NetworkInterfaces All of them ([]: none; the vNIC profiles of the launch template again)
-	NetworkInterfaces                *[]NetworkInterface     `json:"network_interfaces,omitempty"`
-	NewInstancesProtectedFromScaleIn *bool                   `json:"new_instances_protected_from_scale_in,omitempty"`
-	ScalingMode                      *GroupUpdateScalingMode `json:"scaling_mode,omitempty"`
-	SoftScaleDownEnabled             *bool                   `json:"soft_scale_down_enabled,omitempty"`
-	Tags                             *map[string]string      `json:"tags,omitempty"`
-	TerminationNoticeSeconds         *int                    `json:"termination_notice_seconds,omitempty"`
+	NetworkInterfaces                *[]NetworkInterface `json:"network_interfaces,omitempty"`
+	NewInstancesProtectedFromScaleIn *bool               `json:"new_instances_protected_from_scale_in,omitempty"`
+
+	// Operator The user of this request manages the object from now on; null: nobody does any more. Of a managed one only its user may change this
+	Operator                 *OperatorInput          `json:"operator,omitempty"`
+	ScalingMode              *GroupUpdateScalingMode `json:"scaling_mode,omitempty"`
+	SoftScaleDownEnabled     *bool                   `json:"soft_scale_down_enabled,omitempty"`
+	Tags                     *map[string]string      `json:"tags,omitempty"`
+	TerminationNoticeSeconds *int                    `json:"termination_notice_seconds,omitempty"`
 }
 
 // GroupUpdateHealthCheckType defines model for GroupUpdate.HealthCheckType.
@@ -1172,13 +1181,19 @@ type LaunchTemplate struct {
 	ID             openapi_types.UUID `json:"id"`
 	LatestVersion  int                `json:"latest_version"`
 	Name           string             `json:"name"`
-	UpdatedAt      Time               `json:"updated_at"`
+
+	// Operator null: nobody manages it
+	Operator  *Operator `json:"operator"`
+	UpdatedAt Time      `json:"updated_at"`
 }
 
 // LaunchTemplateCreate defines model for LaunchTemplateCreate.
 type LaunchTemplateCreate struct {
 	Description *string `json:"description"`
 	Name        string  `json:"name"`
+
+	// Operator For a service that makes the object for itself: only the user of this request may change it
+	Operator *OperatorInput `json:"operator"`
 
 	// Version The data of version 1
 	Version LaunchTemplateData `json:"version"`
@@ -1215,6 +1230,16 @@ type LaunchTemplateData struct {
 	// TemplateID The oVirt template the VM is cloned from
 	TemplateID   openapi_types.UUID       `json:"template_id"`
 	VnicProfiles *[]VnicProfileAssignment `json:"vnic_profiles,omitempty"`
+}
+
+// LaunchTemplateUpdate defines model for LaunchTemplateUpdate.
+type LaunchTemplateUpdate struct {
+	DefaultVersion *int    `json:"default_version,omitempty"`
+	Description    *string `json:"description,omitempty"`
+	Name           *string `json:"name,omitempty"`
+
+	// Operator The user of this request manages the object from now on; null: nobody does any more. Of a managed one only its user may change this
+	Operator *OperatorInput `json:"operator,omitempty"`
 }
 
 // LaunchTemplateVersion defines model for LaunchTemplateVersion.
@@ -1520,8 +1545,11 @@ type NotificationTarget struct {
 	Exchange    *string            `json:"exchange"`
 	ID          openapi_types.UUID `json:"id"`
 	Name        string             `json:"name"`
-	Region      *string            `json:"region"`
-	RoutingKey  *string            `json:"routing_key"`
+
+	// Operator null: nobody manages it
+	Operator   *Operator `json:"operator"`
+	Region     *string   `json:"region"`
+	RoutingKey *string   `json:"routing_key"`
 
 	// SecretSet A secret is stored
 	SecretSet bool                   `json:"secret_set"`
@@ -1547,8 +1575,11 @@ type NotificationTargetCreate struct {
 	EndpointURL *string `json:"endpoint_url"`
 	Exchange    *string `json:"exchange"`
 	Name        string  `json:"name"`
-	Region      *string `json:"region"`
-	RoutingKey  *string `json:"routing_key"`
+
+	// Operator For a service that makes the object for itself: only the user of this request may change it
+	Operator   *OperatorInput `json:"operator"`
+	Region     *string        `json:"region"`
+	RoutingKey *string        `json:"routing_key"`
 
 	// Secret Webhook HMAC key, AWS secret access key or AMQP password; stored encrypted, never read back
 	Secret    *string                      `json:"secret"`
@@ -1568,12 +1599,46 @@ type NotificationTargetUpdate struct {
 	EndpointURL *string `json:"endpoint_url,omitempty"`
 	Exchange    *string `json:"exchange,omitempty"`
 	Name        *string `json:"name,omitempty"`
-	Region      *string `json:"region,omitempty"`
-	RoutingKey  *string `json:"routing_key,omitempty"`
-	Secret      *string `json:"secret,omitempty"`
-	TopicArn    *string `json:"topic_arn,omitempty"`
-	URL         *string `json:"url,omitempty"`
-	VerifyTLS   *bool   `json:"verify_tls,omitempty"`
+
+	// Operator The user of this request manages the object from now on; null: nobody does any more. Of a managed one only its user may change this
+	Operator   *OperatorInput `json:"operator,omitempty"`
+	Region     *string        `json:"region,omitempty"`
+	RoutingKey *string        `json:"routing_key,omitempty"`
+	Secret     *string        `json:"secret,omitempty"`
+	TopicArn   *string        `json:"topic_arn,omitempty"`
+	URL        *string        `json:"url,omitempty"`
+	VerifyTLS  *bool          `json:"verify_tls,omitempty"`
+}
+
+// Operator The service that manages the object: only its engine user may change it, the others get 403
+type Operator struct {
+	// Name Shown to people as the one who manages it, e.g. 'Kubernetes'
+	Name string `json:"name"`
+
+	// URL Page of the object it belongs to, in the UI of the service: http(s), or a path of the engine host, e.g. /ovirt-k8s-service-ui/#/clusters/<id>
+	URL *string `json:"url"`
+
+	// UserID Id of the engine user that may change it
+	UserID string `json:"user_id"`
+
+	// UserName Its name in the engine, e.g. ovirt-k8s-service@internal-authz
+	UserName string `json:"user_name"`
+
+	// WebadminPlace Place of that UI in WebAdmin (of its menu item), e.g. 'kubernetes': inside WebAdmin the url opens there; without it in a new tab
+	WebadminPlace *string `json:"webadmin_place"`
+}
+
+// OperatorInput The service that makes the object for itself, like the operator of an AWS Auto Scaling group.
+// From then on only its engine user, the one of the token of this request, may change it
+type OperatorInput struct {
+	// Name Shown to people as the one who manages it, e.g. 'Kubernetes'
+	Name string `json:"name"`
+
+	// URL Page of the object it belongs to, in the UI of the service: http(s), or a path of the engine host, e.g. /ovirt-k8s-service-ui/#/clusters/<id>
+	URL *string `json:"url"`
+
+	// WebadminPlace Place of that UI in WebAdmin (of its menu item), e.g. 'kubernetes': inside WebAdmin the url opens there; without it in a new tab
+	WebadminPlace *string `json:"webadmin_place"`
 }
 
 // Placement defines model for Placement.
@@ -1676,6 +1741,12 @@ type VnicProfileAssignment struct {
 	VnicProfileID openapi_types.UUID `json:"vnic_profile_id"`
 }
 
+// ListGroupsParams defines parameters for ListGroups.
+type ListGroupsParams struct {
+	// Managed true: only what a service manages (operator), false: only the rest; without it all
+	Managed *bool `form:"managed,omitempty" json:"managed,omitempty"`
+}
+
 // ListActivitiesParams defines parameters for ListActivities.
 type ListActivitiesParams struct {
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
@@ -1685,6 +1756,18 @@ type ListActivitiesParams struct {
 type DeleteInstanceParams struct {
 	Force                    *bool `form:"force,omitempty" json:"force,omitempty"`
 	DecrementDesiredCapacity *bool `form:"decrement_desired_capacity,omitempty" json:"decrement_desired_capacity,omitempty"`
+}
+
+// ListLaunchTemplatesParams defines parameters for ListLaunchTemplates.
+type ListLaunchTemplatesParams struct {
+	// Managed true: only what a service manages (operator), false: only the rest; without it all
+	Managed *bool `form:"managed,omitempty" json:"managed,omitempty"`
+}
+
+// ListNotificationTargetsParams defines parameters for ListNotificationTargets.
+type ListNotificationTargetsParams struct {
+	// Managed true: only what a service manages (operator), false: only the rest; without it all
+	Managed *bool `form:"managed,omitempty" json:"managed,omitempty"`
 }
 
 // CreateGroupJSONRequestBody defines body for CreateGroup for application/json ContentType.
@@ -1716,6 +1799,9 @@ type RecordInstanceLifecycleActionHeartbeatJSONRequestBody = InstanceLifecycleAc
 
 // CreateLaunchTemplateJSONRequestBody defines body for CreateLaunchTemplate for application/json ContentType.
 type CreateLaunchTemplateJSONRequestBody = LaunchTemplateCreate
+
+// UpdateLaunchTemplateJSONRequestBody defines body for UpdateLaunchTemplate for application/json ContentType.
+type UpdateLaunchTemplateJSONRequestBody = LaunchTemplateUpdate
 
 // CreateLaunchTemplateVersionJSONRequestBody defines body for CreateLaunchTemplateVersion for application/json ContentType.
 type CreateLaunchTemplateVersionJSONRequestBody = LaunchTemplateVersionCreate
@@ -1959,12 +2045,16 @@ type ClientInterface interface {
 
 	// ListGroups List Groups
 	//
+	// All of them, also those another service manages (operator)
+	//
 	// Corresponds with GET /v2/groups (the `ListGroups` operationId).
-	ListGroups(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListGroups(ctx context.Context, params *ListGroupsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateGroupWithBody Create Group
 	//
-	// The name is unique: a repeated request gets 409 instead of making a second group
+	// The name is unique: a repeated request gets 409 instead of making a second group. With an
+	// operator the group is managed: only the user of this request may change it, its policies,
+	// hooks, notifications, load balancers, refreshes and instances.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1973,7 +2063,9 @@ type ClientInterface interface {
 
 	// CreateGroup Create Group
 	//
-	// The name is unique: a repeated request gets 409 instead of making a second group
+	// The name is unique: a repeated request gets 409 instead of making a second group. With an
+	// operator the group is managed: only the user of this request may change it, its policies,
+	// hooks, notifications, load balancers, refreshes and instances.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1995,12 +2087,18 @@ type ClientInterface interface {
 
 	// UpdateGroupWithBody Update Group
 	//
+	// operator: a service takes over a group nobody manages (one it made before 2.4.0), changes its
+	// own one, or releases the group with null
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
 	UpdateGroupWithBody(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateGroup Update Group
+	//
+	// operator: a service takes over a group nobody manages (one it made before 2.4.0), changes its
+	// own one, or releases the group with null
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2265,12 +2363,15 @@ type ClientInterface interface {
 
 	// ListLaunchTemplates List Launch Templates
 	//
+	// All of them, also those another service manages (operator)
+	//
 	// Corresponds with GET /v2/launch-templates (the `ListLaunchTemplates` operationId).
-	ListLaunchTemplates(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListLaunchTemplates(ctx context.Context, params *ListLaunchTemplatesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateLaunchTemplateWithBody Create Launch Template
 	//
-	// A launch template with its version 1, which is the default and the latest one
+	// A launch template with its version 1, which is the default and the latest one. With an
+	// operator only the user of this request may change it, add versions and launch groups with it.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2279,7 +2380,8 @@ type ClientInterface interface {
 
 	// CreateLaunchTemplate Create Launch Template
 	//
-	// A launch template with its version 1, which is the default and the latest one
+	// A launch template with its version 1, which is the default and the latest one. With an
+	// operator only the user of this request may change it, add versions and launch groups with it.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2290,6 +2392,26 @@ type ClientInterface interface {
 	//
 	// Corresponds with DELETE /v2/launch-templates/{launch_template_id} (the `DeleteLaunchTemplate` operationId).
 	DeleteLaunchTemplate(ctx context.Context, launchTemplateID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateLaunchTemplateWithBody Update Launch Template
+	//
+	// default_version: groups with '$Default' launch that version from now on. operator: as of a
+	// group; groups that launch the template already keep it
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /v2/launch-templates/{launch_template_id} (the `UpdateLaunchTemplate` operationId).
+	UpdateLaunchTemplateWithBody(ctx context.Context, launchTemplateID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateLaunchTemplate Update Launch Template
+	//
+	// default_version: groups with '$Default' launch that version from now on. operator: as of a
+	// group; groups that launch the template already keep it
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /v2/launch-templates/{launch_template_id} (the `UpdateLaunchTemplate` operationId).
+	UpdateLaunchTemplate(ctx context.Context, launchTemplateID openapi_types.UUID, body UpdateLaunchTemplateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListLaunchTemplateVersions List Launch Template Versions
 	//
@@ -2328,10 +2450,14 @@ type ClientInterface interface {
 
 	// ListNotificationTargets List Notification Targets
 	//
+	// All of them, also those another service manages (operator)
+	//
 	// Corresponds with GET /v2/notification-targets (the `ListNotificationTargets` operationId).
-	ListNotificationTargets(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListNotificationTargets(ctx context.Context, params *ListNotificationTargetsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateNotificationTargetWithBody Create Notification Target
+	//
+	// With an operator only the user of this request may change it, test it and send to it
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2340,6 +2466,8 @@ type ClientInterface interface {
 
 	// CreateNotificationTarget Create Notification Target
 	//
+	// With an operator only the user of this request may change it, test it and send to it
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /v2/notification-targets (the `CreateNotificationTarget` operationId).
@@ -2347,12 +2475,16 @@ type ClientInterface interface {
 
 	// UpdateNotificationTargetWithBody Update Notification Target
 	//
+	// operator: as of a group
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PATCH /v2/notification-targets/{target_id} (the `UpdateNotificationTarget` operationId).
 	UpdateNotificationTargetWithBody(ctx context.Context, targetID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateNotificationTarget Update Notification Target
+	//
+	// operator: as of a group
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2377,9 +2509,11 @@ func (c *rawClient) GetClusterProfile(ctx context.Context, profileID openapi_typ
 
 // ListGroups List Groups
 //
+// All of them, also those another service manages (operator)
+//
 // Corresponds with GET /v2/groups (the `ListGroups` operationId).
-func (c *rawClient) ListGroups(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListGroupsRequest(c.Server)
+func (c *rawClient) ListGroups(ctx context.Context, params *ListGroupsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListGroupsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2392,7 +2526,9 @@ func (c *rawClient) ListGroups(ctx context.Context, reqEditors ...RequestEditorF
 
 // CreateGroupWithBody Create Group
 //
-// The name is unique: a repeated request gets 409 instead of making a second group
+// The name is unique: a repeated request gets 409 instead of making a second group. With an
+// operator the group is managed: only the user of this request may change it, its policies,
+// hooks, notifications, load balancers, refreshes and instances.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2411,7 +2547,9 @@ func (c *rawClient) CreateGroupWithBody(ctx context.Context, contentType string,
 
 // CreateGroup Create Group
 //
-// The name is unique: a repeated request gets 409 instead of making a second group
+// The name is unique: a repeated request gets 409 instead of making a second group. With an
+// operator the group is managed: only the user of this request may change it, its policies,
+// hooks, notifications, load balancers, refreshes and instances.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2463,6 +2601,9 @@ func (c *rawClient) GetGroup(ctx context.Context, groupID openapi_types.UUID, re
 
 // UpdateGroupWithBody Update Group
 //
+// operator: a service takes over a group nobody manages (one it made before 2.4.0), changes its
+// own one, or releases the group with null
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
@@ -2479,6 +2620,9 @@ func (c *rawClient) UpdateGroupWithBody(ctx context.Context, groupID openapi_typ
 }
 
 // UpdateGroup Update Group
+//
+// operator: a service takes over a group nobody manages (one it made before 2.4.0), changes its
+// own one, or releases the group with null
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2993,9 +3137,11 @@ func (c *rawClient) RecordInstanceLifecycleActionHeartbeat(ctx context.Context, 
 
 // ListLaunchTemplates List Launch Templates
 //
+// All of them, also those another service manages (operator)
+//
 // Corresponds with GET /v2/launch-templates (the `ListLaunchTemplates` operationId).
-func (c *rawClient) ListLaunchTemplates(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListLaunchTemplatesRequest(c.Server)
+func (c *rawClient) ListLaunchTemplates(ctx context.Context, params *ListLaunchTemplatesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListLaunchTemplatesRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3008,7 +3154,8 @@ func (c *rawClient) ListLaunchTemplates(ctx context.Context, reqEditors ...Reque
 
 // CreateLaunchTemplateWithBody Create Launch Template
 //
-// # A launch template with its version 1, which is the default and the latest one
+// A launch template with its version 1, which is the default and the latest one. With an
+// operator only the user of this request may change it, add versions and launch groups with it.
 //
 // Takes any type of body and a specified content type.
 //
@@ -3027,7 +3174,8 @@ func (c *rawClient) CreateLaunchTemplateWithBody(ctx context.Context, contentTyp
 
 // CreateLaunchTemplate Create Launch Template
 //
-// # A launch template with its version 1, which is the default and the latest one
+// A launch template with its version 1, which is the default and the latest one. With an
+// operator only the user of this request may change it, add versions and launch groups with it.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3049,6 +3197,46 @@ func (c *rawClient) CreateLaunchTemplate(ctx context.Context, body CreateLaunchT
 // Corresponds with DELETE /v2/launch-templates/{launch_template_id} (the `DeleteLaunchTemplate` operationId).
 func (c *rawClient) DeleteLaunchTemplate(ctx context.Context, launchTemplateID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteLaunchTemplateRequest(c.Server, launchTemplateID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateLaunchTemplateWithBody Update Launch Template
+//
+// default_version: groups with '$Default' launch that version from now on. operator: as of a
+// group; groups that launch the template already keep it
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /v2/launch-templates/{launch_template_id} (the `UpdateLaunchTemplate` operationId).
+func (c *rawClient) UpdateLaunchTemplateWithBody(ctx context.Context, launchTemplateID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateLaunchTemplateRequestWithBody(c.Server, launchTemplateID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateLaunchTemplate Update Launch Template
+//
+// default_version: groups with '$Default' launch that version from now on. operator: as of a
+// group; groups that launch the template already keep it
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /v2/launch-templates/{launch_template_id} (the `UpdateLaunchTemplate` operationId).
+func (c *rawClient) UpdateLaunchTemplate(ctx context.Context, launchTemplateID openapi_types.UUID, body UpdateLaunchTemplateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateLaunchTemplateRequest(c.Server, launchTemplateID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3126,9 +3314,11 @@ func (c *rawClient) CreateLaunchTemplateVersion(ctx context.Context, launchTempl
 
 // ListNotificationTargets List Notification Targets
 //
+// All of them, also those another service manages (operator)
+//
 // Corresponds with GET /v2/notification-targets (the `ListNotificationTargets` operationId).
-func (c *rawClient) ListNotificationTargets(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListNotificationTargetsRequest(c.Server)
+func (c *rawClient) ListNotificationTargets(ctx context.Context, params *ListNotificationTargetsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListNotificationTargetsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3140,6 +3330,8 @@ func (c *rawClient) ListNotificationTargets(ctx context.Context, reqEditors ...R
 }
 
 // CreateNotificationTargetWithBody Create Notification Target
+//
+// # With an operator only the user of this request may change it, test it and send to it
 //
 // Takes any type of body and a specified content type.
 //
@@ -3158,6 +3350,8 @@ func (c *rawClient) CreateNotificationTargetWithBody(ctx context.Context, conten
 
 // CreateNotificationTarget Create Notification Target
 //
+// # With an operator only the user of this request may change it, test it and send to it
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /v2/notification-targets (the `CreateNotificationTarget` operationId).
@@ -3175,6 +3369,8 @@ func (c *rawClient) CreateNotificationTarget(ctx context.Context, body CreateNot
 
 // UpdateNotificationTargetWithBody Update Notification Target
 //
+// operator: as of a group
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PATCH /v2/notification-targets/{target_id} (the `UpdateNotificationTarget` operationId).
@@ -3191,6 +3387,8 @@ func (c *rawClient) UpdateNotificationTargetWithBody(ctx context.Context, target
 }
 
 // UpdateNotificationTarget Update Notification Target
+//
+// operator: as of a group
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3242,7 +3440,7 @@ func NewGetClusterProfileRequest(server string, profileID openapi_types.UUID) (*
 }
 
 // NewListGroupsRequest constructs an http.Request for the ListGroups method
-func NewListGroupsRequest(server string) (*http.Request, error) {
+func NewListGroupsRequest(server string, params *ListGroupsParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -3258,6 +3456,33 @@ func NewListGroupsRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Managed != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "managed", *params.Managed, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -4152,7 +4377,7 @@ func NewRecordInstanceLifecycleActionHeartbeatRequestWithBody(server string, vmi
 }
 
 // NewListLaunchTemplatesRequest constructs an http.Request for the ListLaunchTemplates method
-func NewListLaunchTemplatesRequest(server string) (*http.Request, error) {
+func NewListLaunchTemplatesRequest(server string, params *ListLaunchTemplatesParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -4168,6 +4393,33 @@ func NewListLaunchTemplatesRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Managed != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "managed", *params.Managed, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -4248,6 +4500,53 @@ func NewDeleteLaunchTemplateRequest(server string, launchTemplateID openapi_type
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewUpdateLaunchTemplateRequest calls the generic UpdateLaunchTemplate builder with application/json body
+func NewUpdateLaunchTemplateRequest(server string, launchTemplateID openapi_types.UUID, body UpdateLaunchTemplateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateLaunchTemplateRequestWithBody(server, launchTemplateID, "application/json", bodyReader)
+}
+
+// NewUpdateLaunchTemplateRequestWithBody constructs an http.Request for the UpdateLaunchTemplate method, with any body, and a specified content type
+func NewUpdateLaunchTemplateRequestWithBody(server string, launchTemplateID openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "launch_template_id", launchTemplateID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v2/launch-templates/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -4334,7 +4633,7 @@ func NewCreateLaunchTemplateVersionRequestWithBody(server string, launchTemplate
 }
 
 // NewListNotificationTargetsRequest constructs an http.Request for the ListNotificationTargets method
-func NewListNotificationTargetsRequest(server string) (*http.Request, error) {
+func NewListNotificationTargetsRequest(server string, params *ListNotificationTargetsParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -4350,6 +4649,33 @@ func NewListNotificationTargetsRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Managed != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "managed", *params.Managed, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -4500,14 +4826,18 @@ type ClientWithResponsesInterface interface {
 
 	// ListGroupsWithResponse List Groups
 	//
+	// All of them, also those another service manages (operator)
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /v2/groups (the `ListGroups` operationId).
-	ListGroupsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListGroupsResponse, error)
+	ListGroupsWithResponse(ctx context.Context, params *ListGroupsParams, reqEditors ...RequestEditorFn) (*ListGroupsResponse, error)
 
 	// CreateGroupWithBodyWithResponse Create Group
 	//
-	// The name is unique: a repeated request gets 409 instead of making a second group
+	// The name is unique: a repeated request gets 409 instead of making a second group. With an
+	// operator the group is managed: only the user of this request may change it, its policies,
+	// hooks, notifications, load balancers, refreshes and instances.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4516,7 +4846,9 @@ type ClientWithResponsesInterface interface {
 
 	// CreateGroupWithResponse Create Group
 	//
-	// The name is unique: a repeated request gets 409 instead of making a second group
+	// The name is unique: a repeated request gets 409 instead of making a second group. With an
+	// operator the group is managed: only the user of this request may change it, its policies,
+	// hooks, notifications, load balancers, refreshes and instances.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4542,12 +4874,18 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateGroupWithBodyWithResponse Update Group
 	//
+	// operator: a service takes over a group nobody manages (one it made before 2.4.0), changes its
+	// own one, or releases the group with null
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
 	UpdateGroupWithBodyWithResponse(ctx context.Context, groupID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateGroupResponse, error)
 
 	// UpdateGroupWithResponse Update Group
+	//
+	// operator: a service takes over a group nobody manages (one it made before 2.4.0), changes its
+	// own one, or releases the group with null
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4832,14 +5170,17 @@ type ClientWithResponsesInterface interface {
 
 	// ListLaunchTemplatesWithResponse List Launch Templates
 	//
+	// All of them, also those another service manages (operator)
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /v2/launch-templates (the `ListLaunchTemplates` operationId).
-	ListLaunchTemplatesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListLaunchTemplatesResponse, error)
+	ListLaunchTemplatesWithResponse(ctx context.Context, params *ListLaunchTemplatesParams, reqEditors ...RequestEditorFn) (*ListLaunchTemplatesResponse, error)
 
 	// CreateLaunchTemplateWithBodyWithResponse Create Launch Template
 	//
-	// A launch template with its version 1, which is the default and the latest one
+	// A launch template with its version 1, which is the default and the latest one. With an
+	// operator only the user of this request may change it, add versions and launch groups with it.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4848,7 +5189,8 @@ type ClientWithResponsesInterface interface {
 
 	// CreateLaunchTemplateWithResponse Create Launch Template
 	//
-	// A launch template with its version 1, which is the default and the latest one
+	// A launch template with its version 1, which is the default and the latest one. With an
+	// operator only the user of this request may change it, add versions and launch groups with it.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4861,6 +5203,26 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with DELETE /v2/launch-templates/{launch_template_id} (the `DeleteLaunchTemplate` operationId).
 	DeleteLaunchTemplateWithResponse(ctx context.Context, launchTemplateID openapi_types.UUID, reqEditors ...RequestEditorFn) (*DeleteLaunchTemplateResponse, error)
+
+	// UpdateLaunchTemplateWithBodyWithResponse Update Launch Template
+	//
+	// default_version: groups with '$Default' launch that version from now on. operator: as of a
+	// group; groups that launch the template already keep it
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /v2/launch-templates/{launch_template_id} (the `UpdateLaunchTemplate` operationId).
+	UpdateLaunchTemplateWithBodyWithResponse(ctx context.Context, launchTemplateID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateLaunchTemplateResponse, error)
+
+	// UpdateLaunchTemplateWithResponse Update Launch Template
+	//
+	// default_version: groups with '$Default' launch that version from now on. operator: as of a
+	// group; groups that launch the template already keep it
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /v2/launch-templates/{launch_template_id} (the `UpdateLaunchTemplate` operationId).
+	UpdateLaunchTemplateWithResponse(ctx context.Context, launchTemplateID openapi_types.UUID, body UpdateLaunchTemplateJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateLaunchTemplateResponse, error)
 
 	// ListLaunchTemplateVersionsWithResponse List Launch Template Versions
 	//
@@ -4901,12 +5263,16 @@ type ClientWithResponsesInterface interface {
 
 	// ListNotificationTargetsWithResponse List Notification Targets
 	//
+	// All of them, also those another service manages (operator)
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /v2/notification-targets (the `ListNotificationTargets` operationId).
-	ListNotificationTargetsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListNotificationTargetsResponse, error)
+	ListNotificationTargetsWithResponse(ctx context.Context, params *ListNotificationTargetsParams, reqEditors ...RequestEditorFn) (*ListNotificationTargetsResponse, error)
 
 	// CreateNotificationTargetWithBodyWithResponse Create Notification Target
+	//
+	// With an operator only the user of this request may change it, test it and send to it
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4915,6 +5281,8 @@ type ClientWithResponsesInterface interface {
 
 	// CreateNotificationTargetWithResponse Create Notification Target
 	//
+	// With an operator only the user of this request may change it, test it and send to it
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /v2/notification-targets (the `CreateNotificationTarget` operationId).
@@ -4922,12 +5290,16 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateNotificationTargetWithBodyWithResponse Update Notification Target
 	//
+	// operator: as of a group
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /v2/notification-targets/{target_id} (the `UpdateNotificationTarget` operationId).
 	UpdateNotificationTargetWithBodyWithResponse(ctx context.Context, targetID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateNotificationTargetResponse, error)
 
 	// UpdateNotificationTargetWithResponse Update Notification Target
+	//
+	// operator: as of a group
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -7135,6 +7507,96 @@ func (r DeleteLaunchTemplateResponse) ContentType() string {
 	return ""
 }
 
+type UpdateLaunchTemplateResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *LaunchTemplate
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
+	// JSON504 the response for an HTTP 504 `application/json` response
+	JSON504 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdateLaunchTemplateResponse) GetJSON200() *LaunchTemplate {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r UpdateLaunchTemplateResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r UpdateLaunchTemplateResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r UpdateLaunchTemplateResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r UpdateLaunchTemplateResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r UpdateLaunchTemplateResponse) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r UpdateLaunchTemplateResponse) GetJSON502() *Error {
+	return r.JSON502
+}
+
+// GetJSON504 returns the response for an HTTP 504 `application/json` response
+func (r UpdateLaunchTemplateResponse) GetJSON504() *Error {
+	return r.JSON504
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateLaunchTemplateResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateLaunchTemplateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateLaunchTemplateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateLaunchTemplateResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ListLaunchTemplateVersionsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -7579,11 +8041,13 @@ func (c *ClientWithResponses) GetClusterProfileWithResponse(ctx context.Context,
 
 // ListGroupsWithResponse List Groups
 //
+// All of them, also those another service manages (operator)
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /v2/groups (the `ListGroups` operationId).
-func (c *ClientWithResponses) ListGroupsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListGroupsResponse, error) {
-	rsp, err := c.ListGroups(ctx, reqEditors...)
+func (c *ClientWithResponses) ListGroupsWithResponse(ctx context.Context, params *ListGroupsParams, reqEditors ...RequestEditorFn) (*ListGroupsResponse, error) {
+	rsp, err := c.ListGroups(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -7592,7 +8056,9 @@ func (c *ClientWithResponses) ListGroupsWithResponse(ctx context.Context, reqEdi
 
 // CreateGroupWithBodyWithResponse Create Group
 //
-// The name is unique: a repeated request gets 409 instead of making a second group
+// The name is unique: a repeated request gets 409 instead of making a second group. With an
+// operator the group is managed: only the user of this request may change it, its policies,
+// hooks, notifications, load balancers, refreshes and instances.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7607,7 +8073,9 @@ func (c *ClientWithResponses) CreateGroupWithBodyWithResponse(ctx context.Contex
 
 // CreateGroupWithResponse Create Group
 //
-// The name is unique: a repeated request gets 409 instead of making a second group
+// The name is unique: a repeated request gets 409 instead of making a second group. With an
+// operator the group is managed: only the user of this request may change it, its policies,
+// hooks, notifications, load balancers, refreshes and instances.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7651,6 +8119,9 @@ func (c *ClientWithResponses) GetGroupWithResponse(ctx context.Context, groupID 
 
 // UpdateGroupWithBodyWithResponse Update Group
 //
+// operator: a service takes over a group nobody manages (one it made before 2.4.0), changes its
+// own one, or releases the group with null
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /v2/groups/{group_id} (the `UpdateGroup` operationId).
@@ -7663,6 +8134,9 @@ func (c *ClientWithResponses) UpdateGroupWithBodyWithResponse(ctx context.Contex
 }
 
 // UpdateGroupWithResponse Update Group
+//
+// operator: a service takes over a group nobody manages (one it made before 2.4.0), changes its
+// own one, or releases the group with null
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8097,11 +8571,13 @@ func (c *ClientWithResponses) RecordInstanceLifecycleActionHeartbeatWithResponse
 
 // ListLaunchTemplatesWithResponse List Launch Templates
 //
+// All of them, also those another service manages (operator)
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /v2/launch-templates (the `ListLaunchTemplates` operationId).
-func (c *ClientWithResponses) ListLaunchTemplatesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListLaunchTemplatesResponse, error) {
-	rsp, err := c.ListLaunchTemplates(ctx, reqEditors...)
+func (c *ClientWithResponses) ListLaunchTemplatesWithResponse(ctx context.Context, params *ListLaunchTemplatesParams, reqEditors ...RequestEditorFn) (*ListLaunchTemplatesResponse, error) {
+	rsp, err := c.ListLaunchTemplates(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -8110,7 +8586,8 @@ func (c *ClientWithResponses) ListLaunchTemplatesWithResponse(ctx context.Contex
 
 // CreateLaunchTemplateWithBodyWithResponse Create Launch Template
 //
-// # A launch template with its version 1, which is the default and the latest one
+// A launch template with its version 1, which is the default and the latest one. With an
+// operator only the user of this request may change it, add versions and launch groups with it.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8125,7 +8602,8 @@ func (c *ClientWithResponses) CreateLaunchTemplateWithBodyWithResponse(ctx conte
 
 // CreateLaunchTemplateWithResponse Create Launch Template
 //
-// # A launch template with its version 1, which is the default and the latest one
+// A launch template with its version 1, which is the default and the latest one. With an
+// operator only the user of this request may change it, add versions and launch groups with it.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8149,6 +8627,38 @@ func (c *ClientWithResponses) DeleteLaunchTemplateWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseDeleteLaunchTemplateResponse(rsp)
+}
+
+// UpdateLaunchTemplateWithBodyWithResponse Update Launch Template
+//
+// default_version: groups with '$Default' launch that version from now on. operator: as of a
+// group; groups that launch the template already keep it
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /v2/launch-templates/{launch_template_id} (the `UpdateLaunchTemplate` operationId).
+func (c *ClientWithResponses) UpdateLaunchTemplateWithBodyWithResponse(ctx context.Context, launchTemplateID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateLaunchTemplateResponse, error) {
+	rsp, err := c.UpdateLaunchTemplateWithBody(ctx, launchTemplateID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateLaunchTemplateResponse(rsp)
+}
+
+// UpdateLaunchTemplateWithResponse Update Launch Template
+//
+// default_version: groups with '$Default' launch that version from now on. operator: as of a
+// group; groups that launch the template already keep it
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /v2/launch-templates/{launch_template_id} (the `UpdateLaunchTemplate` operationId).
+func (c *ClientWithResponses) UpdateLaunchTemplateWithResponse(ctx context.Context, launchTemplateID openapi_types.UUID, body UpdateLaunchTemplateJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateLaunchTemplateResponse, error) {
+	rsp, err := c.UpdateLaunchTemplate(ctx, launchTemplateID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateLaunchTemplateResponse(rsp)
 }
 
 // ListLaunchTemplateVersionsWithResponse List Launch Template Versions
@@ -8208,11 +8718,13 @@ func (c *ClientWithResponses) CreateLaunchTemplateVersionWithResponse(ctx contex
 
 // ListNotificationTargetsWithResponse List Notification Targets
 //
+// All of them, also those another service manages (operator)
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /v2/notification-targets (the `ListNotificationTargets` operationId).
-func (c *ClientWithResponses) ListNotificationTargetsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListNotificationTargetsResponse, error) {
-	rsp, err := c.ListNotificationTargets(ctx, reqEditors...)
+func (c *ClientWithResponses) ListNotificationTargetsWithResponse(ctx context.Context, params *ListNotificationTargetsParams, reqEditors ...RequestEditorFn) (*ListNotificationTargetsResponse, error) {
+	rsp, err := c.ListNotificationTargets(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -8220,6 +8732,8 @@ func (c *ClientWithResponses) ListNotificationTargetsWithResponse(ctx context.Co
 }
 
 // CreateNotificationTargetWithBodyWithResponse Create Notification Target
+//
+// # With an operator only the user of this request may change it, test it and send to it
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8234,6 +8748,8 @@ func (c *ClientWithResponses) CreateNotificationTargetWithBodyWithResponse(ctx c
 
 // CreateNotificationTargetWithResponse Create Notification Target
 //
+// # With an operator only the user of this request may change it, test it and send to it
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /v2/notification-targets (the `CreateNotificationTarget` operationId).
@@ -8247,6 +8763,8 @@ func (c *ClientWithResponses) CreateNotificationTargetWithResponse(ctx context.C
 
 // UpdateNotificationTargetWithBodyWithResponse Update Notification Target
 //
+// operator: as of a group
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /v2/notification-targets/{target_id} (the `UpdateNotificationTarget` operationId).
@@ -8259,6 +8777,8 @@ func (c *ClientWithResponses) UpdateNotificationTargetWithBodyWithResponse(ctx c
 }
 
 // UpdateNotificationTargetWithResponse Update Notification Target
+//
+// operator: as of a group
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -10029,6 +10549,81 @@ func ParseDeleteLaunchTemplateResponse(rsp *http.Response) (*DeleteLaunchTemplat
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateLaunchTemplateResponse parses an HTTP response from a UpdateLaunchTemplateWithResponse call
+func ParseUpdateLaunchTemplateResponse(rsp *http.Response) (*UpdateLaunchTemplateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateLaunchTemplateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LaunchTemplate
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Error

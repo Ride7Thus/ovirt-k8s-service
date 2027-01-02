@@ -86,6 +86,11 @@ Every command of the setup can be run again. It keeps passwords and keys that ar
 - **The user of the service** gets the role SuperUser: ovirt-autoscaling lets no other in by default.
   With another `[AUTH] admin-role-id` there, `engine-user --role` gives that one. It also has to see
   the templates and the vNIC profiles.
+- **The groups in ovirt-autoscaling** are managed by that user: nobody else can change the groups, launch templates and
+  the notification target of the clusters there, and its UI shows them only when asked to, with a link to the cluster.
+  An engine user that was deleted and added again is another one. Then release the objects on the host of
+  ovirt-autoscaling with `ovirt-autoscaling-setup managed release --operator Kubernetes` and restart this service,
+  which takes them over.
 - **ovirt-provider-ovn** lets only `admin@internal` change networks by default. With another
   `auth-plugin` give the account with `provider-ovn --username`.
 
@@ -468,7 +473,7 @@ written at every start.
 | | `ca-file` | | certificate authorities of the engine, ovirt-autoscaling and ovirt-provider-ovn, e.g. `/etc/pki/ovirt-engine/ca.pem`; the ones of the system are trusted anyway |
 | | `username`, `password` | | an account of the engine, `<user>@<profile>`, used for ovirt-autoscaling as well |
 | | `password-file` | | instead of `password`: a file with it in the first line |
-| `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.3.0 or later |
+| `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.4.0 or later |
 | | `cluster-configuration-profile-id` | | the cluster configuration profile for the groups, made for this service |
 | | `notification-ca-file` | `/run/ovirt-autoscaling/ca.pem` | the certificate authorities of `public-url` for the messages of ovirt-autoscaling: a file in its container |
 | `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |

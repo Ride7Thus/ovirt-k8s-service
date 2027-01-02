@@ -14,6 +14,7 @@ output-options:
     - get_cluster_profile
     - list_launch_templates
     - create_launch_template
+    - update_launch_template
     - delete_launch_template
     - list_launch_template_versions
     - create_launch_template_version

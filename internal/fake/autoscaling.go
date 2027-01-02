@@ -100,7 +100,7 @@ type message struct {
 // NewAutoscaling starts the service. It accepts the tokens of the engine and looks for the pools
 // in the provider.
 func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
-	a := &Autoscaling{Profile: uuid.New(), CPUMax: 256, RAMMax: 1024, engine: engine, ovn: ovn, version: "2.3.0"}
+	a := &Autoscaling{Profile: uuid.New(), CPUMax: 256, RAMMax: 1024, engine: engine, ovn: ovn, version: "2.4.0"}
 	a.errorBody = func(_ string, _ int, message string) any { return object{"detail": message} }
 	a.start(t, "autoscaling", api{
 		contract: contracts.Autoscaling, zoneless: []string{"created_at", "updated_at"}, signedIn: a.signedIn, after: a.deliver,
@@ -110,31 +110,32 @@ func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
 
 			"list_launch_templates":          a.listLaunchTemplates,
 			"create_launch_template":         a.createLaunchTemplate,
-			"delete_launch_template":         a.deleteLaunchTemplate,
+			"update_launch_template":         a.guarded(a.updateLaunchTemplate),
+			"delete_launch_template":         a.guarded(a.deleteLaunchTemplate),
 			"list_launch_template_versions":  a.listLaunchTemplateVersions,
-			"create_launch_template_version": a.createLaunchTemplateVersion,
+			"create_launch_template_version": a.guarded(a.createLaunchTemplateVersion),
 
 			"list_notification_targets":  a.listNotificationTargets,
 			"create_notification_target": a.createNotificationTarget,
-			"update_notification_target": a.updateNotificationTarget,
+			"update_notification_target": a.guarded(a.updateNotificationTarget),
 
 			"list_groups":          func(*request) (int, any) { return http.StatusOK, filled(a.groups) },
 			"create_group":         a.createGroup,
 			"get_group":            a.getGroup,
-			"update_group":         a.updateGroup,
-			"delete_group":         a.deleteGroup,
-			"set_desired_capacity": a.setDesiredCapacity,
-			"suspend_processes":    a.suspendProcesses,
+			"update_group":         a.guarded(a.updateGroup),
+			"delete_group":         a.guarded(a.deleteGroup),
+			"set_desired_capacity": a.guarded(a.setDesiredCapacity),
+			"suspend_processes":    a.guarded(a.suspendProcesses),
 			"list_group_instances": a.listGroupInstances,
 			"list_activities":      a.listActivities,
 
-			"start_instance_refresh":  a.startInstanceRefresh,
+			"start_instance_refresh":  a.guarded(a.startInstanceRefresh),
 			"list_instance_refreshes": a.listInstanceRefreshes,
 
 			"list_lifecycle_hooks":  a.listLifecycleHooks,
-			"create_lifecycle_hook": a.createLifecycleHook,
+			"create_lifecycle_hook": a.guarded(a.createLifecycleHook),
 			"list_load_balancers":   a.listLoadBalancers,
-			"attach_load_balancer":  a.attachLoadBalancer,
+			"attach_load_balancer":  a.guarded(a.attachLoadBalancer),
 
 			"get_instance":                               a.getInstance,
 			"delete_instance":                            a.deleteInstance,
@@ -145,6 +146,83 @@ func NewAutoscaling(t testing.TB, engine *Engine, ovn *OVN) *Autoscaling {
 		},
 	})
 	return a
+}
+
+// operator is the one of a request: its user manages the object from now on.
+func (a *Autoscaling) operator(r *request, given *autoscaling.OperatorInput) *autoscaling.Operator {
+	if given == nil {
+		return nil
+	}
+	a.engine.mu.Lock()
+	defer a.engine.mu.Unlock()
+	who := a.engine.caller(r.Request)
+	return &autoscaling.Operator{Name: given.Name, URL: given.URL, WebadminPlace: given.WebadminPlace, UserID: who.id, UserName: who.name}
+}
+
+// guarded lets only the user who manages an object change it.
+func (a *Autoscaling) guarded(next handler) handler {
+	return func(r *request) (int, any) {
+		var is *autoscaling.Operator
+		kind, name := "", ""
+		if id, err := uuid.Parse(r.PathValue("group_id")); err == nil {
+			if g := find(a.groups, func(g *autoscaling.Group) bool { return g.ID == id }); g != nil {
+				is, kind, name = g.Operator, "Group", g.Name
+			}
+		}
+		if id, err := uuid.Parse(r.PathValue("launch_template_id")); err == nil {
+			if t := a.template(id); t != nil {
+				is, kind, name = t.Operator, "Launch template", t.Name
+			}
+		}
+		if id, err := uuid.Parse(r.PathValue("target_id")); err == nil {
+			if t := find(a.targets, func(t *target) bool { return t.ID == id }); t != nil {
+				is, kind, name = t.Operator, "Notification target", t.Name
+			}
+		}
+		if is != nil {
+			if who := a.operator(r, &autoscaling.OperatorInput{}); who.UserID != is.UserID {
+				return fail(http.StatusForbidden, "%s %s is managed by %s: only its user %s may change it", kind, name, is.Name, is.UserName)
+			}
+		}
+		return next(r)
+	}
+}
+
+// Release makes nobody manage the groups, launch templates and notification targets, as the administrator may.
+func (a *Autoscaling) Release() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, g := range a.groups {
+		g.Operator = nil
+	}
+	for _, t := range a.templates {
+		t.Operator = nil
+	}
+	for _, t := range a.targets {
+		t.Operator = nil
+	}
+}
+
+// Managed tells the pages of what is managed, by the kinds and names.
+func (a *Autoscaling) Managed() map[string]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	pages := map[string]string{}
+	add := func(name string, is *autoscaling.Operator) {
+		if is != nil {
+			pages[name] = is.Name + " " + deref(is.URL)
+		}
+	}
+	for _, g := range a.groups {
+		add("group "+g.Name, g.Operator)
+	}
+	for _, t := range a.templates {
+		add("launch template "+t.Name, t.Operator)
+	}
+	for _, t := range a.targets {
+		add("notification target", t.Operator)
+	}
+	return pages
 }
 
 // SetVersion makes the service tell another version.
@@ -264,7 +342,7 @@ func (a *Autoscaling) createLaunchTemplate(r *request) (int, any) {
 		return fail(http.StatusConflict, "A launch template named %s exists already", body.Name)
 	}
 	t := &launchTemplate{LaunchTemplate: autoscaling.LaunchTemplate{
-		ID: uuid.New(), Name: body.Name, Description: body.Description, DefaultVersion: 1,
+		ID: uuid.New(), Name: body.Name, Description: body.Description, DefaultVersion: 1, Operator: a.operator(r, body.Operator),
 		CreatedAt: a.databaseNow(), UpdatedAt: a.databaseNow(),
 	}}
 	if status, answer := a.addVersion(t, body.Version, uuid.Nil); status != http.StatusCreated {
@@ -272,6 +350,20 @@ func (a *Autoscaling) createLaunchTemplate(r *request) (int, any) {
 	}
 	a.templates = append(a.templates, t)
 	return http.StatusCreated, t.LaunchTemplate
+}
+
+func (a *Autoscaling) updateLaunchTemplate(r *request) (int, any) {
+	t := a.template(idOf(r, "launch_template_id"))
+	if t == nil {
+		return fail(http.StatusNotFound, "Launch template not found")
+	}
+	body := decode[autoscaling.LaunchTemplateUpdate](r)
+	set(&t.Name, body.Name)
+	if body.Operator != nil {
+		t.Operator = a.operator(r, body.Operator)
+	}
+	t.UpdatedAt = a.databaseNow()
+	return http.StatusOK, t.LaunchTemplate
 }
 
 // addVersion adds a version with the fields of data. Those a request leaves out come from the
@@ -365,7 +457,7 @@ func (a *Autoscaling) createNotificationTarget(r *request) (int, any) {
 	}
 	t := &target{secret: deref(body.Secret), NotificationTarget: autoscaling.NotificationTarget{
 		ID: uuid.New(), Name: body.Name, Type: autoscaling.NotificationTargetType(body.Type), URL: body.URL,
-		CaFile: body.CaFile, VerifyTLS: body.VerifyTLS, SecretSet: deref(body.Secret) != "",
+		CaFile: body.CaFile, VerifyTLS: body.VerifyTLS, SecretSet: deref(body.Secret) != "", Operator: a.operator(r, body.Operator),
 		CreatedAt: a.databaseNow(), UpdatedAt: a.databaseNow(),
 	}}
 	a.targets = append(a.targets, t)
@@ -386,6 +478,9 @@ func (a *Autoscaling) updateNotificationTarget(r *request) (int, any) {
 	}
 	if body.CaFile != nil {
 		t.CaFile = body.CaFile
+	}
+	if body.Operator != nil {
+		t.Operator = a.operator(r, body.Operator)
 	}
 	if body.Secret != nil {
 		t.secret, t.SecretSet = *body.Secret, *body.Secret != ""
@@ -442,6 +537,7 @@ func (a *Autoscaling) createGroup(r *request) (int, any) {
 		(*g.SuspendedProcesses)[i].SuspendedAt = a.now()
 	}
 	marked := false
+	g.Operator = a.operator(r, body.Operator)
 	g.ID, g.CreatedAt, g.UpdatedAt, g.MarkedForDeletion = uuid.New(), a.databaseNow(), a.databaseNow(), &marked
 	a.groups = append(a.groups, g)
 	return http.StatusCreated, g
@@ -502,6 +598,9 @@ func (a *Autoscaling) updateGroup(r *request) (int, any) {
 	}
 	if status, answer := a.checkGroup(&changed); status != 0 {
 		return status, answer
+	}
+	if body := decode[autoscaling.GroupUpdate](r); body.Operator != nil {
+		changed.Operator = a.operator(r, body.Operator)
 	}
 	changed.UpdatedAt = a.databaseNow()
 	*g = changed
