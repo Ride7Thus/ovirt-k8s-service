@@ -89,6 +89,9 @@ func (m *masters) others(vm uuid.UUID) (voters, working int) {
 	return voters, working
 }
 
+// brokenSince is what the time of a VM that does not work is kept under.
+func brokenSince(vm uuid.UUID) uuid.UUID { return uuid.NewSHA1(vm, []byte("broken")) }
+
 func quorum(members int) int { return members/2 + 1 }
 
 // expel takes the member of a node out of etcd.
@@ -183,6 +186,8 @@ func (p *pass) suspend(ctx context.Context) error {
 func (p *pass) lost(ctx context.Context, m *masters) ([]openapi.HealthIssue, error) {
 	running := 0
 	for id, vm := range m.instances {
+		// afterwards each has its time again to come back: they do not all do so at the same moment
+		p.ages.drop(brokenSince(id))
 		switch {
 		case in(vm, autoscaling.InstanceLifecycleStateTerminatingWait):
 			if err := p.hold(ctx, id); err != nil {
@@ -213,7 +218,7 @@ func (p *pass) hold(ctx context.Context, vm uuid.UUID) error {
 
 // master does what one VM needs, and returns what it waits for.
 func (p *pass) master(ctx context.Context, m *masters, id uuid.UUID, vm autoscaling.Instance) (string, error) {
-	broken := uuid.NewSHA1(id, []byte("broken"))
+	broken := brokenSince(id)
 	if !unhealthy(vm) || !in(vm, autoscaling.InstanceLifecycleStateInService) {
 		p.ages.drop(broken)
 	}
@@ -465,9 +470,11 @@ func (p *pass) fewer(ctx context.Context, m *masters, waits string) ([]openapi.H
 	if p.ages.of(quiet, p.now()) < blip && !reported {
 		return nil, waits, nil
 	}
+	message := fmt.Sprintf("%d of %d control plane nodes work", len(m.working), p.cluster.ControlPlaneReplicas)
+	if len(m.working) >= quorum(int(p.cluster.ControlPlaneReplicas)) {
+		message += fmt.Sprintf(". The cluster goes on with them; a VM that has not worked for %d minutes is replaced", int(brokenTimeout.Minutes()))
+	}
 	return []openapi.HealthIssue{{
-		Code: openapi.HealthIssueCodeControlPlaneUnhealthy, ResourceIds: []string{},
-		Message: fmt.Sprintf("%d of %d control plane nodes work. The cluster goes on with them; a VM that has not worked for %d minutes is replaced",
-			len(m.working), p.cluster.ControlPlaneReplicas, int(brokenTimeout.Minutes())),
+		Code: openapi.HealthIssueCodeControlPlaneUnhealthy, ResourceIds: []string{}, Message: message,
 	}}, waits, nil
 }

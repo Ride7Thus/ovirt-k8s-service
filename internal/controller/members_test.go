@@ -186,6 +186,29 @@ func TestSeveralLoseTheQuorum(t *testing.T) {
 	}
 }
 
+// The VMs do not all come back at the same moment: the last one is not replaced because the others were away.
+func TestSeveralComeBackOneByOne(t *testing.T) {
+	t.Parallel()
+	f := startSeveral(t)
+	before := f.threes()
+	vms := slices.Collect(maps.Keys(before))
+	f.fail(vms[0])
+	f.rounds(t, 2)
+	f.fail(vms[1])
+	f.rounds(t, 2)
+	f.advance(time.Hour)
+	f.rounds(t, 2)
+	f.engine.SetVMStatus(vms[0].String(), "up")
+	f.engine.SetVMStatus(vms[1].String(), "up")
+	f.autoscaling.SetHealth(vms[1], autoscaling.InstanceHealthStatusHealthy)
+	f.rounds(t, 4)
+	f.autoscaling.SetHealth(vms[0], autoscaling.InstanceHealthStatusHealthy)
+	f.fine(t)
+	if now := f.threes(); !maps.Equal(now, before) {
+		t.Errorf("%v, before %v", now, before)
+	}
+}
+
 // One is broken while another one is to go: that one has to wait until the broken one is replaced, or two
 // of three were gone.
 func TestSeveralOneLeavesWhileOneIsBroken(t *testing.T) {
