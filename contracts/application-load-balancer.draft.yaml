@@ -24,7 +24,7 @@ paths:
                 required: [loadbalancers]
                 properties:
                   loadbalancers: {type: array, items: {$ref: '#/components/schemas/LoadBalancer'}}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
     post:
       operationId: createLoadBalancer
       requestBody:
@@ -46,7 +46,7 @@ paths:
                 required: [loadbalancer]
                 properties:
                   loadbalancer: {$ref: '#/components/schemas/LoadBalancer'}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
   /v2/lbaas/loadbalancers/{id}:
     parameters:
       - {$ref: '#/components/parameters/id'}
@@ -56,12 +56,12 @@ paths:
         - {name: cascade, in: query, schema: {type: boolean}}
       responses:
         '204': {description: It goes with all that is below it}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
   /v2/lbaas/listeners:
     get:
       operationId: listListeners
       parameters:
-        - {name: load_balancer_id, in: query, schema: {type: string}}
+        - {name: loadbalancer_id, in: query, schema: {type: string}}
       responses:
         '200':
           description: OK
@@ -72,7 +72,7 @@ paths:
                 required: [listeners]
                 properties:
                   listeners: {type: array, items: {$ref: '#/components/schemas/Listener'}}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
     post:
       operationId: createListener
       requestBody:
@@ -94,7 +94,7 @@ paths:
                 required: [listener]
                 properties:
                   listener: {$ref: '#/components/schemas/Listener'}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
   /v2/lbaas/listeners/{id}:
     parameters:
       - {$ref: '#/components/parameters/id'}
@@ -119,12 +119,12 @@ paths:
                 required: [listener]
                 properties:
                   listener: {$ref: '#/components/schemas/Listener'}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
     delete:
       operationId: deleteListener
       responses:
         '204': {description: Deleted}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
   /v2/lbaas/pools:
     get:
       operationId: listPools
@@ -140,7 +140,7 @@ paths:
                 required: [pools]
                 properties:
                   pools: {type: array, items: {$ref: '#/components/schemas/Pool'}}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
     post:
       operationId: createPool
       requestBody:
@@ -162,7 +162,7 @@ paths:
                 required: [pool]
                 properties:
                   pool: {$ref: '#/components/schemas/Pool'}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
   /v2/lbaas/pools/{id}:
     parameters:
       - {$ref: '#/components/parameters/id'}
@@ -170,8 +170,8 @@ paths:
       operationId: deletePool
       responses:
         '204': {description: Deleted}
-        '409': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Fault'}
+        default: {$ref: '#/components/responses/Fault'}
   /v2/lbaas/pools/{id}/members:
     parameters:
       - {$ref: '#/components/parameters/id'}
@@ -189,7 +189,7 @@ paths:
                   members:
                     type: array
                     items: {$ref: '#/components/schemas/MemberInfo'}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
     put:
       operationId: replaceMembers
       description: >-
@@ -206,7 +206,7 @@ paths:
                 members: {type: array, items: {$ref: '#/components/schemas/Member'}}
       responses:
         '202': {description: Accepted}
-        default: {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Fault'}
   /v1/load-balancers/{id}/routes:
     parameters:
       - {$ref: '#/components/parameters/id'}
@@ -240,6 +240,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Routes'}
         '412': {$ref: '#/components/responses/Error'}
+        '428': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /v1/load-balancers/{id}/status:
     parameters:
@@ -309,6 +310,20 @@ components:
   parameters:
     id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
   responses:
+    Fault:
+      description: As Octavia has it
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [faultstring, error]
+            properties:
+              faultstring: {type: string}
+              error:
+                type: object
+                required: [message]
+                properties:
+                  message: {type: string}
     Error:
       description: An error
       content:
@@ -509,10 +524,13 @@ components:
                 type: array
                 items:
                   type: object
-                  required: [name, healthy, message]
+                  required: [name, state, message]
                   properties:
                     name: {type: string}
-                    healthy: {type: boolean}
+                    state:
+                      type: string
+                      enum: [healthy, unhealthy, draining, unknown]
+                      description: 'draining: it gets no new requests. unknown: no check has ended yet'
                     message: {type: string, nullable: true}
     CertificateContent:
       type: object

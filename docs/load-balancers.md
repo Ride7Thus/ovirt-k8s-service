@@ -46,8 +46,8 @@ the UI. A change in the cluster is seen within about a minute.
 - A `Service` has to be of the type `NodePort` or `LoadBalancer`: the load balancer reaches the pods through the nodes.
   With `externalTrafficPolicy: Local` only the nodes with a pod get requests.
 - Of a match: host name, path (`Exact`, `PathPrefix`), method and headers (`Exact`).
-- Of the filters: `RequestHeaderModifier` and `RequestRedirect`. A route with anything else is refused as a whole, with
-  the reason in its status.
+- Of the filters: `RequestHeaderModifier` and `RequestRedirect`. `X-Forwarded-For`, `-Proto` and `-Port` are set by the
+  load balancer and cannot be changed. A route with anything else is refused as a whole, with the reason in its status.
 - Secrets and services have to be in the namespace of the object that names them; there is no `ReferenceGrant`.
 - `allowedRoutes` with a selector lets no route in.
 - `Ingress` is not read.

@@ -231,6 +231,9 @@ func action(rule *api.HTTPRouteRule) (alb.Route, *Problem) {
 	for _, f := range rule.Filters {
 		switch {
 		case f.Type == api.HTTPRouteFilterRequestHeaderModifier && f.RequestHeaderModifier != nil:
+			if name := forwarded(f.RequestHeaderModifier); name != "" {
+				return route, unsupported("A change of the header %s, which the load balancer sets,", name)
+			}
 			change := &alb.HeaderChange{Set: map[string]string{}, Add: map[string]string{}, Remove: f.RequestHeaderModifier.Remove}
 			for _, h := range f.RequestHeaderModifier.Set {
 				change.Set[string(h.Name)] = h.Value
@@ -249,6 +252,21 @@ func action(rule *api.HTTPRouteRule) (alb.Route, *Problem) {
 		return route, unsupported("A timeout of a rule")
 	}
 	return route, nil
+}
+
+// forwarded is the first header of a filter that only the load balancer may set.
+func forwarded(f *api.HTTPHeaderFilter) string {
+	names := slices.Clone(f.Remove)
+	for _, h := range slices.Concat(f.Set, f.Add) {
+		names = append(names, string(h.Name))
+	}
+	for _, name := range names {
+		switch strings.ToLower(name) {
+		case "x-forwarded-for", "x-forwarded-proto", "x-forwarded-port":
+			return name
+		}
+	}
+	return ""
 }
 
 func redirect(from *api.HTTPRequestRedirectFilter) *alb.Redirect {

@@ -39,7 +39,14 @@ func NewALB(t testing.TB, ovn *OVN) *ALB {
 	a := &ALB{
 		ovn: ovn, members: map[string][]object{}, routes: map[string]json.RawMessage{}, versions: map[string]int{}, sick: map[string]bool{},
 	}
-	a.errorBody = func(_ string, _ int, message string) any { return object{"detail": message} }
+	a.errorBody = func(operation string, _ int, message string) any {
+		for _, v1 := range []string{"Routes", "Status", "Certificate"} {
+			if strings.Contains(operation, v1) {
+				return object{"detail": message}
+			}
+		}
+		return object{"faultstring": message, "error": object{"message": message}}
+	}
 	of := func(name, owner, parameter string, c *collection) handler {
 		return func(r *request) (int, any) {
 			found := slices.DeleteFunc(slices.Clone(c.items), func(o object) bool { return o[owner] != r.URL.Query().Get(parameter) })
@@ -50,7 +57,7 @@ func NewALB(t testing.TB, ovn *OVN) *ALB {
 		"listLoadBalancers":  func(r *request) (int, any) { return http.StatusOK, object{"loadbalancers": a.loadBalancers.filter(r)} },
 		"createLoadBalancer": a.createLoadBalancer,
 		"deleteLoadBalancer": a.deleteLoadBalancer,
-		"listListeners":      of("listeners", "loadbalancer_id", "load_balancer_id", &a.listeners),
+		"listListeners":      of("listeners", "loadbalancer_id", "loadbalancer_id", &a.listeners),
 		"createListener":     a.createListener,
 		"updateListener":     a.updateListener,
 		"deleteListener":     a.deleteListener,
@@ -325,7 +332,6 @@ func (a *ALB) putRoutes(r *request) (int, any) {
 	routes := decode[struct{ Routes json.RawMessage }](r).Routes
 	var list []struct {
 		Name  string
-		Ports []int
 		Pools []struct {
 			PoolID string `json:"pool_id"`
 		}
@@ -333,7 +339,7 @@ func (a *ALB) putRoutes(r *request) (int, any) {
 		Respond  any
 	}
 	if err := json.Unmarshal(routes, &list); err != nil {
-		return fail(http.StatusUnprocessableEntity, "%v", err)
+		return fail(http.StatusBadRequest, "%v", err)
 	}
 	for _, route := range list {
 		actions := 0
@@ -343,16 +349,11 @@ func (a *ALB) putRoutes(r *request) (int, any) {
 			}
 		}
 		if actions != 1 {
-			return fail(http.StatusUnprocessableEntity, "The route %s has %d actions", route.Name, actions)
+			return fail(http.StatusBadRequest, "The route %s has %d actions", route.Name, actions)
 		}
 		for _, p := range route.Pools {
 			if pool := a.pools.get(p.PoolID); pool == nil || pool["loadbalancer_id"] != id {
-				return fail(http.StatusUnprocessableEntity, "The route %s leads to no pool", route.Name)
-			}
-		}
-		for _, port := range route.Ports {
-			if !slices.ContainsFunc(a.listeners.items, func(l object) bool { return l["loadbalancer_id"] == id && l["protocol_port"] == port }) {
-				return fail(http.StatusUnprocessableEntity, "The route %s is for the port %d, which has no listener", route.Name, port)
+				return fail(http.StatusBadRequest, "The route %s leads to no pool", route.Name)
 			}
 		}
 	}
@@ -374,9 +375,9 @@ func (a *ALB) getStatus(r *request) (int, any) {
 		members := []object{}
 		for _, m := range a.members[p["id"].(string)] {
 			name := m["name"].(string)
-			o := object{"name": name, "healthy": !a.sick[name], "message": nil}
+			o := object{"name": name, "state": "healthy", "message": nil}
 			if a.sick[name] {
-				o["message"] = "connection refused"
+				o["state"], o["message"] = "unhealthy", "connection refused"
 			}
 			members = append(members, o)
 		}
@@ -408,7 +409,7 @@ func (a *ALB) createCertificate(r *request) (int, any) {
 	}](r)
 	c := object{"id": uuid.NewString(), "name": body.Name, "tags": body.Tags}
 	if !a.seal(c, body.Chain) {
-		return fail(http.StatusUnprocessableEntity, "The certificate is no PEM")
+		return fail(http.StatusBadRequest, "The certificate is no PEM")
 	}
 	return http.StatusCreated, a.certificates.add(c)
 }
@@ -421,7 +422,7 @@ func (a *ALB) replaceCertificate(r *request) (int, any) {
 	if !a.seal(c, decode[struct {
 		Chain string `json:"certificate_chain"`
 	}](r).Chain) {
-		return fail(http.StatusUnprocessableEntity, "The certificate is no PEM")
+		return fail(http.StatusBadRequest, "The certificate is no PEM")
 	}
 	return http.StatusOK, c
 }

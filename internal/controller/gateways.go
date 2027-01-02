@@ -342,12 +342,15 @@ func (w *balancing) certificate(ctx context.Context, name string, c gateway.Cert
 		}
 		return there.ID, err
 	}
-	made, err := w.ALB.CreateCertificate(ctx, w.name(strings.ReplaceAll(name, "/", "-")), []string{w.gatewayMarker(), tagSecret + name}, c.Content)
+	made, err := w.ALB.CreateCertificate(ctx, certificateName(w.name(strings.ReplaceAll(name, "/", "-"))), []string{w.gatewayMarker(), tagSecret + name}, c.Content)
 	if err == nil {
 		w.certificates[name] = made
 	}
 	return made.ID, err
 }
+
+// certificateName is what the service takes: the tag has the whole name.
+func certificateName(name string) string { return name[:min(len(name), 255)] }
 
 func (w *balancing) pools(ctx context.Context, b *gateway.Balancer, id string, ids map[string]string) (unused []string, err error) {
 	there, err := w.ALB.Pools(ctx, id)
@@ -504,6 +507,18 @@ func (p *pass) deleteApplicationLoadBalancers(ctx context.Context) (string, erro
 	return left, nil
 }
 
+func node(m alb.MemberStatus) openapi.LoadBalancerNode {
+	text := m.Message
+	switch {
+	case text != "":
+	case m.State == alb.Draining:
+		text = "gets no new requests"
+	case m.State == alb.Unknown:
+		text = "not checked yet"
+	}
+	return openapi.LoadBalancerNode{Name: m.Name, Healthy: m.State == alb.Healthy, Message: optional(text)}
+}
+
 // describeBalancer is a load balancer for the users.
 func describeBalancer(b *gateway.Balancer, pools map[string]string, status alb.Status) openapi.LoadBalancer {
 	item := openapi.LoadBalancer{
@@ -534,7 +549,7 @@ func describeBalancer(b *gateway.Balancer, pools map[string]string, status alb.S
 	nodes := map[string][]openapi.LoadBalancerNode{}
 	for _, p := range status.Pools {
 		for _, m := range p.Members {
-			nodes[p.PoolID] = append(nodes[p.PoolID], openapi.LoadBalancerNode{Name: m.Name, Healthy: m.Healthy, Message: optional(m.Message)})
+			nodes[p.PoolID] = append(nodes[p.PoolID], node(m))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(b.Pools)) {

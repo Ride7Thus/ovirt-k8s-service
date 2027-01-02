@@ -199,10 +199,20 @@ type PoolStatus struct {
 	Members []MemberStatus `json:"members"`
 }
 
+// States of a member.
+const (
+	Healthy   = "healthy"
+	Unhealthy = "unhealthy"
+	// Draining: it gets no new requests
+	Draining = "draining"
+	// Unknown: no check has ended yet
+	Unknown = "unknown"
+)
+
 // MemberStatus is how a member is.
 type MemberStatus struct {
 	Name    string `json:"name"`
-	Healthy bool   `json:"healthy"`
+	State   string `json:"state"`
 	Message string `json:"message"`
 }
 

@@ -4,6 +4,7 @@ package alb
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -65,7 +66,7 @@ func (c *Client) Listeners(ctx context.Context, balancer string) ([]Listener, er
 	var answer struct {
 		Items []Listener `json:"listeners"`
 	}
-	err := c.call(ctx, http.MethodGet, "/v2/lbaas/listeners", url.Values{"load_balancer_id": {balancer}}, nil, &answer)
+	err := c.call(ctx, http.MethodGet, "/v2/lbaas/listeners", url.Values{"loadbalancer_id": {balancer}}, nil, &answer)
 	return answer.Items, err
 }
 
@@ -224,10 +225,12 @@ func tagged(tags []string) url.Values {
 	return url.Values{"tags": {strings.Join(tags, ",")}}
 }
 
+// message is the one of an error: detail below /v1, the format of Octavia below /v2.
 func message(body []byte) string {
 	var fault struct {
 		Detail string `json:"detail"`
+		Fault  string `json:"faultstring"`
 	}
 	_ = json.Unmarshal(body, &fault)
-	return fault.Detail
+	return cmp.Or(fault.Detail, fault.Fault)
 }

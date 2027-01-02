@@ -188,6 +188,7 @@ func TestProblems(t *testing.T) {
 		"other namespace": {"rules: [{backendRefs: [{name: web, namespace: kube-system, port: 80}]}]", "", "RefNotPermitted", "= 500"},
 		"nothing":         {"rules: [{}]", "", "", "= 500"},
 		"regex":           {"rules: [{matches: [{path: {type: RegularExpression, value: a+}}]}]", "UnsupportedValue", "", ""},
+		"forwarded":       {"rules: [{filters: [{type: RequestHeaderModifier, requestHeaderModifier: {remove: [x-forwarded-For]}}]}]", "UnsupportedValue", "", ""},
 		"mirror":          {"rules: [{filters: [{type: RequestMirror, requestMirror: {backendRef: {name: web}}}]}]", "UnsupportedValue", "", ""},
 		"foreign name":    {"hostnames: [example.net]\n  parentRefs: [{name: edge, sectionName: https}]", "NoMatchingListenerHostname", "", ""},
 		"no listener":     {"parentRefs: [{name: edge, sectionName: nothing}]", "NoMatchingParent", "", ""},
