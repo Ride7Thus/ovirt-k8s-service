@@ -49,6 +49,34 @@ paths:
   /v2/lbaas/loadbalancers/{id}:
     parameters:
       - {$ref: '#/components/parameters/id'}
+    put:
+      operationId: updateLoadBalancer
+      description: Takes the load balancer over, or releases it with null
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [loadbalancer]
+              properties:
+                loadbalancer:
+                  type: object
+                  additionalProperties: false
+                  required: [operator]
+                  properties:
+                    operator: {nullable: true, allOf: [{$ref: '#/components/schemas/OperatorInput'}]}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loadbalancer]
+                properties:
+                  loadbalancer: {$ref: '#/components/schemas/LoadBalancer'}
+        default: {$ref: '#/components/responses/Fault'}
     delete:
       operationId: deleteLoadBalancer
       parameters:
@@ -229,9 +257,29 @@ components:
   schemas:
     Tags: {type: array, items: {type: string}}
     Port: {type: integer, minimum: 1, maximum: 65535}
+    OperatorInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties: &operator
+        name: {type: string, minLength: 1, maxLength: 128}
+        url: {type: string, nullable: true, maxLength: 2048}
+        webadmin_place: {type: string, nullable: true, maxLength: 128}
+        member_users:
+          type: array
+          items: {type: string}
+          description: Full names of other users of the engine, who may change the members of its pools and nothing else
+    Operator:
+      type: object
+      description: Who manages it, as olb-v1.yaml tells. Only this user may change it
+      required: [name, url, webadmin_place, user_id, user_name]
+      properties:
+        <<: *operator
+        user_id: {type: string}
+        user_name: {type: string}
     LoadBalancer:
       type: object
-      required: [id, name, tags, provider, vip_address, vip_port_id, operating_status, member_security_group_id]
+      required: [id, name, tags, provider, vip_address, vip_port_id, operating_status, member_security_group_id, operator]
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
@@ -246,6 +294,7 @@ components:
           description: >-
             The security group its nodes reach the members from, the same one as long as the load balancer lives. null in a network
             without port security
+        operator: {nullable: true, allOf: [{$ref: '#/components/schemas/Operator'}]}
     LoadBalancerCreate:
       type: object
       additionalProperties: false
@@ -256,6 +305,7 @@ components:
         provider: {type: string, enum: [ovn, envoy]}
         vip_subnet_id: {type: string, format: uuid}
         tags: {$ref: '#/components/schemas/Tags'}
+        operator: {nullable: true, allOf: [{$ref: '#/components/schemas/OperatorInput'}]}
     Protocol: {type: string, enum: [HTTP, TERMINATED_HTTPS]}
     Listener:
       type: object

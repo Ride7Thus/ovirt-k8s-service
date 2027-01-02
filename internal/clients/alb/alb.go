@@ -56,6 +56,13 @@ func (c *Client) CreateLoadBalancer(ctx context.Context, body LoadBalancerCreate
 	return answer.Item, err
 }
 
+// ManageLoadBalancer takes over a load balancer nobody else manages.
+func (c *Client) ManageLoadBalancer(ctx context.Context, id string, operator Operator) error {
+	return c.call(ctx, http.MethodPut, "/v2/lbaas/loadbalancers/"+url.PathEscape(id), nil, map[string]any{
+		"loadbalancer": map[string]any{"operator": operator},
+	}, nil)
+}
+
 // DeleteLoadBalancer deletes one with everything below it. Certificates and a floating IP stay.
 func (c *Client) DeleteLoadBalancer(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodDelete, "/v2/lbaas/loadbalancers/"+url.PathEscape(id), url.Values{"cascade": {"true"}}, nil, nil)
@@ -190,12 +197,17 @@ func (c *Client) Certificates(ctx context.Context, tags ...string) ([]Certificat
 }
 
 // CreateCertificate uploads a certificate with its key.
-func (c *Client) CreateCertificate(ctx context.Context, name string, tags []string, content Content) (Certificate, error) {
+func (c *Client) CreateCertificate(ctx context.Context, name string, tags []string, operator Operator, content Content) (Certificate, error) {
 	var answer Certificate
 	err := c.call(ctx, http.MethodPost, "/v1/certificates", nil, map[string]any{
-		"name": name, "tags": tags, "certificate_chain": content.Chain, "private_key": content.Key.Reveal(),
+		"name": name, "tags": tags, "operator": operator, "certificate_chain": content.Chain, "private_key": content.Key.Reveal(),
 	}, &answer)
 	return answer, err
+}
+
+// ManageCertificate takes over a certificate nobody else manages.
+func (c *Client) ManageCertificate(ctx context.Context, id string, operator Operator) error {
+	return c.call(ctx, http.MethodPatch, "/v1/certificates/"+url.PathEscape(id), nil, map[string]any{"operator": operator}, nil)
 }
 
 // ReplaceCertificate renews a certificate under its id.

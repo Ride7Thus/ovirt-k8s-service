@@ -38,6 +38,10 @@ the cluster, and no account of oVirt gets into it.
 | the `Secret` of a listener | a certificate, renewed when the secret changes |
 | `Service` of a route | a pool with the worker nodes; without workers, the control plane nodes |
 
+Everybody sees the load balancers and certificates in ovirt-loadbalancing-provider, but only this service can change them
+there. When its account in the engine was deleted and made again, that is another user: the administrator of
+ovirt-loadbalancing-provider has to release them, and the next start of this service takes them over.
+
 How it is, is in the status of the `Gateway` and the `HTTPRoute`, in `GET /v1/clusters/{cluster_id}/load-balancers` and in
 the UI. A change in the cluster is seen within about a minute.
 

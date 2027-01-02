@@ -57,6 +57,14 @@ func NewALB(t testing.TB, ovn *OVN) *ALB {
 		api{contract: contracts.ApplicationLoadBalancer, signedIn: bearer, handlers: map[string]handler{
 			"listLoadBalancers":  func(r *request) (int, any) { return http.StatusOK, object{"loadbalancers": a.loadBalancers.filter(r)} },
 			"createLoadBalancer": a.createLoadBalancer,
+			"updateLoadBalancer": func(r *request) (int, any) {
+				b := a.loadBalancers.get(r.PathValue("id"))
+				if b == nil {
+					return a.missing("Load balancer", r.PathValue("id"))
+				}
+				b["operator"] = operator(decode[struct{ Loadbalancer struct{ Operator object } }](r).Loadbalancer.Operator)
+				return http.StatusOK, object{"loadbalancer": b}
+			},
 			"deleteLoadBalancer": a.deleteLoadBalancer,
 			"listListeners":      of("listeners", "loadbalancer_id", "loadbalancer_id", &a.listeners),
 			"createListener":     a.createListener,
@@ -74,7 +82,15 @@ func NewALB(t testing.TB, ovn *OVN) *ALB {
 			"listCertificates":   func(r *request) (int, any) { return http.StatusOK, a.certificates.filter(r) },
 			"createCertificate":  a.createCertificate,
 			"replaceCertificate": a.replaceCertificate,
-			"deleteCertificate":  a.deleteCertificate,
+			"updateCertificate": func(r *request) (int, any) {
+				c := a.certificates.get(r.PathValue("id"))
+				if c == nil {
+					return a.missing("Certificate", r.PathValue("id"))
+				}
+				c["operator"] = operator(decode[struct{ Operator object }](r).Operator)
+				return http.StatusOK, c
+			},
+			"deleteCertificate": a.deleteCertificate,
 		}})
 	return a
 }
@@ -84,6 +100,40 @@ func bearer(_ string, r *http.Request) (int, string) {
 		return http.StatusUnauthorized, "no token"
 	}
 	return 0, ""
+}
+
+// operator is who manages an object, as the answers have it; nil for nobody.
+func operator(given object) any {
+	if given == nil {
+		return nil
+	}
+	o := object{"url": nil, "webadmin_place": nil, "user_id": tenant, "user_name": "ovirt-k8s-service@internal-authz"}
+	maps.Copy(o, given)
+	return o
+}
+
+// Release makes nobody manage the load balancers and certificates, as the administrator of the service can.
+func (a *ALB) Release() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, o := range slices.Concat(a.loadBalancers.items, a.certificates.items) {
+		o["operator"] = nil
+	}
+}
+
+// Operators returns the pages of the services that manage the load balancers and certificates, "" for nobody.
+func (a *ALB) Operators() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	pages := []string{}
+	for _, o := range slices.Concat(a.loadBalancers.items, a.certificates.items) {
+		page := ""
+		if by, managed := o["operator"].(object); managed {
+			page = fmt.Sprintf("%s %s", by["name"], by["url"])
+		}
+		pages = append(pages, page)
+	}
+	return pages
 }
 
 // Sicken makes a member answer no health check, or answer again.
@@ -145,6 +195,7 @@ func (a *ALB) createLoadBalancer(r *request) (int, any) {
 			Name, Provider string
 			Tags           []string
 			VIPSubnetID    string `json:"vip_subnet_id"`
+			Operator       object
 		}
 	}](r).LoadBalancer
 	a.ovn.mu.Lock()
@@ -157,7 +208,7 @@ func (a *ALB) createLoadBalancer(r *request) (int, any) {
 	address := a.ovn.freeAddress(subnet)
 	port := a.ovn.addPort("olb-"+id, subnet, address, "olb-"+id, "olb")
 	b := common(id, body.Name, body.Tags)
-	maps.Copy(b, object{"provider": body.Provider, "vip_address": address, "vip_port_id": port["id"], "member_security_group_id": nil})
+	maps.Copy(b, object{"provider": body.Provider, "vip_address": address, "vip_port_id": port["id"], "member_security_group_id": nil, "operator": operator(body.Operator)})
 	if a.ovn.networks.get(subnet["network_id"])["port_security_enabled"] == true {
 		group := a.ovn.securityGroups.add(object{
 			"id": uuid.NewString(), "name": "olb-" + id, "description": "olb", "tenant_id": tenant, "project_id": tenant, "revision_number": 1,
@@ -410,11 +461,12 @@ func (a *ALB) seal(c object, chain string) bool {
 
 func (a *ALB) createCertificate(r *request) (int, any) {
 	body := decode[struct {
-		Name  string
-		Tags  []string
-		Chain string `json:"certificate_chain"`
+		Name     string
+		Tags     []string
+		Operator object
+		Chain    string `json:"certificate_chain"`
 	}](r)
-	c := object{"id": uuid.NewString(), "name": body.Name, "tags": body.Tags}
+	c := object{"id": uuid.NewString(), "name": body.Name, "tags": body.Tags, "operator": operator(body.Operator)}
 	if !a.seal(c, body.Chain) {
 		return fail(http.StatusBadRequest, "The certificate is no PEM")
 	}

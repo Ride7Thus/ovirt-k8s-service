@@ -39,6 +39,11 @@ type balancing struct {
 	floating     []ovn.FloatingIP
 }
 
+// balancingOperator tells ovirt-loadbalancing-provider that an object is of this service: nobody else may change it there.
+func (p *pass) balancingOperator() alb.Operator {
+	return alb.Operator{Name: "Kubernetes", URL: "/ovirt-k8s-service-ui/#/clusters/" + p.cluster.ID.String(), Place: "kubernetes"}
+}
+
 func (p *pass) gatewayMarker() string { return tagGatewayCluster + "=" + p.cluster.ID.String() }
 
 // gateways gives every Gateway of our class a load balancer, and takes away the ones whose Gateway is gone.
@@ -67,6 +72,9 @@ func (p *pass) gateways(ctx context.Context, api Kubernetes, seen []kube.Node) e
 	}
 	w, err := p.balancing(ctx)
 	if err != nil {
+		return err
+	}
+	if err := w.claim(ctx, there); err != nil {
 		return err
 	}
 	if w.nodes, err = p.members(ctx, seen); err != nil {
@@ -178,6 +186,38 @@ func tagged(tags []string, prefix string) string {
 	return ""
 }
 
+// claim takes over what nobody manages, once after this instance became the active one: the administrator of
+// ovirt-loadbalancing-provider has released it, for an account that was made again.
+func (w *balancing) claim(ctx context.Context, there []alb.LoadBalancer) error {
+	w.mu.Lock()
+	done := w.claimed[w.cluster.ID]
+	w.mu.Unlock()
+	if done {
+		return nil
+	}
+	want := w.balancingOperator()
+	for _, b := range there {
+		if b.Operator == nil || *b.Operator != want {
+			if err := w.ALB.ManageLoadBalancer(ctx, b.ID, want); notFoundIsFine(err) != nil {
+				return err
+			}
+			w.log.WithField("load_balancer", b.Name).Info("the load balancer is managed by this service")
+		}
+	}
+	for _, c := range w.certificates {
+		if c.Operator == nil || *c.Operator != want {
+			if err := w.ALB.ManageCertificate(ctx, c.ID, want); notFoundIsFine(err) != nil {
+				return err
+			}
+			w.log.WithField("certificate", c.Name).Info("the certificate is managed by this service")
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.claimed[w.cluster.ID] = true
+	return nil
+}
+
 // members are the nodes requests go to: the workers that stay. Without any it is the control plane.
 func (p *pass) members(ctx context.Context, seen []kube.Node) (map[string]string, error) {
 	rows, err := p.Store.Nodes(ctx, p.cluster.ID)
@@ -256,7 +296,7 @@ func (w *balancing) create(ctx context.Context, b *gateway.Balancer) (alb.LoadBa
 	w.log.WithField("gateway", b.Name).Info("a Gateway gets a load balancer")
 	return w.ALB.CreateLoadBalancer(ctx, alb.LoadBalancerCreate{
 		Name: w.name(b.Name.Namespace + "-" + b.Name.Name), Description: fmt.Sprintf("The Gateway %s of the cluster %s", b.Name, w.cluster.Name),
-		VIPSubnetID: subnet.String(), Tags: []string{w.gatewayMarker(), tagGateway + string(b.UID)},
+		VIPSubnetID: subnet.String(), Tags: []string{w.gatewayMarker(), tagGateway + string(b.UID)}, Operator: w.balancingOperator(),
 	})
 }
 
@@ -347,7 +387,8 @@ func (w *balancing) certificate(ctx context.Context, name string, c gateway.Cert
 		}
 		return there.ID, err
 	}
-	made, err := w.ALB.CreateCertificate(ctx, certificateName(w.name(strings.ReplaceAll(name, "/", "-"))), []string{w.gatewayMarker(), tagSecret + name}, c.Content)
+	made, err := w.ALB.CreateCertificate(ctx, certificateName(w.name(strings.ReplaceAll(name, "/", "-"))), []string{w.gatewayMarker(), tagSecret + name},
+		w.balancingOperator(), c.Content)
 	if err == nil {
 		w.certificates[name] = made
 	}

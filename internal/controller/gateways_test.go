@@ -164,6 +164,22 @@ func TestGateway(t *testing.T) {
 		t.Errorf("a pass without news changes %v", got)
 	}
 
+	// nobody else may change them; what the administrator has released is taken over by the next start
+	page := "Kubernetes /ovirt-k8s-service-ui/#/clusters/" + f.id.String()
+	if got := service.Operators(); !slices.Equal(got, []string{page, page}) {
+		t.Errorf("managed by %q", got)
+	}
+	service.Release()
+	f.round(t)
+	if got := service.Operators(); !slices.Equal(got, []string{"", ""}) {
+		t.Errorf("released, and managed by %q", got)
+	}
+	f.c.begin()
+	f.round(t)
+	if got := service.Operators(); !slices.Equal(got, []string{page, page}) {
+		t.Errorf("after a start managed by %q", got)
+	}
+
 	// workers take the place of the control plane
 	group := f.add(t, "web", 2)
 	f.active(t, group.ID)

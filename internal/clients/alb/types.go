@@ -13,6 +13,13 @@ const (
 	HTTPS = "TERMINATED_HTTPS"
 )
 
+// Operator is the service that manages an object: nobody else may change it. Its UI leads to URL, in WebAdmin at Place.
+type Operator struct {
+	Name  string `json:"name"`
+	URL   string `json:"url,omitempty"`
+	Place string `json:"webadmin_place,omitempty"`
+}
+
 // LoadBalancer is an address with listeners.
 type LoadBalancer struct {
 	ID              string   `json:"id"`
@@ -23,6 +30,8 @@ type LoadBalancer struct {
 	OperatingStatus string   `json:"operating_status"`
 	// MemberGroupID is the security group its nodes reach the members from, "" in a network without port security
 	MemberGroupID string `json:"member_security_group_id"`
+	// Operator is nil when nobody manages it
+	Operator *Operator `json:"operator"`
 }
 
 // LoadBalancerCreate is a new load balancer.
@@ -32,6 +41,7 @@ type LoadBalancerCreate struct {
 	Provider    string   `json:"provider"`
 	VIPSubnetID string   `json:"vip_subnet_id"`
 	Tags        []string `json:"tags,omitempty"`
+	Operator    Operator `json:"operator"`
 }
 
 // Listener is a port of a load balancer.
@@ -225,6 +235,8 @@ type Certificate struct {
 	Fingerprint string    `json:"fingerprint"`
 	NotAfter    time.Time `json:"not_after"`
 	Hostnames   []string  `json:"hostnames"`
+	// Operator is nil when nobody manages it
+	Operator *Operator `json:"operator"`
 }
 
 // Content is a certificate with its key, both in PEM.
