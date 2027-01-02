@@ -16,6 +16,7 @@ import (
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/alb"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
@@ -34,6 +35,8 @@ type Neighbours struct {
 	Engine      *engine.Client
 	Autoscaling *autoscaling.Client
 	OVN         *ovn.Client
+	// ALB makes the application load balancers. The clusters work without it
+	ALB *alb.Client
 
 	cfg    *config.Config
 	logger *logrus.Logger
@@ -84,6 +87,9 @@ func New(cfg *config.Config, logger *logrus.Logger) (*Neighbours, error) {
 	}
 	if n.missing[ovn.Name] == "" {
 		n.OVN = ovn.New(cfg.ProviderOVN.KeystoneURL, username, password, web)
+	}
+	if cfg.ALB.URL != "" && n.Engine != nil {
+		n.ALB = alb.New(cfg.ALB.URL, n.Engine.Token(), web)
 	}
 	return n, nil
 }

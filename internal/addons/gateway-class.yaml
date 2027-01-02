@@ -1,0 +1,8 @@
+# The class of the Gateways that get an application load balancer of oVirt.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: ovirt-alb
+spec:
+  controllerName: k8s-service.ovirt.org/alb
+  description: An application load balancer of oVirt, outside of the cluster

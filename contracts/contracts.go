@@ -13,4 +13,7 @@ var (
 	LoadBalancer []byte
 	//go:embed network-v2.yaml
 	Network []byte
+	// ApplicationLoadBalancer is a draft of this service, until ovirt-loadbalancing-provider has a contract.
+	//go:embed application-load-balancer.draft.yaml
+	ApplicationLoadBalancer []byte
 )

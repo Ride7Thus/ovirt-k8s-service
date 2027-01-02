@@ -11,14 +11,17 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
+	gatewayapi "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/alb"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/etcd"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/gateway"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/metrics"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
@@ -61,6 +64,12 @@ type Kubernetes interface {
 	ForgetPods(ctx context.Context, node string) error
 	// InstallVolumes creates or changes the driver of the persistent volumes
 	InstallVolumes(ctx context.Context, manifest []byte) error
+	// InstallGateways gives the cluster the Gateway API and the class of our load balancers
+	InstallGateways(ctx context.Context) error
+	// Gateways reads what decides about the application load balancers
+	Gateways(ctx context.Context) (gateway.Objects, error)
+	SetGatewayStatus(ctx context.Context, g *gatewayapi.Gateway) error
+	SetRouteStatus(ctx context.Context, r *gatewayapi.HTTPRoute) error
 }
 
 // Backups are the files of the backups; *backups.Service has them.
@@ -88,8 +97,10 @@ type Controller struct {
 	Autoscaling *autoscaling.Client
 	Engine      *engine.Client
 	OVN         *ovn.Client
-	Settings    Settings
-	Logger      *logrus.Logger
+	// ALB makes the application load balancers; nil: there are none
+	ALB      *alb.Client
+	Settings Settings
+	Logger   *logrus.Logger
 	// Backups has the files with the data of the clusters; nil: there are none
 	Backups Backups
 	// Connect makes the client of the API of a cluster
@@ -108,6 +119,8 @@ type Controller struct {
 	target uuid.UUID
 	// drivers are the manifests of the volumes the clusters have got since this instance started
 	drivers map[uuid.UUID]string
+	// classes are the clusters that have got the Gateway API since then
+	classes map[uuid.UUID]bool
 
 	ages ages
 }
@@ -121,8 +134,8 @@ func New(database *store.Store, groups *autoscaling.Client, machines *engine.Cli
 		Connect: func(endpoint string, authorities *pki.Bundle) (Kubernetes, error) {
 			return kube.Connect(endpoint, authorities)
 		},
-		drivers: map[uuid.UUID]string{},
-		now:     time.Now, settle: settle, every: 2 * time.Second, soon: 5 * time.Second, started: time.Now(),
+		drivers: map[uuid.UUID]string{}, classes: map[uuid.UUID]bool{},
+		now: time.Now, settle: settle, every: 2 * time.Second, soon: 5 * time.Second, started: time.Now(),
 	}
 }
 
@@ -198,7 +211,7 @@ func (c *Controller) Run(ctx context.Context) {
 func (c *Controller) begin() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.started, c.target, c.drivers = c.now(), uuid.Nil, map[uuid.UUID]string{}
+	c.started, c.target, c.drivers, c.classes = c.now(), uuid.Nil, map[uuid.UUID]string{}, map[uuid.UUID]bool{}
 	c.ages.forget()
 }
 

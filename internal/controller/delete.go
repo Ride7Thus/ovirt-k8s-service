@@ -19,6 +19,7 @@ import (
 // more. What others depend on goes last, once the others are gone.
 func (p *pass) delete(ctx context.Context) (time.Duration, error) {
 	for _, remove := range []func(context.Context) (string, error){
+		p.deleteApplicationLoadBalancers,
 		// a volume may be attached to a VM until the VMs are gone
 		p.deleteGroups, p.deleteDataDisks, p.deleteVolumes, p.deleteLaunchTemplates,
 		// before the load balancer, which would only cut it off: nobody could tell whose it is, but

@@ -25,6 +25,16 @@ var System []byte
 //go:embed autoscaler.yaml
 var Autoscaler []byte
 
+// GatewayAPI are the kinds an application load balancer is asked for with. See `make addons`.
+//
+//go:embed gateway-api.yaml
+var GatewayAPI []byte
+
+// GatewayClass is the class of the Gateways that get an application load balancer of oVirt.
+//
+//go:embed gateway-class.yaml
+var GatewayClass []byte
+
 // Access gives the users with a kubeconfig of this service all rights. They end with this object.
 var Access = []byte(`apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -50,6 +50,7 @@ type Config struct {
 	Engine      Engine
 	Autoscaling Autoscaling
 	ProviderOVN ProviderOVN
+	ALB         ALB
 	Nodes       Nodes
 	Volumes     Volumes
 	Autoscaler  Autoscaler
@@ -200,6 +201,13 @@ type Backups struct {
 	Keep int
 }
 
+// ALB is ovirt-loadbalancing-provider, which makes the application load balancers of the clusters. It is used with the
+// account of [ENGINE].
+type ALB struct {
+	// URL is the address before /v1 and /v2; "": a Gateway in a cluster gets no load balancer
+	URL string
+}
+
 // Logging is the log of the service.
 type Logging struct{ Level string }
 
@@ -344,6 +352,7 @@ var settings = map[string]setter{
 		c.ProviderOVN.PasswordFile = v
 		return nil
 	},
+	"alb/url": func(c *Config, v string) error { return setURL(&c.ALB.URL, v) },
 	"nodes/drain-timeout": func(c *Config, v string) error {
 		seconds, err := strconv.Atoi(v)
 		if err != nil || seconds < 0 || seconds > 86400 {

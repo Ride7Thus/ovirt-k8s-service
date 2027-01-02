@@ -471,6 +471,7 @@ written at every start.
 | | `notification-ca-file` | `/run/ovirt-autoscaling/ca.pem` | the certificate authorities of `public-url` for the messages of ovirt-autoscaling: a file in its container |
 | `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |
 | | `username`, `password` or `password-file` | the ones of `ENGINE` | an account that may change the networks |
+| `ALB` | `url` | | ovirt-loadbalancing-provider, for [application load balancers](docs/load-balancers.md); not usable yet |
 | `NODES` | `drain-timeout` | `900` | seconds the pods of a worker that leaves have for moving; then it is deleted anyway |
 | | `thin-cluster-max` | `10` | how many workers a [thin cluster](#thin-clusters) can have, 1..1000 |
 | `CLUSTER_AUTOSCALER` | `scale-down-after` | `600` | seconds a node must have been hardly used before it is removed, 60..86400 |
