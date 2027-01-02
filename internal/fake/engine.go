@@ -124,6 +124,7 @@ func NewEngine(t testing.TB) *Engine {
 		"addPermission":       e.addPermission,
 		"addEvent":            e.addEvent,
 		"listEvents":          e.listEvents,
+		"listVms":             e.listVMs,
 		"getVnicProfile":      one(e.profiles),
 		"getNetwork":          one(e.networks),
 	}
@@ -209,6 +210,36 @@ func (e *Engine) Launch(id, name string) {
 	if e.cannotRun != "" {
 		e.vms[id]["status"], e.vms[id]["waits"] = "down", true
 	}
+}
+
+// nicOf is the id of the NIC of a virtual machine. It is the device of its port, not the id of the VM.
+func nicOf(vm string) string { return uuid.NewSHA1(uuid.Nil, []byte(vm)).String() }
+
+// listVMs knows the search by the beginning of the name.
+func (e *Engine) listVMs(r *request) (int, any) {
+	query := r.URL.Query()
+	prefix, known := "", true
+	if search := query.Get("search"); search != "" {
+		name, asked := strings.CutPrefix(search, "name=")
+		name, open := strings.CutSuffix(name, "*")
+		prefix, known = name, asked && open
+	}
+	if !known {
+		return fail(http.StatusBadRequest, "the fake engine does not know this search")
+	}
+	list := []object{}
+	for id, vm := range e.vms {
+		if name, _ := vm["name"].(string); !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		vm = maps.Clone(vm)
+		vm["nics"] = object{"href": "/ovirt-engine/api/vms/" + id + "/nics"}
+		if query.Get("follow") == "nics" {
+			vm["nics"] = object{"nic": []object{{"id": nicOf(id)}}}
+		}
+		list = append(list, vm)
+	}
+	return http.StatusOK, listOf("vm", list)
 }
 
 // SetVMStatus changes the status of a virtual machine.

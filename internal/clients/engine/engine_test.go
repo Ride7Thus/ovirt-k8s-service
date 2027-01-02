@@ -52,6 +52,13 @@ func TestRead(t *testing.T) {
 	if err != nil || profile.ID != id || profile.Name != "nodes" || profile.NetworkName != "k8s" {
 		t.Errorf("profile %+v, %v", profile, err)
 	}
+	server.Launch(uuid.NewString(), "dev-cp-1")
+	server.Launch(uuid.NewString(), "other")
+	for prefix, n := range map[string]int{"": 2, "dev-": 1, "none-": 0} {
+		if nics, err := client.NICs(t.Context(), prefix); err != nil || len(nics) != n {
+			t.Errorf("the NICs of %q: %v, %v", prefix, nics, err)
+		}
+	}
 	if _, err := client.Template(t.Context(), uuid.NewString()); !clients.IsNotFound(err) {
 		t.Errorf("no template: %v", err)
 	}

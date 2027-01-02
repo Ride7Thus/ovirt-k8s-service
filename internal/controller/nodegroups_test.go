@@ -695,6 +695,26 @@ func TestDeadNodeBeforeItsReplacement(t *testing.T) {
 	f.round(t)
 }
 
+// The port of a VM that is stopped stays: the VM may be started again. Also when somebody has renamed it.
+func TestStoppedVMKeepsItsPort(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	worker, master := f.any(t, "default"), f.master(t, f.id)
+	f.ovn.Stop(worker.String())
+	f.ovn.Stop(master.String())
+	f.engine.Launch(master.String(), "renamed")
+	for range 3 {
+		f.round(t)
+		f.advance(strayAfter + time.Second)
+	}
+	f.round(t)
+	if n := f.ovn.Stranded(); n != 2 {
+		t.Errorf("%d of 2 ports are left", n)
+	}
+}
+
 // A VM that does not run or is gone takes its node with it, whatever its pods do.
 func TestVMGone(t *testing.T) {
 	t.Parallel()

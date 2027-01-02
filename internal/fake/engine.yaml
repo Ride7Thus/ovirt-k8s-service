@@ -350,6 +350,21 @@ paths:
           content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
         default: {$ref: '#/components/responses/Fault'}
   /api/vms:
+    get:
+      operationId: listVms
+      parameters:
+        - {name: search, in: query, schema: {type: string}}
+        - {name: follow, in: query, schema: {type: string, enum: [nics]}}
+      responses:
+        '200':
+          description: The virtual machines; {} when there are none
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  vm: {type: array, items: {$ref: '#/components/schemas/Named'}}
+        default: {$ref: '#/components/responses/Fault'}
     post:
       operationId: addVm
       requestBody: {required: true, content: {application/json: {schema: {type: object}}}}

@@ -579,7 +579,7 @@ func (o *OVN) plug(vm, network string, groups []uuid.UUID) {
 		return
 	}
 	subnet := o.subnetOf(n["id"])
-	port := o.addPort("nic1", subnet, o.freeAddress(subnet), vm, "oVirt")
+	port := o.addPort("nic1", subnet, o.freeAddress(subnet), nicOf(vm), "oVirt")
 	port["port_security_enabled"] = n["port_security_enabled"]
 	ids := []any{}
 	for _, id := range groups {
@@ -592,12 +592,23 @@ func (o *OVN) unplug(vm string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.ports.items = slices.DeleteFunc(o.ports.items, func(p object) bool {
-		if p["device_id"] == vm {
+		if p["device_id"] == nicOf(vm) {
 			p["status"] = "DOWN"
 			return !o.strands
 		}
 		return false
 	})
+}
+
+// Stop takes the port of a virtual machine down, as when the VM is stopped.
+func (o *OVN) Stop(vm string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, p := range o.ports.items {
+		if p["device_id"] == nicOf(vm) {
+			p["status"] = "DOWN"
+		}
+	}
 }
 
 // StrandPorts makes the ports of virtual machines stay when these are gone, as after their storage was
@@ -608,7 +619,7 @@ func (o *OVN) StrandPorts(strands bool) {
 	o.strands = strands
 }
 
-// Stranded counts the ports without a virtual machine.
+// Stranded counts the ports of virtual machines that are down.
 func (o *OVN) Stranded() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
