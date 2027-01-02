@@ -285,7 +285,11 @@ func TestRefused(t *testing.T) {
 	if err := try(c); err == nil {
 		t.Error("the certificate is from someone else")
 	}
-	response, err := w.server.Client().Get(w.server.URL + Path + cluster.String())
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, w.server.URL+Path+cluster.String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := w.server.Client().Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}

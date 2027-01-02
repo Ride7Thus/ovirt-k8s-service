@@ -16,10 +16,11 @@ import (
 const (
 	// Path is where the service takes the connections, with the id of the cluster
 	Path = "/link/v1/clusters/"
-	// Audience and Account are what the token of a control plane VM is for. The VM signs it with the
-	// key of the service accounts, which the other nodes do not have.
+	// Audience is what the token of a control plane VM is for. The VM signs it with the key of the
+	// service accounts, which the other nodes do not have.
 	Audience = "ovks-link"
-	Account  = "system:serviceaccount:kube-system:ovks-link"
+	// Account is whose token it is; the cluster does not have to know it.
+	Account = "system:serviceaccount:kube-system:ovks-link"
 
 	protocol   = "ovks-link/1"
 	nodeHeader = "Ovks-Node"
@@ -61,24 +62,18 @@ type buffered struct {
 
 func (b buffered) Read(p []byte) (int, error) { return b.reader.Read(p) }
 
-// join copies both ways until both have ended, or one has failed.
+// join copies both ways until both have ended, or one cannot end alone.
 func join(a, b net.Conn) {
-	done := make(chan error, 2)
+	// whether the other direction may go on
+	done := make(chan bool, 2)
 	one := func(to, from net.Conn) {
 		_, err := io.Copy(to, from)
-		if err == nil {
-			// the other direction may have more
-			if half, ok := to.(interface{ CloseWrite() error }); ok {
-				err = half.CloseWrite()
-			} else {
-				err = io.EOF
-			}
-		}
-		done <- err
+		half, ok := to.(interface{ CloseWrite() error })
+		done <- err == nil && ok && half.CloseWrite() == nil
 	}
 	go one(a, b)
 	go one(b, a)
-	if err := <-done; err == nil {
+	if <-done {
 		<-done
 	}
 	_ = a.Close()
