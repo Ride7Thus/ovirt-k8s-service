@@ -1,11 +1,15 @@
 package engine_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -123,5 +127,44 @@ func TestErrorText(t *testing.T) {
 	want := "engine answered 401: The user a'b@internal-authz with profile [internal] is not authorized to perform login"
 	if _, err := client.As(token).Self(t.Context()); err == nil || err.Error() != want {
 		t.Errorf("got %v", err)
+	}
+}
+
+// The engine loses a task when it has no host at its end, and the disk stays locked: the administrator is told.
+func TestLostTask(t *testing.T) {
+	var deleted atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deleted.Store(true)
+		}
+		if strings.HasPrefix(r.URL.Path, "/sso/") {
+			_, _ = w.Write([]byte(`{"access_token":"x"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"1","status":"locked"}`))
+	}))
+	defer server.Close()
+	web, err := clients.NewHTTP("", clients.Timeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	var said string
+	importer := &engine.Importer{
+		Client: engine.New(server.URL, fake.Username, fake.Password, web), Web: web, Pause: time.Millisecond,
+		Say: func(format string, values ...any) {
+			said += fmt.Sprintf(format, values...)
+			interrupt()
+		},
+	}
+	if _, err := importer.Import(ctx, engine.Image{Name: "image"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("%v", err)
+	}
+	if !strings.Contains(said, `says "locked"`) || !strings.Contains(said, "restart ovirt-engine") {
+		t.Errorf("%q", said)
+	}
+	if !deleted.Load() {
+		t.Error("the disk is left behind")
 	}
 }
