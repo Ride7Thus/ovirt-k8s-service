@@ -20,14 +20,18 @@ RUN v=github.com/Ride7Thus/ovirt-k8s-service/internal/version \
  && CGO_ENABLED=0 GOARCH=$TARGETARCH go build -buildvcs=false -trimpath \
       -ldflags "-s -w -X $v.Version=$APP_VERSION -X $v.Commit=$APP_COMMIT -X $v.BuildDate=$APP_BUILD_DATE" \
       -o /ovks-server ./cmd/ovks-server
+# what the programs need of an operating system: the public certificate authorities and a place for files
+RUN mkdir -p /root-fs/etc/ssl/certs /root-fs/licenses && install -d -m 1777 /root-fs/tmp \
+ && cp /etc/ssl/certs/ca-certificates.crt /root-fs/etc/ssl/certs/ \
+ && cp /usr/share/doc/ca-certificates/copyright /root-fs/licenses/ca-certificates
 
 # ---- cluster-autoscaler: `make build` writes this stage to dist/
 FROM ${AUTOSCALER_IMAGE} AS autoscaler-image
 FROM scratch AS autoscaler
 COPY --from=autoscaler-image /cluster-autoscaler /cluster-autoscaler
 
-# ---- runtime
-FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
+# ---- runtime: only static programs, without a shell or an operating system
+FROM scratch
 ARG APP_VERSION=0.0.0
 ARG APP_COMMIT=unknown
 ARG APP_BUILD_DATE=
@@ -38,7 +42,8 @@ LABEL name="ovirt-k8s-service" \
       org.opencontainers.image.revision="${APP_COMMIT}" \
       org.opencontainers.image.created="${APP_BUILD_DATE}" \
       org.opencontainers.image.source="https://github.com/Ride7Thus/ovirt-k8s-service" \
-      org.opencontainers.image.licenses="GPL-2.0-or-later AND Apache-2.0"
+      org.opencontainers.image.licenses="GPL-2.0-or-later AND Apache-2.0 AND MPL-2.0"
+COPY --from=build /root-fs /
 COPY LICENSE /licenses/LICENSE
 COPY internal/autoscaler/protos/LICENSE /licenses/cluster-autoscaler
 COPY --from=autoscaler /cluster-autoscaler /usr/libexec/ovirt-k8s-service/cluster-autoscaler
