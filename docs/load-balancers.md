@@ -1,8 +1,8 @@
 # Application load balancers
 
-**Not usable yet.** This needs ovirt-loadbalancing-provider, which has no release. The code follows a draft of its
-contract ([contracts/application-load-balancer.draft.yaml](../contracts/application-load-balancer.draft.yaml)) and is off
-as long as `[ALB] url` is empty.
+**Not usable yet.** This needs the application load balancers of
+[ovirt-loadbalancing-provider](https://github.com/Ride7Thus/ovirt-loadbalancing-provider), which do not exist so far. The
+code follows the draft of their contract and is off as long as `[ALB] url` is empty.
 
 With it, a `Gateway` of the class `ovirt-alb` in a cluster gets a load balancer of its own. It stands outside of the
 cluster, ends HTTPS and sends each request to the service the `HTTPRoute` objects name.

@@ -3,9 +3,8 @@ info:
   title: ovirt-loadbalancing-provider, as ovirt-k8s-service needs it
   version: 0.0.0-draft
   description: >-
-    A draft from the side of the client, until the service has contracts of its own: then they take the place of
-    this file. `/v2/lbaas` is the part of Octavia that ovirt-k8s-service uses, with the provider `envoy`; `/v1` is what
-    Octavia has nothing for.
+    A draft from the side of the client: the part of the Octavia API that ovirt-k8s-service uses, with the provider
+    `envoy`. `load-balancer-v2.yaml` of the service takes its place when it has application load balancers.
 security:
   - bearer: []
 paths:
@@ -207,103 +206,6 @@ paths:
       responses:
         '202': {description: Accepted}
         default: {$ref: '#/components/responses/Fault'}
-  /v1/load-balancers/{id}/routes:
-    parameters:
-      - {$ref: '#/components/parameters/id'}
-    get:
-      operationId: getRoutes
-      responses:
-        '200':
-          description: All routes of the load balancer. A new one has none
-          headers:
-            ETag: {required: true, schema: {type: string}}
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Routes'}
-        default: {$ref: '#/components/responses/Error'}
-    put:
-      operationId: putRoutes
-      description: All or nothing
-      parameters:
-        - {name: If-Match, in: header, required: true, schema: {type: string}}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/Routes'}
-      responses:
-        '200':
-          description: OK
-          headers:
-            ETag: {required: true, schema: {type: string}}
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Routes'}
-        '412': {$ref: '#/components/responses/Error'}
-        '428': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/load-balancers/{id}/status:
-    parameters:
-      - {$ref: '#/components/parameters/id'}
-    get:
-      operationId: getStatus
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Status'}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/certificates:
-    get:
-      operationId: listCertificates
-      parameters:
-        - {name: tags, in: query, schema: {type: string}}
-      responses:
-        '200':
-          description: Never with the private keys
-          content:
-            application/json:
-              schema: {type: array, items: {$ref: '#/components/schemas/Certificate'}}
-        default: {$ref: '#/components/responses/Error'}
-    post:
-      operationId: createCertificate
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/CertificateCreate'}
-      responses:
-        '201':
-          description: Created
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Certificate'}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/certificates/{id}:
-    parameters:
-      - {$ref: '#/components/parameters/id'}
-    put:
-      operationId: replaceCertificate
-      description: Under the same id; open connections go on
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/CertificateContent'}
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Certificate'}
-        default: {$ref: '#/components/responses/Error'}
-    delete:
-      operationId: deleteCertificate
-      responses:
-        '204': {description: Deleted}
-        '409': {$ref: '#/components/responses/Error'}
-        default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer, description: A token of the engine}
@@ -324,15 +226,6 @@ components:
                 required: [message]
                 properties:
                   message: {type: string}
-    Error:
-      description: An error
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [detail]
-            properties:
-              detail: {type: string}
   schemas:
     Tags: {type: array, items: {type: string}}
     Port: {type: integer, minimum: 1, maximum: 65535}
@@ -434,127 +327,3 @@ components:
         address: {type: string, format: ipv4}
         protocol_port: {$ref: '#/components/schemas/Port'}
         monitor_port: {type: integer, nullable: true}
-    Routes:
-      type: object
-      additionalProperties: false
-      required: [routes]
-      properties:
-        routes:
-          type: array
-          description: The first one that matches is taken
-          items: {$ref: '#/components/schemas/Route'}
-    Route:
-      type: object
-      additionalProperties: false
-      description: One of pools, redirect and respond
-      required: [name, ports, match]
-      properties:
-        name: {type: string}
-        ports: {type: array, minItems: 1, items: {$ref: '#/components/schemas/Port'}, description: Those of the listeners}
-        match:
-          type: object
-          additionalProperties: false
-          description: All of it has to match
-          properties:
-            hostnames: {type: array, items: {type: string}, description: 'One of them, `*.example.com` too. None: every name'}
-            path:
-              type: object
-              additionalProperties: false
-              required: [type, value]
-              properties:
-                type: {type: string, enum: [exact, prefix], description: 'A prefix is of whole parts: /a is one of /a/b, not of /ab'}
-                value: {type: string}
-            method: {type: string}
-            headers:
-              type: array
-              items:
-                type: object
-                additionalProperties: false
-                required: [name, value]
-                properties:
-                  name: {type: string}
-                  value: {type: string}
-        request_headers:
-          type: object
-          additionalProperties: false
-          properties:
-            set: {type: object, additionalProperties: {type: string}}
-            add: {type: object, additionalProperties: {type: string}}
-            remove: {type: array, items: {type: string}}
-        pools:
-          type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [pool_id, weight]
-            properties:
-              pool_id: {type: string, format: uuid}
-              weight: {type: integer, minimum: 0}
-        redirect:
-          type: object
-          additionalProperties: false
-          required: [status]
-          properties:
-            scheme: {type: string, enum: [http, https]}
-            hostname: {type: string}
-            port: {$ref: '#/components/schemas/Port'}
-            path: {type: string}
-            path_prefix: {type: string, description: In the place of the prefix that matched}
-            status: {type: integer, enum: [301, 302, 303, 307, 308]}
-        respond:
-          type: object
-          additionalProperties: false
-          required: [status]
-          properties:
-            status: {type: integer}
-    Status:
-      type: object
-      required: [ready, message, pools]
-      properties:
-        ready: {type: boolean, description: The last change works on all nodes of the load balancer}
-        message: {type: string, nullable: true, description: 'Why not, for the user'}
-        pools:
-          type: array
-          items:
-            type: object
-            required: [pool_id, members]
-            properties:
-              pool_id: {type: string, format: uuid}
-              members:
-                type: array
-                items:
-                  type: object
-                  required: [name, state, message]
-                  properties:
-                    name: {type: string}
-                    state:
-                      type: string
-                      enum: [healthy, unhealthy, draining, unknown]
-                      description: 'draining: it gets no new requests. unknown: no check has ended yet'
-                    message: {type: string, nullable: true}
-    CertificateContent:
-      type: object
-      additionalProperties: false
-      required: [certificate_chain, private_key]
-      properties:
-        certificate_chain: {type: string, description: 'PEM, its own certificate first'}
-        private_key: {type: string, description: PEM}
-    CertificateCreate:
-      type: object
-      additionalProperties: false
-      required: [name, tags, certificate_chain, private_key]
-      properties:
-        name: {type: string}
-        tags: {$ref: '#/components/schemas/Tags'}
-        certificate_chain: {type: string}
-        private_key: {type: string}
-    Certificate:
-      type: object
-      required: [id, name, tags, fingerprint, not_after, hostnames]
-      properties:
-        id: {type: string, format: uuid}
-        name: {type: string}
-        tags: {$ref: '#/components/schemas/Tags'}
-        fingerprint: {type: string, description: SHA-256 of its own certificate (DER) in lower case hex}
-        not_after: {type: string, format: date-time}
-        hostnames: {type: array, items: {type: string}}

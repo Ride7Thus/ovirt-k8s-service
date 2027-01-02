@@ -1,0 +1,440 @@
+# A draft: nothing of it is served yet. What is not in it is still to come: access logs, their destinations
+# and metrics.
+openapi: 3.0.3
+info:
+  title: ovirt-loadbalancing-provider API
+  version: 1.0.0-draft.1
+  license: {name: GPL-2.0-or-later, url: 'https://www.gnu.org/licenses/old-licenses/gpl-2.0.html'}
+  description: |
+    What the Octavia API has nothing for: the routes, the certificates, the settings and the nodes of
+    application load balancers. Load balancers, listeners, pools, members and health monitors are objects of
+    the Octavia API, `load-balancer-v2.yaml`, where `provider` is `envoy` for an application load balancer.
+    Errors are `{"detail": "..."}` here, and the ones of Octavia there.
+
+    ## The Octavia API for the provider `envoy`
+
+    | | What is different from `ovn` |
+    |---|---|
+    | load balancer | has `member_security_group_id`, see below. `GET` finds it by its `tags` as soon as the `POST` has answered. `vip_address` and `vip_port_id` are in the answer of the `POST` and never change: a floating IP can be attached at once. `provisioning_status` is `PENDING_CREATE` until the first node serves, then `ACTIVE` or `ERROR`; changes are taken while it is `PENDING_CREATE`. The network load balancer before the nodes is not in the list and cannot be changed |
+    | listener | `protocol` is `HTTP` or `TERMINATED_HTTPS`. `default_tls_container_ref` and `sni_container_refs` are ids of `/v1/certificates`. The certificate is chosen by the name the client asks for; the default one serves every other name. `default_pool_id` takes what no route matches; without it the answer is 404. `allowed_cidrs` are the addresses of clients that are let in, by the address OVN shows, which is the one of the client; empty or null: everybody. It can be deleted while routes name its port: they stay, and work again with the next listener on the port |
+    | pool | `protocol` is `HTTP`; `lb_algorithm` is `ROUND_ROBIN` or `LEAST_CONNECTIONS`. Deleting one a route refers to is 409. A `healthmonitor` may be given with the pool |
+    | health monitor | `type` is `TCP` or `HTTP`, with `url_path` and `expected_codes` |
+    | member | may have a `monitor_port`. `weight` is 0..256. `operating_status` is `ONLINE`, `ERROR` or `NO_MONITOR`; the reason is in `/v1/load-balancers/{id}/status` |
+    | `PUT` of all members | the ones that stay keep their connections. One that is left out gets no new requests; the ones it has go on until they end or `drain_seconds` is over |
+    | l7policies | 400, as with `ovn`: routes take their place |
+
+    These values are added to `load-balancer-v2.yaml` itself when they are served; there is no other file for
+    `envoy`.
+
+    Routes, status and settings answer from the `POST` of the load balancer on, whatever its
+    `provisioning_status`: a new one has no routes, and its status is not ready, with the reason.
+
+    ## The security group of the nodes
+
+    `member_security_group_id` is the security group its nodes reach the members from. It stays the same as
+    long as the load balancer lives, also when nodes are replaced, and is null in a network without port
+    security. Put it in `remote_group_id` of a rule to let the nodes in. When the load balancer is deleted,
+    the service deletes the rules of every group that refer to it, and then the group; a rule that is already
+    gone is not an error.
+servers:
+  - url: https://{engine}/ovirt-loadbalancing-api
+    variables:
+      engine: {default: localhost, description: 'The host of the engine, whose Apache is before the service'}
+security:
+  - bearer: []
+  - token: []
+tags:
+  - {name: load balancers}
+  - {name: certificates}
+paths:
+  /v1/load-balancers/{id}/routes:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    get:
+      tags: [load balancers]
+      operationId: getRoutes
+      responses:
+        '200':
+          description: All routes of the load balancer. A new one has none
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Routes'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [load balancers]
+      operationId: putRoutes
+      description: >-
+        Replaces all routes, or changes nothing: 400 names the route that is wrong. Every node changes from the old ones to
+        the new ones at once. Routes that are the same as before keep the ETag
+      parameters:
+        - {$ref: '#/components/parameters/ifMatch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Routes'}
+      responses:
+        '200':
+          description: The routes are saved. `status` tells when the nodes have them
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Routes'}
+        '412': {$ref: '#/components/responses/Changed'}
+        '428': {$ref: '#/components/responses/NoIfMatch'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/load-balancers/{id}/status:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    get:
+      tags: [load balancers]
+      operationId: getStatus
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Status'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/load-balancers/{id}/settings:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    get:
+      tags: [load balancers]
+      operationId: getSettings
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Settings'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      tags: [load balancers]
+      operationId: updateSettings
+      description: What is not given stays as it is
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SettingsUpdate'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Settings'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/load-balancers/{id}/nodes:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    get:
+      tags: [load balancers]
+      operationId: listNodes
+      description: The virtual machines with Envoy
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Node'}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/certificates:
+    get:
+      tags: [certificates]
+      operationId: listCertificates
+      parameters:
+        - {name: tags, in: query, schema: {type: string}, description: 'All of them, separated by commas'}
+      responses:
+        '200':
+          description: Without the private keys
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Certificate'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [certificates]
+      operationId: createCertificate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CertificateCreate'}
+      responses:
+        '201':
+          description: Created. A list finds it by its tags from now on
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Certificate'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/certificates/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    get:
+      tags: [certificates]
+      operationId: getCertificate
+      responses:
+        '200':
+          description: Without the private key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Certificate'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [certificates]
+      operationId: replaceCertificate
+      description: >-
+        New content under the same id, on all listeners that have it. Open connections go on with the old one, new ones get
+        the new one
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CertificateContent'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Certificate'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [certificates]
+      operationId: deleteCertificate
+      responses:
+        '204': {description: Deleted}
+        '409': {$ref: '#/components/responses/InUse'}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, description: A token of the engine}
+    token: {type: apiKey, in: header, name: X-Auth-Token, description: The same token}
+  parameters:
+    id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    ifMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: The ETag of the routes the new ones were made from. Without it the answer is 428
+      schema: {type: string}
+  headers:
+    ETag: {required: true, schema: {type: string}}
+  responses:
+    Error:
+      description: >-
+        400 for invalid input, 401 for a missing or invalid token, 403 for a user without the role, 404 for an unknown path or
+        object, 502 when the engine and 503 when OVN or the database does not answer, 500 for any other failure
+      content: &error
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Changed:
+      description: The routes are not the ones of If-Match any more; nothing is changed. Get them and try again
+      content: *error
+    NoIfMatch:
+      description: There is no If-Match
+      content: *error
+    InUse:
+      description: A listener has it
+      content: *error
+  schemas:
+    Error:
+      type: object
+      required: [detail]
+      properties:
+        detail: {type: string, description: 'What is wrong, for the user'}
+    Tags:
+      type: array
+      description: Each once. Without commas, which separate them in a search
+      items: {type: string, minLength: 1, maxLength: 1024, pattern: '^[^,]+$'}
+    Port: {type: integer, minimum: 1, maximum: 65535}
+    Routes:
+      type: object
+      additionalProperties: false
+      required: [routes]
+      properties:
+        routes:
+          type: array
+          maxItems: 1000
+          description: The first one that matches is taken. Nothing is sorted
+          items: {$ref: '#/components/schemas/Route'}
+    Route:
+      type: object
+      additionalProperties: false
+      description: Exactly one of pools, redirect and respond
+      required: [name, ports, match]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 255, description: Once in the load balancer. Errors and access logs have it}
+        ports:
+          type: array
+          minItems: 1
+          description: >-
+            The ports of the listeners it is for. A port may have no listener: the route waits for one, and the status is ready
+            all the same
+          items: {$ref: '#/components/schemas/Port'}
+        match: {$ref: '#/components/schemas/Match'}
+        request_headers: {$ref: '#/components/schemas/HeaderChanges'}
+        pools:
+          type: array
+          minItems: 1
+          description: >-
+            The share of each is its weight of the sum. With a sum of 0, and when the chosen pool has no member that works, the
+            answer is 503
+          items:
+            type: object
+            additionalProperties: false
+            required: [pool_id, weight]
+            properties:
+              pool_id: {type: string, format: uuid, description: A pool of this load balancer}
+              weight: {type: integer, minimum: 0, maximum: 1000000}
+        redirect: {$ref: '#/components/schemas/Redirect'}
+        respond:
+          type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: {type: integer, minimum: 200, maximum: 599}
+    Match:
+      type: object
+      additionalProperties: false
+      description: All of it has to match. An empty one matches every request
+      properties:
+        hostnames:
+          type: array
+          description: >-
+            One of them, without regard to the port and to capital letters. `*.example.com` is every name below example.com and not
+            example.com. None: every name
+          items: {type: string}
+        path:
+          type: object
+          additionalProperties: false
+          required: [type, value]
+          properties:
+            type: {type: string, enum: [exact, prefix], description: 'A prefix is of whole parts: /a is one of /a and /a/b, not of /ab'}
+            value: {type: string, pattern: '^/'}
+        method: {type: string, enum: [GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH]}
+        headers:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, value]
+            properties:
+              name: {type: string, description: Without regard to capital letters}
+              value: {type: string, description: All of it}
+    HeaderChanges:
+      type: object
+      additionalProperties: false
+      description: >-
+        Before the request goes to a member; removed first, then set, then added. X-Forwarded-For, -Proto and -Port are set by
+        the service and cannot be changed
+      properties:
+        set: {type: object, additionalProperties: {type: string}}
+        add: {type: object, additionalProperties: {type: string}}
+        remove: {type: array, items: {type: string}}
+    Redirect:
+      type: object
+      additionalProperties: false
+      description: What is not given stays as in the request. path and path_prefix exclude each other
+      required: [status]
+      properties:
+        scheme: {type: string, enum: [http, https]}
+        hostname: {type: string}
+        port:
+          allOf: [{$ref: '#/components/schemas/Port'}]
+          description: Without it, the one of scheme when that is given, else the one of the request
+        path: {type: string, pattern: '^/'}
+        path_prefix: {type: string, pattern: '^/', description: 'In the place of the prefix that matched, needs a path of the type prefix'}
+        status: {type: integer, enum: [301, 302, 303, 307, 308]}
+    Status:
+      type: object
+      required: [ready, message, pools]
+      properties:
+        ready:
+          type: boolean
+          description: >-
+            The last change of anything of the load balancer works on all its nodes. A node that is starting does not count, it
+            gets no connections before it has all of it
+        message: {type: string, nullable: true, description: 'Why it is not ready, for the user; never null when ready is false, also with the provisioning_status PENDING_CREATE or ERROR'}
+        pools:
+          type: array
+          items:
+            type: object
+            required: [pool_id, members]
+            properties:
+              pool_id: {type: string, format: uuid}
+              members: {type: array, items: {$ref: '#/components/schemas/MemberStatus'}}
+    MemberStatus:
+      type: object
+      required: [member_id, name, address, protocol_port, state, message]
+      properties:
+        member_id: {type: string, format: uuid}
+        name: {type: string}
+        address: {type: string}
+        protocol_port: {$ref: '#/components/schemas/Port'}
+        state:
+          type: string
+          enum: [healthy, unhealthy, draining, unknown]
+          description: >-
+            unhealthy: at least half of the nodes do not reach it. draining: it gets no new requests. unknown: there is no health
+            monitor, or no check has ended yet
+        message: {type: string, nullable: true, description: 'Why it is unhealthy, such as "connection refused" or "HTTP 503"'}
+    Settings:
+      type: object
+      required: [min_nodes, max_nodes, idle_timeout_seconds, request_timeout_seconds, drain_seconds, access_logs]
+      properties: &settings
+        min_nodes: {type: integer, minimum: 1, description: 'By default 2: a host that fails does not stop the load balancer'}
+        max_nodes: {type: integer, minimum: 1, description: The administrator sets a limit for it}
+        idle_timeout_seconds: {type: integer, minimum: 1, maximum: 86400, description: 'Without any traffic, also of a WebSocket; by default 300'}
+        request_timeout_seconds: {type: integer, minimum: 0, maximum: 86400, description: 'Until the answer of the member is complete; by default 60, 0: no limit'}
+        drain_seconds: {type: integer, minimum: 0, maximum: 3600, description: 'How long requests go on at a member or a node that leaves; by default 300'}
+        access_logs: {type: boolean, description: By default true}
+    SettingsUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties: *settings
+    Node:
+      type: object
+      required: [vm_id, name, address, state, message, image, up_to_date, connections, cpu_percent, memory_percent]
+      properties:
+        vm_id: {type: string, format: uuid}
+        name: {type: string}
+        address: {type: string, nullable: true}
+        state: {type: string, enum: [starting, serving, draining, failed]}
+        message: {type: string, nullable: true}
+        image: {type: string, description: The version of the image}
+        up_to_date: {type: boolean, description: It has the last configuration}
+        connections: {type: integer, nullable: true}
+        cpu_percent: {type: number, nullable: true}
+        memory_percent: {type: number, nullable: true}
+    CertificateContent:
+      type: object
+      additionalProperties: false
+      required: [certificate_chain, private_key]
+      properties: &content
+        certificate_chain: {type: string, maxLength: 65536, description: 'PEM, its own certificate first'}
+        private_key: {type: string, maxLength: 16384, description: 'PEM without a password, RSA or ECDSA. It is never given back'}
+    CertificateCreate:
+      type: object
+      additionalProperties: false
+      required: [name, certificate_chain, private_key]
+      properties:
+        <<: *content
+        name: {type: string, minLength: 1, maxLength: 255}
+        tags: {$ref: '#/components/schemas/Tags'}
+    Certificate:
+      type: object
+      required: [id, name, tags, fingerprint, not_before, not_after, hostnames, listener_ids]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        tags: {$ref: '#/components/schemas/Tags'}
+        fingerprint: {type: string, description: SHA-256 of its own certificate (DER) in lower case hex}
+        not_before: {type: string, format: date-time}
+        not_after: {type: string, format: date-time}
+        hostnames: {type: array, items: {type: string}}
+        listener_ids: {type: array, items: {type: string, format: uuid}, description: Where it is used}

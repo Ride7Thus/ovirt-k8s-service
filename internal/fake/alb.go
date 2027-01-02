@@ -53,27 +53,29 @@ func NewALB(t testing.TB, ovn *OVN) *ALB {
 			return http.StatusOK, object{name: append([]object{}, found...)}
 		}
 	}
-	a.start(t, "loadbalancing", api{contract: contracts.ApplicationLoadBalancer, signedIn: bearer, handlers: map[string]handler{
-		"listLoadBalancers":  func(r *request) (int, any) { return http.StatusOK, object{"loadbalancers": a.loadBalancers.filter(r)} },
-		"createLoadBalancer": a.createLoadBalancer,
-		"deleteLoadBalancer": a.deleteLoadBalancer,
-		"listListeners":      of("listeners", "loadbalancer_id", "loadbalancer_id", &a.listeners),
-		"createListener":     a.createListener,
-		"updateListener":     a.updateListener,
-		"deleteListener":     a.deleteListener,
-		"listPools":          of("pools", "loadbalancer_id", "loadbalancer_id", &a.pools),
-		"createPool":         a.createPool,
-		"deletePool":         a.deletePool,
-		"listMembers":        a.listMembers,
-		"replaceMembers":     a.replaceMembers,
-		"getRoutes":          a.getRoutes,
-		"putRoutes":          a.putRoutes,
-		"getStatus":          a.getStatus,
-		"listCertificates":   func(r *request) (int, any) { return http.StatusOK, a.certificates.filter(r) },
-		"createCertificate":  a.createCertificate,
-		"replaceCertificate": a.replaceCertificate,
-		"deleteCertificate":  a.deleteCertificate,
-	}})
+	a.start(t, "loadbalancing",
+		api{contract: contracts.ApplicationLoadBalancer, signedIn: bearer, handlers: map[string]handler{
+			"listLoadBalancers":  func(r *request) (int, any) { return http.StatusOK, object{"loadbalancers": a.loadBalancers.filter(r)} },
+			"createLoadBalancer": a.createLoadBalancer,
+			"deleteLoadBalancer": a.deleteLoadBalancer,
+			"listListeners":      of("listeners", "loadbalancer_id", "loadbalancer_id", &a.listeners),
+			"createListener":     a.createListener,
+			"updateListener":     a.updateListener,
+			"deleteListener":     a.deleteListener,
+			"listPools":          of("pools", "loadbalancer_id", "loadbalancer_id", &a.pools),
+			"createPool":         a.createPool,
+			"deletePool":         a.deletePool,
+			"listMembers":        a.listMembers,
+			"replaceMembers":     a.replaceMembers,
+		}}, api{contract: contracts.Balancing, signedIn: bearer, handlers: map[string]handler{
+			"getRoutes":          a.getRoutes,
+			"putRoutes":          a.putRoutes,
+			"getStatus":          a.getStatus,
+			"listCertificates":   func(r *request) (int, any) { return http.StatusOK, a.certificates.filter(r) },
+			"createCertificate":  a.createCertificate,
+			"replaceCertificate": a.replaceCertificate,
+			"deleteCertificate":  a.deleteCertificate,
+		}})
 	return a
 }
 
@@ -375,7 +377,10 @@ func (a *ALB) getStatus(r *request) (int, any) {
 		members := []object{}
 		for _, m := range a.members[p["id"].(string)] {
 			name := m["name"].(string)
-			o := object{"name": name, "state": "healthy", "message": nil}
+			o := object{
+				"member_id": uuid.NewSHA1(uuid.Nil, []byte(name)).String(), "name": name, "address": m["address"], "protocol_port": m["protocol_port"],
+				"state": "healthy", "message": nil,
+			}
 			if a.sick[name] {
 				o["state"], o["message"] = "unhealthy", "connection refused"
 			}
@@ -397,7 +402,9 @@ func (a *ALB) seal(c object, chain string) bool {
 		return false
 	}
 	sum := sha256.Sum256(block.Bytes)
-	c["fingerprint"], c["not_after"], c["hostnames"] = hex.EncodeToString(sum[:]), timestamp, []string{}
+	maps.Copy(c, object{
+		"fingerprint": hex.EncodeToString(sum[:]), "not_before": timestamp, "not_after": timestamp, "hostnames": []string{}, "listener_ids": []string{},
+	})
 	return true
 }
 

@@ -1,5 +1,5 @@
 // Package alb is the client of ovirt-loadbalancing-provider: the application load balancers of the clusters. It
-// follows contracts/application-load-balancer.draft.yaml, a draft until that service has contracts of its own.
+// follows contracts/olb-v1.yaml and, for the Octavia API, the draft contracts/application-load-balancer.draft.yaml.
 package alb
 
 import (
