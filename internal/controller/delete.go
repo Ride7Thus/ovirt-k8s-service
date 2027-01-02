@@ -170,31 +170,29 @@ const strayAfter = 2 * time.Minute
 // strayPorts deletes the ports of VMs of the cluster that are not in the engine any more. The engine
 // deletes a port with its VM, but not when the storage of the VM is destroyed. Such a port holds back the
 // deletion of its security groups; and the engine gives its MAC address to another VM, which then has no
-// network.
+// network. The port of a VM that is only stopped is down, too, and stays.
 func (p *pass) strayPorts(ctx context.Context) (string, error) {
-	groups := map[string]bool{}
-	for _, kind := range []string{store.ResourceNodesSecurityGroup, store.ResourceControlPlaneSecurityGroup} {
-		if r := p.resource(kind); r != nil && r.ExternalID != nil {
-			groups[*r.ExternalID] = true
-		}
-	}
-	if len(groups) == 0 {
-		return "", nil
-	}
-	ports, err := p.OVN.Ports(ctx, ovn.Filter{"device_owner": ovn.VMInterface})
+	ports, err := p.ports(ctx)
 	if err != nil {
 		return "", err
+	}
+	ports = slices.DeleteFunc(ports, func(port ovn.Port) bool { return port.Status != "DOWN" })
+	// all VMs are asked for only when those with the name of the cluster do not explain a port: there may be
+	// thousands, and a VM may have been renamed
+	for _, prefix := range []string{p.cluster.Name + "-", ""} {
+		if len(ports) == 0 {
+			return "", nil
+		}
+		nics, err := p.Engine.NICs(ctx, prefix)
+		if err != nil {
+			return "", err
+		}
+		ports = slices.DeleteFunc(ports, func(port ovn.Port) bool { return nics[port.DeviceID] != "" })
 	}
 	left := ""
 	for _, port := range ports {
 		id, err := uuid.Parse(port.ID)
-		if err != nil || port.Status != "DOWN" || !slices.ContainsFunc(port.SecurityGroups, func(g string) bool { return groups[g] }) {
-			continue
-		}
-		if _, err := p.Engine.VM(ctx, port.DeviceID); !clients.IsNotFound(err) {
-			if err != nil {
-				return "", err
-			}
+		if err != nil {
 			continue
 		}
 		left = "a port of a VM that is gone"
@@ -204,7 +202,7 @@ func (p *pass) strayPorts(ctx context.Context) (string, error) {
 		if err := p.OVN.DeletePort(ctx, port.ID); notFoundIsFine(err) != nil {
 			return "", err
 		}
-		p.log.WithField("port", port.ID).WithField("vm", port.DeviceID).Info("deleted the port of a VM that is gone")
+		p.log.WithField("port", port.ID).WithField("nic", port.DeviceID).Info("deleted the port of a VM that is gone")
 	}
 	return left, nil
 }

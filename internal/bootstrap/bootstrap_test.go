@@ -499,3 +499,55 @@ func TestSnapshot(t *testing.T) {
 		t.Errorf("no file: %v", err)
 	}
 }
+
+// Several control plane nodes have no data disk: one gets the data on its own, when the VMs of before are
+// gone, and the others join it.
+func TestSnapshotForSeveral(t *testing.T) {
+	t.Parallel()
+	w := start(t)
+	backup := &store.Backup{
+		ID: uuid.New(), ClusterID: w.cluster.ID, Status: openapi.BackupStatusAVAILABLE, Reason: openapi.BackupReasonUser, KubernetesVersion: "1.37",
+		Patch: "1.37.4", TemplateID: uuid.New(), DataBytes: new(int64(4)), SHA256: []byte{0xab, 1}, CreatedAt: time.Now(),
+	}
+	w.db.Insert(t, backup)
+	w.service.Backups = files{backup.ID: "data"}
+	w.cluster.ControlPlaneReplicas, w.cluster.RestoreID, w.cluster.Status = 3, &backup.ID, openapi.ClusterStatusUPDATING
+	w.db.Save(t, w.cluster)
+	old := &store.Node{
+		VMID: uuid.New(), ClusterID: w.cluster.ID, Name: "old", Role: openapi.NodeRoleControlPlane, BootstrapState: openapi.NodeBootstrapStateReady,
+		BootstrapKeyHash: []byte{1}, Superseded: true,
+	}
+	w.db.Insert(t, old)
+	_, vms := w.launch(t, "Prod-Master", 2, &store.Resource{})
+	first, second := vms[0], vms[1]
+	if _, err := w.ask(t, first); !waits(err) {
+		t.Fatalf("one with the old data is still there: %v", err)
+	}
+	if err := w.db.RemoveNode(t.Context(), old.VMID); err != nil {
+		t.Fatal(err)
+	}
+	config, err := w.ask(t, first)
+	if want := (openapi.DataSnapshot{ID: backup.ID, SizeBytes: 4, Sha256: "ab01"}); err != nil || config.Action != openapi.BootstrapActionRestore ||
+		config.DataDisk != nil || config.Snapshot == nil || *config.Snapshot != want || !strings.Contains(config.KubeadmConfig, "kind: InitConfiguration") {
+		t.Fatalf("%v %+v", err, config)
+	}
+	data, _, err := w.service.Snapshot(t.Context(), first, keyOf(first), w.tokens[first])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := io.ReadAll(data); err != nil || string(text) != "data" {
+		t.Errorf("%v %q", err, text)
+	}
+	if _, err := w.ask(t, second); !waits(err) {
+		t.Errorf("two clusters from one backup: %v", err)
+	}
+	w.apiSeen(t)
+	if err := w.service.Report(t.Context(), openapi.NodeReport{
+		VMID: first, BootstrapKey: keyOf(first).Reveal(), State: openapi.NodeReportStateSucceeded, Step: "joined",
+	}, w.tokens[first]); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.service.Snapshot(t.Context(), second, keyOf(second), w.tokens[second]); !forbidden(err) {
+		t.Errorf("another node gets the data: %v", err)
+	}
+}

@@ -65,6 +65,7 @@ const (
 	BootstrapActionInit             BootstrapAction = "init"
 	BootstrapActionJoin             BootstrapAction = "join"
 	BootstrapActionJoinControlPlane BootstrapAction = "join-control-plane"
+	BootstrapActionRestore          BootstrapAction = "restore"
 )
 
 // Valid indicates whether the value is a known member of the BootstrapAction enum.
@@ -75,6 +76,8 @@ func (e BootstrapAction) Valid() bool {
 	case BootstrapActionJoin:
 		return true
 	case BootstrapActionJoinControlPlane:
+		return true
+	case BootstrapActionRestore:
 		return true
 	default:
 		return false
@@ -246,6 +249,7 @@ const (
 	HealthIssueCodeControlPlaneUnhealthy  HealthIssueCode = "ControlPlaneUnhealthy"
 	HealthIssueCodeEtcdMemberUnhealthy    HealthIssueCode = "EtcdMemberUnhealthy"
 	HealthIssueCodeEtcdQuorumLost         HealthIssueCode = "EtcdQuorumLost"
+	HealthIssueCodeFloatingIPMissing      HealthIssueCode = "FloatingIPMissing"
 	HealthIssueCodeLoadBalancerError      HealthIssueCode = "LoadBalancerError"
 	HealthIssueCodeNodeBootstrapTimeout   HealthIssueCode = "NodeBootstrapTimeout"
 	HealthIssueCodeNodeIdentityRejected   HealthIssueCode = "NodeIdentityRejected"
@@ -267,6 +271,8 @@ func (e HealthIssueCode) Valid() bool {
 	case HealthIssueCodeEtcdMemberUnhealthy:
 		return true
 	case HealthIssueCodeEtcdQuorumLost:
+		return true
+	case HealthIssueCodeFloatingIPMissing:
 		return true
 	case HealthIssueCodeLoadBalancerError:
 		return true
@@ -339,6 +345,24 @@ func (e NodeRole) Valid() bool {
 	case NodeRoleControlPlane:
 		return true
 	case NodeRoleWorker:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeArchitecture.
+const (
+	NodeArchitectureAmd64 NodeArchitecture = "amd64"
+	NodeArchitectureArm64 NodeArchitecture = "arm64"
+)
+
+// Valid indicates whether the value is a known member of the NodeArchitecture enum.
+func (e NodeArchitecture) Valid() bool {
+	switch e {
+	case NodeArchitectureAmd64:
+		return true
+	case NodeArchitectureArm64:
 		return true
 	default:
 		return false
@@ -518,7 +542,11 @@ type BackupStatus string
 
 // BootstrapConfig defines model for BootstrapConfig.
 type BootstrapConfig struct {
+	// Action `restore` is `init` with the data of `snapshot`
 	Action BootstrapAction `json:"action"`
+
+	// ClusterID A control plane node connects to the service with it, which reaches the API of the cluster this way
+	ClusterID openapi_types.UUID `json:"cluster_id"`
 
 	// DataDisk A disk of the VM to mount before kubeadm runs. The data on it is of the cluster, not of the VM.
 	DataDisk *DataDisk       `json:"data_disk,omitempty"`
@@ -536,9 +564,12 @@ type BootstrapConfig struct {
 
 	// ProviderID ovirt://<VM id>, the providerID of the kubelet
 	ProviderID string `json:"provider_id"`
+
+	// Snapshot What the data of etcd is made from, once. A disk that has it already is used as it is. It is in `data_disk`, or beside it for a control plane of several nodes, whose data is on the disks of the VMs.
+	Snapshot *DataSnapshot `json:"snapshot,omitempty"`
 }
 
-// BootstrapAction defines model for BootstrapConfig.action.
+// BootstrapAction `restore` is `init` with the data of `snapshot`
 type BootstrapAction string
 
 // BootstrapFile defines model for BootstrapFile.
@@ -574,6 +605,9 @@ type Cluster struct {
 	Endpoint *string            `json:"endpoint"`
 	Health   ClusterHealth      `json:"health"`
 	ID       openapi_types.UUID `json:"id"`
+
+	// InternalEndpoint The Kubernetes API by name for the VMs in the network of its load balancer, e.g. https://prod-api.ovks.internal:6443. null when that network had no DNS as the cluster was created
+	InternalEndpoint *string `json:"internal_endpoint"`
 
 	// KubernetesVersion A minor version of Kubernetes
 	//
@@ -687,12 +721,15 @@ type ClusterNetworkCreate struct {
 
 // ClusterResources The objects of the cluster in the other services; null until they are created
 type ClusterResources struct {
-	AutoscalingGroupID *string `json:"autoscaling_group_id"`
+	AutoscalingGroupID   *string `json:"autoscaling_group_id"`
+	AutoscalingGroupName *string `json:"autoscaling_group_name"`
 
 	// DataDiskID The disk of the engine with all data of the cluster (etcd); it outlives the control plane VM
-	DataDiskID     *string `json:"data_disk_id"`
-	FloatingIPID   *string `json:"floating_ip_id"`
-	LoadBalancerID *string `json:"load_balancer_id"`
+	DataDiskID       *string `json:"data_disk_id"`
+	DataDiskName     *string `json:"data_disk_name"`
+	FloatingIPID     *string `json:"floating_ip_id"`
+	LoadBalancerID   *string `json:"load_balancer_id"`
+	LoadBalancerName *string `json:"load_balancer_name"`
 }
 
 // ClusterRestore defines model for ClusterRestore.
@@ -793,11 +830,11 @@ type DataDisk struct {
 	// Example: /var/lib/etcd
 	Path string `json:"path"`
 
-	// Snapshot What the data on the disk is made from, once. A disk that has it already is used as it is.
+	// Snapshot What the data of etcd is made from, once. A disk that has it already is used as it is. It is in `data_disk`, or beside it for a control plane of several nodes, whose data is on the disks of the VMs.
 	Snapshot *DataSnapshot `json:"snapshot,omitempty"`
 }
 
-// DataSnapshot What the data on the disk is made from, once. A disk that has it already is used as it is.
+// DataSnapshot What the data of etcd is made from, once. A disk that has it already is used as it is. It is in `data_disk`, or beside it for a control plane of several nodes, whose data is on the disks of the VMs.
 type DataSnapshot struct {
 	ID openapi_types.UUID `json:"id"`
 
@@ -831,12 +868,13 @@ type Error struct {
 
 // Event defines model for Event.
 type Event struct {
-	Message    string    `json:"message"`
-	Reason     string    `json:"reason"`
-	ResourceID *string   `json:"resource_id"`
-	Time       time.Time `json:"time"`
-	Type       EventType `json:"type"`
-	User       *string   `json:"user"`
+	ClusterID  openapi_types.UUID `json:"cluster_id"`
+	Message    string             `json:"message"`
+	Reason     string             `json:"reason"`
+	ResourceID *string            `json:"resource_id"`
+	Time       time.Time          `json:"time"`
+	Type       EventType          `json:"type"`
+	User       *string            `json:"user"`
 }
 
 // EventType defines model for Event.type.
@@ -903,7 +941,7 @@ type KubernetesVersion struct {
 	// Example: debian-13
 	DefaultOs NodeOs `json:"default_os"`
 
-	// Images One of each operating system
+	// Images One of each operating system and architecture, the two together tell them apart
 	Images []NodeImage `json:"images"`
 
 	// Patch A release of Kubernetes
@@ -992,16 +1030,20 @@ type NodeBootstrapState string
 // NodeRole defines model for Node.role.
 type NodeRole string
 
+// NodeArchitecture The processors of the nodes, named as in the label `kubernetes.io/arch`. This version of the service has only images for `amd64`.
+type NodeArchitecture string
+
 // NodeGroup defines model for NodeGroup.
 type NodeGroup struct {
 	// Autoscaling `desired_size` follows the pods
-	Autoscaling        bool               `json:"autoscaling"`
-	AutoscalingGroupID *string            `json:"autoscaling_group_id"`
-	ClusterID          openapi_types.UUID `json:"cluster_id"`
-	CPU                int32              `json:"cpu"`
-	CreatedAt          time.Time          `json:"created_at"`
-	DiskSizeGb         int32              `json:"disk_size_gb"`
-	ID                 openapi_types.UUID `json:"id"`
+	Autoscaling          bool               `json:"autoscaling"`
+	AutoscalingGroupID   *string            `json:"autoscaling_group_id"`
+	AutoscalingGroupName *string            `json:"autoscaling_group_name"`
+	ClusterID            openapi_types.UUID `json:"cluster_id"`
+	CPU                  int32              `json:"cpu"`
+	CreatedAt            time.Time          `json:"created_at"`
+	DiskSizeGb           int32              `json:"disk_size_gb"`
+	ID                   openapi_types.UUID `json:"id"`
 
 	// KubernetesVersion A minor version of Kubernetes
 	//
@@ -1098,6 +1140,9 @@ type NodeGroupUpdate struct {
 
 // NodeImage defines model for NodeImage.
 type NodeImage struct {
+	// Architecture The processors of the nodes, named as in the label `kubernetes.io/arch`. This version of the service has only images for `amd64`.
+	Architecture NodeArchitecture `json:"architecture"`
+
 	// Os The operating system of the nodes
 	//
 	// Example: debian-13
@@ -1304,6 +1349,11 @@ type ListEventsParams struct {
 	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// ListAllEventsParams defines parameters for ListAllEvents.
+type ListAllEventsParams struct {
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // DeleteNodeGroupParams defines parameters for DeleteNodeGroup.
 type DeleteNodeGroupParams struct {
 	// Force Delete the VMs at once, without draining the nodes
@@ -1441,6 +1491,9 @@ type ServerInterface interface {
 	// UpgradeCluster Upgrade the control plane of a cluster
 	// (POST /v1/clusters/{cluster_id}/upgrade)
 	UpgradeCluster(w http.ResponseWriter, r *http.Request, clusterID ClusterID)
+	// ListAllEvents The events of all clusters, the newest first
+	// (GET /v1/events)
+	ListAllEvents(w http.ResponseWriter, r *http.Request, params ListAllEventsParams)
 	// GetInfo The service and the services it depends on
 	// (GET /v1/info)
 	GetInfo(w http.ResponseWriter, r *http.Request)
@@ -2199,6 +2252,39 @@ func (siw *ServerInterfaceWrapper) UpgradeCluster(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// ListAllEvents operation middleware
+func (siw *ServerInterfaceWrapper) ListAllEvents(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAllEventsParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAllEvents(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetInfo operation middleware
 func (siw *ServerInterfaceWrapper) GetInfo(w http.ResponseWriter, r *http.Request) {
 
@@ -2665,6 +2751,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/restore", wrapper.RestoreCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/nodes", wrapper.ListNodes)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/events", wrapper.ListEvents)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/events", wrapper.ListAllEvents)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/clusters/{cluster_id}/node-groups", wrapper.ListNodeGroups)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/clusters/{cluster_id}/node-groups", wrapper.CreateNodeGroup)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/node-groups/{node_group_id}", wrapper.DeleteNodeGroup)
@@ -5398,6 +5485,87 @@ func (response UpgradeClusterdefaultJSONResponse) VisitUpgradeClusterResponse(w 
 	return err
 }
 
+type ListAllEventsRequestObject struct {
+	Params ListAllEventsParams
+}
+
+type ListAllEventsResponseObject interface {
+	VisitListAllEventsResponse(w http.ResponseWriter) error
+}
+
+type ListAllEvents200JSONResponse []Event
+
+func (response ListAllEvents200JSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllEvents401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListAllEvents401JSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllEvents403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ListAllEvents403JSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllEvents422JSONResponse struct{ InvalidJSONResponse }
+
+func (response ListAllEvents422JSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InvalidJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllEventsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListAllEventsdefaultJSONResponse) VisitListAllEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetInfoRequestObject struct {
 }
 
@@ -6761,6 +6929,9 @@ type StrictServerInterface interface {
 	// UpgradeCluster Upgrade the control plane of a cluster
 	// (POST /v1/clusters/{cluster_id}/upgrade)
 	UpgradeCluster(ctx context.Context, request UpgradeClusterRequestObject) (UpgradeClusterResponseObject, error)
+	// ListAllEvents The events of all clusters, the newest first
+	// (GET /v1/events)
+	ListAllEvents(ctx context.Context, request ListAllEventsRequestObject) (ListAllEventsResponseObject, error)
 	// GetInfo The service and the services it depends on
 	// (GET /v1/info)
 	GetInfo(ctx context.Context, request GetInfoRequestObject) (GetInfoResponseObject, error)
@@ -7595,6 +7766,32 @@ func (sh *strictHandler) UpgradeCluster(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpgradeClusterResponseObject); ok {
 		if err := validResponse.VisitUpgradeClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListAllEvents operation middleware
+func (sh *strictHandler) ListAllEvents(w http.ResponseWriter, r *http.Request, params ListAllEventsParams) {
+	var request ListAllEventsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAllEvents(ctx, request.(ListAllEventsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAllEvents")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAllEventsResponseObject); ok {
+		if err := validResponse.VisitListAllEventsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

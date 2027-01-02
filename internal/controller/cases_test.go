@@ -52,7 +52,7 @@ func TestCreate(t *testing.T) {
 		w.expect(t, id, secured)
 
 		want := []string{
-			"createToken", "createLoadBalancer", "createFloatingIp", "create_launch_template", "create_group",
+			"createToken", "createLoadBalancer", "createFloatingIp", "updateNetwork", "create_launch_template", "create_group",
 			"create_notification_target", "create_lifecycle_hook", "create_lifecycle_hook", "attach_load_balancer", "update_group",
 			"complete_instance_lifecycle_action",
 		}
@@ -197,7 +197,7 @@ func TestSettingsForNewNodes(t *testing.T) {
 	if err := json.Unmarshal([]byte(cloud.Files[0].Content), &pointer); err != nil {
 		t.Fatal(err)
 	}
-	if pointer["server"] != w.settings.API.PublicURL || pointer["vm_id"] != "{{ vm_id }}" || pointer["instance_token"] != "{{ instance_token }}" ||
+	if pointer["server"] != "https://service.ovks.internal:9443" || pointer["address"] != "10.0.0.250:9443" || pointer["vm_id"] != "{{ vm_id }}" || pointer["instance_token"] != "{{ instance_token }}" ||
 		cloud.Files[0].Permissions != "0600" || cloud.Files[0].Path != "/etc/ovirt-k8s-service/node.json" {
 		t.Errorf("%v %+v", pointer, cloud.Files[0])
 	}
@@ -233,6 +233,37 @@ func TestSettingsForNewNodes(t *testing.T) {
 	}
 }
 
+// The service moved to another host: ovirt-autoscaling gets the address, also when no group is made. The
+// target of another ovirt-k8s-service stays as it is.
+func TestOtherAddress(t *testing.T) {
+	t.Parallel()
+	w := start(t)
+	address := "https://other.test/ovirt-k8s-service-api/hooks/v1/autoscaling"
+	other, err := w.groups.CreateNotificationTarget(t.Context(), autoscaling.NotificationTargetCreate{Name: targetName + "-0a1b2c3d", Type: "webhook", URL: &address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := w.cluster(t, "prod")
+	w.drive(t, id, openapi.ClusterStatusACTIVE)
+	w.settings.API.PublicURL = "https://moved.test/ovirt-k8s-service-api"
+	if err := w.pass(t, w.controller(t), id); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := w.groups.NotificationTargets(t.Context())
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("%v %+v", err, targets)
+	}
+	for _, target := range targets {
+		want := w.settings.API.PublicURL + "/hooks/v1/autoscaling"
+		if target.ID == other.ID {
+			want = address
+		}
+		if text(target.URL) != want {
+			t.Errorf("%s: %s, not %s", target.Name, text(target.URL), want)
+		}
+	}
+}
+
 // Whatever there is of a cluster, nothing is left of it.
 func TestDeleteFromAnyState(t *testing.T) {
 	t.Parallel()
@@ -263,7 +294,8 @@ func TestDeleteFromAnyState(t *testing.T) {
 			fail = w.autoscaling.Fail
 		}
 		if operation == "create_notification_target" {
-			operation = "update_notification_target" // it is there from the clusters before
+			// it is there from the clusters before, and not right any more
+			operation, w.settings.Autoscaling.NotificationCAFile = "update_notification_target", "/other/ca.pem"
 		}
 		fail(operation, fake.Status(http.StatusUnprocessableEntity))
 		w.drive(t, id, openapi.ClusterStatusFAILED)
@@ -485,16 +517,20 @@ func TestHealth(t *testing.T) {
 	id := w.cluster(t, "prod")
 	w.drive(t, id, openapi.ClusterStatusACTIVE)
 	api, c := w.api(*w.row(t, id).Endpoint), w.controller(t)
-	for _, down := range []bool{true, false} {
+	for _, step := range []struct {
+		down, issue bool
+		after       time.Duration
+	}{{true, false, 0}, {false, false, 0}, {true, false, blip}, {true, true, 2 * blip}, {false, false, 2 * blip}} {
 		w.mu.Lock()
-		api.down = down
+		api.down = step.down
 		w.mu.Unlock()
+		c.now = func() time.Time { return time.Now().Add(step.after) }
 		if err := w.pass(t, c, id); err != nil {
 			t.Error(err)
 		}
 		row := w.row(t, id)
-		if (len(row.Issues) == 1 && row.Issues[0].Code == openapi.HealthIssueCodeAPIUnreachable) != down || row.Status != openapi.ClusterStatusACTIVE {
-			t.Errorf("down %t: %s %+v", down, row.Status, row.Issues)
+		if (len(row.Issues) == 1 && row.Issues[0].Code == openapi.HealthIssueCodeAPIUnreachable) != step.issue || row.Status != openapi.ClusterStatusACTIVE {
+			t.Errorf("%+v: %s %+v", step, row.Status, row.Issues)
 		}
 	}
 }

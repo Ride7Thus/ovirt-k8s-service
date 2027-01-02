@@ -73,6 +73,15 @@ type Network struct {
 	PortSecurity bool `json:"port_security_enabled"`
 	// Physical is "" for a network of its own. The floating IPs of such a network do not answer.
 	Physical string `json:"provider:physical_network"`
+	// ServiceProxy: the hosts pass connections to ServiceIP and ServicePort on to this service. nil: the
+	// provider is too old for it
+	ServiceProxy *bool `json:"ovn_service_proxy_enabled"`
+	// ServiceIP is "" without an IPv4 subnet, and while ServiceProxy is off
+	ServiceIP   string `json:"ovn_service_proxy_ip"`
+	ServicePort int    `json:"ovn_service_proxy_port"`
+	// Domain has the names of the ports in the DNS of OVN, with a period at the end; "": it has none. nil: the
+	// provider does not serve them
+	Domain *string `json:"dns_domain"`
 }
 
 // Subnet is a subnet of a network.
@@ -90,6 +99,8 @@ type Port struct {
 	NetworkID   string `json:"network_id"`
 	DeviceID    string `json:"device_id"`
 	DeviceOwner string `json:"device_owner"`
+	// Name is the one in the DNS of OVN; nil as Network.Domain
+	Name *string `json:"dns_name"`
 	// Status is DOWN while no running VM has it
 	Status         string   `json:"status"`
 	SecurityGroups []string `json:"security_groups"`

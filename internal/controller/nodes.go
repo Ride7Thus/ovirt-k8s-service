@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/addons"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/autoscaling"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/store"
@@ -22,6 +24,9 @@ import (
 
 // silence is when a VM should have asked for its configuration.
 const silence = 10 * time.Minute
+
+// blip is how long the API of a cluster may not answer before it is a problem: a network loses packets.
+const blip = 30 * time.Second
 
 // instances are the VMs of the control plane, by their id.
 func (p *pass) instances(ctx context.Context) (map[uuid.UUID]autoscaling.Instance, error) {
@@ -67,6 +72,59 @@ func (p *pass) complete(ctx context.Context, vm uuid.UUID, result autoscaling.In
 	return notFoundIsFine(err)
 }
 
+// notStarted is how long a new VM may be down before that is told: the engine needs a moment for each.
+const notStarted = time.Minute
+
+// unstarted tells why a new VM does not start, "" when all do. ovirt-autoscaling tries it for some
+// minutes and then makes another VM, which has the same fate on a cluster without room.
+func (p *pass) unstarted(ctx context.Context, instances map[uuid.UUID]autoscaling.Instance) string {
+	for id, vm := range instances {
+		if !in(vm, autoscaling.InstanceLifecycleStatePending) {
+			continue
+		}
+		p.busy = true
+		since := uuid.NewSHA1(id, []byte("down"))
+		machine, err := p.Engine.VM(ctx, id.String())
+		if err != nil || machine.Status != "down" {
+			p.ages.drop(since)
+			continue
+		}
+		if p.ages.of(since, p.now()) < notStarted {
+			continue
+		}
+		// only to tell it: the pass goes on without an answer
+		if reason, err := p.Engine.WhyNotRunning(ctx, machine.Name); err == nil && reason != "" {
+			return "The engine does not start " + machine.Name + ": " + reason
+		}
+	}
+	return ""
+}
+
+// fell gives up a new VM that went down, with its host or by hand, and returns its name, "" when it did
+// not. ovirt-autoscaling looks at the health of a VM once it is in service: it would wait for the whole
+// timeout of the hook for one that nobody starts again.
+func (p *pass) fell(ctx context.Context, vm autoscaling.Instance) (string, error) {
+	machine, err := p.Engine.VM(ctx, vm.InstanceID.String())
+	if err != nil || machine.Status != "down" {
+		// without an answer it has the time of the hook
+		return "", nil //nolint:nilerr // see above
+	}
+	id := vm.InstanceID.String()
+	_, err = p.Autoscaling.CompleteLifecycleAction(ctx, vm.InstanceID, hookLaunching, autoscaling.InstanceLifecycleActionResultResultABANDON)
+	if clients.IsNotFound(err) {
+		// that was the pass before
+		return machine.Name, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	p.log.WithField("vm", id).Warn("a new VM went down before it was a node")
+	return machine.Name, p.Store.AddEvent(ctx, store.Event{
+		ClusterID: p.cluster.ID, Type: openapi.EventTypeWarning, Reason: "NodeDown", ResourceID: &id,
+		Message: machine.Name + " is replaced: its VM went down before it was a node",
+	})
+}
+
 // controlPlaneInit waits for the node that starts the cluster. Its API cannot be reached before the
 // VM is in service, so here the report of the node counts.
 func (p *pass) controlPlaneInit(ctx context.Context) error {
@@ -89,11 +147,28 @@ func (p *pass) controlPlaneInit(ctx context.Context) error {
 			first = &nodes[i]
 		}
 	}
-	if first == nil {
-		return p.nobody(ctx, instances)
+	for _, vm := range instances {
+		if !waiting(vm) {
+			continue
+		}
+		if name, err := p.fell(ctx, vm); err != nil {
+			return err
+		} else if name != "" {
+			return waitFor("The VM %s went down while it started; another one takes its place", name)
+		}
 	}
-	vm, there := instances[first.VMID]
+	vm, there := autoscaling.Instance{}, false
+	if first != nil {
+		vm, there = instances[first.VMID]
+	}
+	if !there {
+		if reason := p.unstarted(ctx, instances); reason != "" {
+			return waitFor("%s", reason)
+		}
+	}
 	switch {
+	case first == nil:
+		return p.nobody(ctx, instances)
 	case !there:
 		return p.noVM(ctx, instances, "The VM of "+first.Name+" was deleted; another one takes its place")
 	case leaving(vm):
@@ -192,7 +267,7 @@ func (p *pass) nobody(ctx context.Context, instances map[uuid.UUID]autoscaling.I
 			name = machine.Name
 		}
 		reason := fmt.Sprintf("The VM %s runs for more than %d minutes and has not asked for its configuration. "+
-			"The network of the nodes must let them reach %s", name, int(silence.Minutes()), p.Settings.API.PublicURL)
+			"%s", name, int(silence.Minutes()), proxyHint)
 		if p.ages.of(uuid.NewSHA1(vm.InstanceID, []byte("silent")), p.now()) == 0 {
 			if err := p.Store.AddEvent(ctx, store.Event{
 				ClusterID: p.cluster.ID, Type: openapi.EventTypeWarning, Reason: "NodeSilent", ResourceID: &id, Message: reason,
@@ -217,7 +292,7 @@ func (p *pass) connect(ctx context.Context) (Kubernetes, error) {
 }
 
 func (p *pass) unreachable(err error) error {
-	return &waitError{"The API of the cluster does not answer at " + *p.cluster.Endpoint, err}
+	return &waitError{silent(err), err}
 }
 
 func (p *pass) apiAvailable(ctx context.Context) error {
@@ -250,7 +325,19 @@ func (p *pass) controlPlaneJoin(ctx context.Context) error {
 	if p.cluster.ControlPlaneReplicas == 1 {
 		return errSkip
 	}
-	return p.allReady(ctx)
+	api, err := p.connect(ctx)
+	if err != nil {
+		return err
+	}
+	seen, err := api.Nodes(ctx)
+	if err != nil {
+		return p.unreachable(err)
+	}
+	_, waits, err := p.lookAtControlPlane(ctx, api, seen)
+	if err == nil && waits != "" {
+		err = waitFor("%s", waits)
+	}
+	return err
 }
 
 func (p *pass) ready(ctx context.Context) error {
@@ -354,6 +441,43 @@ func (p *pass) observe(ctx context.Context, api Kubernetes, seen []kube.Node, no
 	return ready, nil
 }
 
+// entry tells when the users cannot reach the cluster: the service itself does not use the floating IP, so
+// nothing else would show that it is gone.
+func (p *pass) entry(ctx context.Context) ([]openapi.HealthIssue, error) {
+	if r := p.resource(store.ResourceFloatingIP); r == nil || r.ExternalID == nil || p.cluster.Endpoint == nil {
+		return nil, nil
+	}
+	endpoint, err := url.Parse(*p.cluster.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	addresses, err := p.OVN.FloatingIPs(ctx, ovn.Filter{"floating_network_id": p.cluster.ExternalNetworkID.String()})
+	if err != nil {
+		// what was wrong is not over because nobody can look
+		return slices.DeleteFunc(slices.Clone(p.cluster.Issues), func(i openapi.HealthIssue) bool {
+			return i.Code != openapi.HealthIssueCodeFloatingIPMissing
+		}), err
+	}
+	// the certificate of the API is for this address only
+	i := slices.IndexFunc(addresses, func(f ovn.FloatingIP) bool {
+		return f.Address == endpoint.Hostname() && (f.Description == p.marker() || p.known(store.ResourceFloatingIP, f.ID))
+	})
+	balancer, problem := p.name("api"), ""
+	switch {
+	case i < 0:
+		problem = fmt.Sprintf("is gone. Create it again with the same address, for the port of the load balancer %s and with the description %q",
+			balancer, p.marker())
+	case addresses[i].PortID == "":
+		problem = "leads nowhere. Associate it with the port of the load balancer " + balancer
+	default:
+		return nil, nil
+	}
+	return []openapi.HealthIssue{{
+		Code: openapi.HealthIssueCodeFloatingIPMissing, ResourceIds: []string{},
+		Message: fmt.Sprintf("The cluster works, but its users cannot reach it: the floating IP %s %s", endpoint.Hostname(), problem),
+	}}, nil
+}
+
 func leaving(i autoscaling.Instance) bool {
 	return i.LifecycleState != nil && strings.HasPrefix(string(*i.LifecycleState), "Terminating")
 }
@@ -378,9 +502,17 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 		api = nil
 		p.log.WithError(failed).Debug("the API of the cluster does not answer")
 	}
-	if failed != nil && (p.cluster.Status != openapi.ClusterStatusUPDATING || p.overdue()) {
+	quiet := uuid.NewSHA1(p.cluster.ID, []byte("api"))
+	reported := slices.ContainsFunc(p.cluster.Issues, func(i openapi.HealthIssue) bool { return i.Code == openapi.HealthIssueCodeAPIUnreachable })
+	switch {
+	case failed == nil:
+		p.ages.drop(quiet)
+	case p.ages.of(quiet, p.now()) < blip && !reported:
+		// asked again soon
+		p.busy = true
+	case p.cluster.Status != openapi.ClusterStatusUPDATING || p.overdue():
 		issues = append(issues, openapi.HealthIssue{
-			Code: openapi.HealthIssueCodeAPIUnreachable, Message: "The API of the cluster does not answer at " + *p.cluster.Endpoint,
+			Code: openapi.HealthIssueCodeAPIUnreachable, Message: silent(failed),
 			ResourceIds: []string{},
 		})
 	}
@@ -394,9 +526,15 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 			Code: openapi.HealthIssueCodeBackupFailed, Message: "The cluster is not backed up: " + *backup.StatusReason, ResourceIds: []string{},
 		})
 	}
+	entry, lookup := p.entry(ctx)
+	issues = append(issues, entry...)
 	_, strays := p.strayPorts(ctx)
 	leaves, waits, err := p.lookAtControlPlane(ctx, api, seen)
-	errs := []error{strays, err}
+	errs := []error{lookup, strays, err, p.nameNodes(ctx)}
+	if err != nil {
+		// an upgrade does not go on without knowing how the control plane is
+		waits = cmp(waits, describe(err))
+	}
 	issues = append(issues, leaves...)
 	if !slices.EqualFunc(issues, p.cluster.Issues, func(a, b openapi.HealthIssue) bool { return a.Code == b.Code && a.Message == b.Message }) {
 		if err := p.Store.SetClusterIssues(ctx, p.cluster, issues); err != nil {
@@ -429,7 +567,7 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 		if moved {
 			p.log.Info("CoreDNS moves from the control plane to the workers")
 		}
-		errs = append(errs, err, p.driver(ctx, api))
+		errs = append(errs, err, p.driver(ctx, api), p.answerNames(ctx, api))
 	}
 	more, err := p.volumes().Sweep(ctx, p.cluster.ID)
 	p.busy = p.busy || more
@@ -463,6 +601,20 @@ func (p *pass) lookAtControlPlane(ctx context.Context, api Kubernetes, seen []ku
 		if _, err := p.observe(ctx, api, seen, nodes, instances); err != nil {
 			return nil, "", err
 		}
+	}
+	if p.startsOver() {
+		waits, err := p.startOver(ctx, api, seen, nodes, instances)
+		if err != nil {
+			return nil, waits, err
+		}
+		issue, err := p.controlPlaneIssue(ctx, waits)
+		if issue != nil {
+			return []openapi.HealthIssue{*issue}, waits, err
+		}
+		return nil, waits, err
+	}
+	if p.cluster.ControlPlaneReplicas > 1 {
+		return p.several(ctx, api, seen, nodes, instances)
 	}
 	if p.movable() {
 		waits, err := p.replace(ctx, instances)

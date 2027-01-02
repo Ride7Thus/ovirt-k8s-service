@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -95,6 +96,8 @@ type server struct {
 	faults map[string][]Fault
 	calls  []Call
 	quit   chan struct{}
+	// older is a service from before the contract: its answers lack properties
+	older atomic.Bool
 }
 
 // api is a contract and what is behind it.
@@ -352,7 +355,7 @@ func (s *server) write(w http.ResponseWriter, input *openapi3filter.RequestValid
 		RequestValidationInput: input, Status: status, Header: w.Header(), Options: input.Options,
 	}
 	output.SetBodyBytes(body)
-	if _, html := answer.(page); html || len(body) == 0 {
+	if _, html := answer.(page); html || len(body) == 0 || s.older.Load() {
 		// an error of the engine may have none, or a page
 		output.Options = &openapi3filter.Options{ExcludeResponseBody: true, IncludeResponseStatus: true}
 	}

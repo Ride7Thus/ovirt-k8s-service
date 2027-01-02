@@ -18,6 +18,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/etcd"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/metrics"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/pki"
@@ -44,13 +45,22 @@ type Kubernetes interface {
 	DNSReady(ctx context.Context) (bool, error)
 	// MoveDNS moves CoreDNS from the control plane to workers, if it is time to
 	MoveDNS(ctx context.Context, nodes []kube.Node) (bool, error)
+	// SetNames tells CoreDNS the domains of OVN, and whether that is new to it
+	SetNames(ctx context.Context, domains []string) (bool, error)
 	RevokeToken(ctx context.Context, vm uuid.UUID) error
 	SetNode(ctx context.Context, node kube.Node, want kube.NodeSettings) error
 	// Drain takes one step at emptying a node and returns the pods that are left
 	Drain(ctx context.Context, node kube.Node) ([]string, error)
 	DeleteNode(ctx context.Context, name string) error
+	// EtcdMembers returns the members of etcd, one for each control plane node
+	EtcdMembers(ctx context.Context) ([]etcd.Member, error)
+	RemoveEtcdMember(ctx context.Context, member etcd.Member) error
+	// SetVersion gives the next control plane nodes their version of Kubernetes
+	SetVersion(ctx context.Context, version string) error
 	// RemoveDeadNode does so once the volumes of a node without its VM are free, and tells whether it has
 	RemoveDeadNode(ctx context.Context, name string) (bool, error)
+	// ForgetPods deletes the pods of a control plane node whose VM is gone
+	ForgetPods(ctx context.Context, node string) error
 	// InstallVolumes creates or changes the driver of the persistent volumes
 	InstallVolumes(ctx context.Context, manifest []byte) error
 }
@@ -67,6 +77,10 @@ type Settings struct {
 	Autoscaling config.Autoscaling
 	Nodes       config.Nodes
 	Volumes     config.Volumes
+	// Authority is the certificate authority this service proves itself with to the clusters, in PEM
+	Authority string
+	// Domain is for the names of the VMs of a network that has none; "": it gets none
+	Domain string
 }
 
 // Controller works on all clusters, on each by itself: one that does not answer is no matter for
@@ -241,6 +255,10 @@ type pass struct {
 	log       *logrus.Entry
 	// busy: something is under way, look again soon
 	busy bool
+	// entrance is set once it is known, see enter
+	entrance *entrance
+	// domains are those of the names the cluster has in the DNS of OVN, see nameNodes
+	domains []string
 }
 
 // marker tells in the other services whose an object is.

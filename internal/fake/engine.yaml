@@ -312,6 +312,21 @@ paths:
           description: Done
         default: {$ref: '#/components/responses/Fault'}
   /api/events:
+    get:
+      operationId: listEvents
+      parameters:
+        - {name: search, in: query, schema: {type: string}}
+        - {name: max, in: query, schema: {type: integer}}
+      responses:
+        '200':
+          description: The events, the newest first; {} when there are none
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  event: {type: array, items: {type: object, required: [description], properties: {description: {type: string}}}}
+        default: {$ref: '#/components/responses/Fault'}
     post:
       operationId: addEvent
       requestBody:
@@ -335,6 +350,21 @@ paths:
           content: {application/json: {schema: {$ref: '#/components/schemas/Entity'}}}
         default: {$ref: '#/components/responses/Fault'}
   /api/vms:
+    get:
+      operationId: listVms
+      parameters:
+        - {name: search, in: query, schema: {type: string}}
+        - {name: follow, in: query, schema: {type: string, enum: [nics]}}
+      responses:
+        '200':
+          description: The virtual machines; {} when there are none
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  vm: {type: array, items: {$ref: '#/components/schemas/Named'}}
+        default: {$ref: '#/components/responses/Fault'}
     post:
       operationId: addVm
       requestBody: {required: true, content: {application/json: {schema: {type: object}}}}

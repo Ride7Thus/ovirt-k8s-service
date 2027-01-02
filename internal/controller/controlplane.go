@@ -154,14 +154,9 @@ func (p *pass) movable() bool {
 // replace sees a control plane VM through that takes the place of another one, whatever the reason. It
 // returns what it waits for, "" when the VM is in service.
 func (p *pass) replace(ctx context.Context, instances map[uuid.UUID]autoscaling.Instance) (string, error) {
-	for id, vm := range instances {
-		if !in(vm, autoscaling.InstanceLifecycleStateTerminatingWait) {
-			continue
-		}
-		// nothing to save: ovirt-autoscaling shuts the VM down and keeps the disk
-		if _, err := p.Autoscaling.CompleteLifecycleAction(ctx, id, hookTerminating, autoscaling.InstanceLifecycleActionResultResultCONTINUE); notFoundIsFine(err) != nil {
-			return "", err
-		}
+	// ovirt-autoscaling shuts the VM down and keeps the disk
+	if err := p.letGo(ctx, instances); err != nil {
+		return "", err
 	}
 	err := p.controlPlaneInit(ctx)
 	if err == nil {
@@ -213,16 +208,34 @@ func (p *pass) upgraded(ctx context.Context, api Kubernetes, waits string) (bool
 			return false, "", err
 		}
 	}
+	if p.startsOver() {
+		reason, err := p.supersede(ctx, api, waits)
+		return false, reason, err
+	}
+	several := p.cluster.ControlPlaneReplicas > 1
+	if several {
+		if api == nil {
+			return false, waits, nil
+		}
+		// before any VM may start with the new image: kubeadm takes the version from there
+		if err := api.SetVersion(ctx, text(p.cluster.PlatformVersion)); err != nil {
+			return false, "", p.unreachable(err)
+		}
+	}
 	current, _, err := p.refresh(ctx, p.controlPlane())
 	if err != nil {
 		return false, "", err
+	}
+	if several && waits != "" {
+		// one at a time
+		return false, waits, nil
 	}
 	instances, err := p.instances(ctx)
 	if err != nil {
 		return false, "", err
 	}
 	old := map[uuid.UUID]bool{}
-	if p.cluster.RestoreID != nil {
+	if p.cluster.RestoreID != nil && !several {
 		// before the VM goes: the next one needs it
 		if err := p.dataDisk(ctx); err != nil {
 			return false, "", err
@@ -242,11 +255,14 @@ func (p *pass) upgraded(ctx context.Context, api Kubernetes, waits string) (bool
 		if reason, err := p.backedUp(ctx, api != nil); reason != "" || err != nil {
 			return false, reason, err
 		}
-		if reason, err := p.emptied(ctx, api, id); reason != "" || err != nil {
+		if reason, err := p.emptied(ctx, api, id, []uuid.UUID{id}); reason != "" || err != nil {
 			return false, reason, err
 		}
 		p.log.WithField("vm", id).Info("the control plane VM is replaced")
 		err := p.Autoscaling.DeleteInstance(ctx, id, autoscaling.DeleteInstanceParams{DecrementDesiredCapacity: new(false)})
+		if several {
+			return false, "A control plane VM is being replaced", notFoundIsFine(err)
+		}
 		return false, "The control plane VM is being deleted; another one takes its place", notFoundIsFine(err)
 	}
 	if waits != "" {
@@ -275,8 +291,9 @@ func (p *pass) upgraded(ctx context.Context, api Kubernetes, waits string) (bool
 }
 
 // emptied moves the pods that can run elsewhere, CoreDNS for one, off a control plane node before its VM
-// goes: nobody could move them without the API. It returns what that waits for, "" when the VM can go.
-func (p *pass) emptied(ctx context.Context, api Kubernetes, vm uuid.UUID) (string, error) {
+// goes: nobody could move them without the API. going are all VMs that go with it. It returns what that
+// waits for, "" when the VM can go.
+func (p *pass) emptied(ctx context.Context, api Kubernetes, vm uuid.UUID, going []uuid.UUID) (string, error) {
 	if api == nil {
 		return "", nil
 	}
@@ -285,7 +302,7 @@ func (p *pass) emptied(ctx context.Context, api Kubernetes, vm uuid.UUID) (strin
 		return "", p.unreachable(err)
 	}
 	node := nodeOf(seen, vm)
-	if node == nil || !slices.ContainsFunc(seen, func(n kube.Node) bool { return n.Ready && n.VM != vm }) {
+	if node == nil || !slices.ContainsFunc(seen, func(n kube.Node) bool { return n.Ready && !slices.Contains(going, n.VM) }) {
 		return "", nil
 	}
 	left, err := api.Drain(ctx, *node)

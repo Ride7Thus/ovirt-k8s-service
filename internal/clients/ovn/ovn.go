@@ -146,6 +146,40 @@ func (c *Client) Network(ctx context.Context, id string) (Network, error) {
 	return answer.Item, err
 }
 
+// EnableServiceProxy turns the service proxy of a network on and returns the network.
+func (c *Client) EnableServiceProxy(ctx context.Context, network Network) (Network, error) {
+	var request struct {
+		Item struct {
+			// the provider wants the name in every change
+			Name         string `json:"name"`
+			ServiceProxy bool   `json:"ovn_service_proxy_enabled"`
+		} `json:"network"`
+	}
+	request.Item.Name, request.Item.ServiceProxy = network.Name, true
+	var answer struct {
+		Item Network `json:"network"`
+	}
+	err := c.call(ctx, http.MethodPut, networking, "/networks/"+url.PathEscape(network.ID), nil, request, &answer)
+	return answer.Item, err
+}
+
+// SetDomain gives the ports of a network a domain for their names, with a period at the end, and returns the
+// network. A provider that does not serve names ignores it.
+func (c *Client) SetDomain(ctx context.Context, network Network, domain string) (Network, error) {
+	var request struct {
+		Item struct {
+			Name   string `json:"name"`
+			Domain string `json:"dns_domain"`
+		} `json:"network"`
+	}
+	request.Item.Name, request.Item.Domain = network.Name, domain
+	var answer struct {
+		Item Network `json:"network"`
+	}
+	err := c.call(ctx, http.MethodPut, networking, "/networks/"+url.PathEscape(network.ID), nil, request, &answer)
+	return answer.Item, err
+}
+
 // Subnet reads a subnet.
 func (c *Client) Subnet(ctx context.Context, id string) (Subnet, error) {
 	var answer struct {
@@ -162,6 +196,17 @@ func (c *Client) Ports(ctx context.Context, filter Filter) ([]Port, error) {
 	}
 	err := c.call(ctx, http.MethodGet, networking, "/ports", filter, nil, &answer)
 	return answer.Items, err
+}
+
+// NamePort gives a port a name in the domain of its network.
+func (c *Client) NamePort(ctx context.Context, id, name string) error {
+	var request struct {
+		Item struct {
+			Name string `json:"dns_name"`
+		} `json:"port"`
+	}
+	request.Item.Name = name
+	return c.call(ctx, http.MethodPut, networking, "/ports/"+url.PathEscape(id), nil, request, nil)
 }
 
 // DeletePort deletes a port.

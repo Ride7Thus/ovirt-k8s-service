@@ -40,6 +40,13 @@ func (a *ages) of(id uuid.UUID, now time.Time) time.Duration {
 	return now.Sub(known.first)
 }
 
+// drop is for what is over: the next time counts from 0 again.
+func (a *ages) drop(id uuid.UUID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.since, id)
+}
+
 // forget is for a new start: nothing times out for the time another instance was the active one.
 func (a *ages) forget() {
 	a.mu.Lock()

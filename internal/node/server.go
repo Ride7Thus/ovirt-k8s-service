@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,8 +54,8 @@ type server struct {
 	log   func(message string, err error)
 }
 
-// newHTTP makes a client that trusts the authorities in a file only, not the ones of the system.
-func newHTTP(caFile string) (*http.Client, error) {
+// authorities reads the ones to trust, and no others.
+func authorities(caFile string) (*x509.CertPool, error) {
 	pem, err := os.ReadFile(caFile) // #nosec G304 -- /etc/pki/ovirt-k8s-service/ca.pem
 	if err != nil {
 		return nil, err
@@ -63,10 +64,27 @@ func newHTTP(caFile string) (*http.Client, error) {
 	if !pool.AppendCertsFromPEM(pem) {
 		return nil, fmt.Errorf("%s has no certificate", caFile)
 	}
+	return pool, nil
+}
+
+// newHTTP makes a client that trusts the authorities in a file only, not the ones of the system. It
+// connects to address, if there is one, whatever the host in the URL is.
+func newHTTP(caFile, address string) (*http.Client, error) {
+	pool, err := authorities(caFile)
+	if err != nil {
+		return nil, err
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	return &http.Client{
 		Timeout: requestTimeout,
 		// no proxy either
 		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, named string) (net.Conn, error) {
+				if address != "" {
+					named = address
+				}
+				return dialer.DialContext(ctx, network, named)
+			},
 			TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 10 * time.Second,
 		},

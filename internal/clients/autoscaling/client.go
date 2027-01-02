@@ -25,7 +25,7 @@ const (
 	// MinVersion is the first one that leaves the nodes to its clients and has security groups. An
 	// older one drains nodes itself, in the one Kubernetes cluster it knows. 2.1.0 deletes the
 	// persistent volumes attached to a VM together with it.
-	MinVersion = "2.1.1"
+	MinVersion = "2.3.0"
 )
 
 // Client calls ovirt-autoscaling with the account of the engine client.
@@ -190,6 +190,14 @@ func (c *Client) DeleteGroup(ctx context.Context, id uuid.UUID) error {
 // SetDesiredCapacity sets the size of a group, within its limits.
 func (c *Client) SetDesiredCapacity(ctx context.Context, id uuid.UUID, size int) (Group, error) {
 	return read[Group](c, one(c.api.SetDesiredCapacity(ctx, id, DesiredCapacity{DesiredCapacity: size})))
+}
+
+// SuspendReplacement keeps a group from replacing unhealthy instances by itself. It may be asked for
+// again.
+func (c *Client) SuspendReplacement(ctx context.Context, id uuid.UUID, reason string) error {
+	return done(one(c.api.SuspendProcesses(ctx, id, SuspendProcesses{
+		Processes: &[]SuspendProcessesProcesses{SuspendProcessesProcessesReplaceUnhealthy}, Reason: &reason,
+	})))
 }
 
 // GroupInstances lists the instances of a group.

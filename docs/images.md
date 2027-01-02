@@ -125,7 +125,8 @@ Lines with `== <seconds>s <step>` show how far it came: `updates`, `packages`, `
 
 ## The service image
 
-UBI 9 minimal with the static binaries of the service.
+The static binaries of the service and the public certificate authorities, without an operating system. There
+is no shell in it: `podman logs ovirt-k8s-service` has the log, `ovirt-k8s-service-setup` runs on the host.
 
 ```bash
 make image                    # for the architecture of this machine

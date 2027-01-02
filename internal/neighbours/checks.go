@@ -90,6 +90,12 @@ func (n *Neighbours) CheckCluster(ctx context.Context, c *store.Cluster) error {
 	if err != nil {
 		return err
 	}
+	if network.Physical != "" {
+		return invalid(subnetField, "is in a physical network: the hosts cannot lead its VMs to this service")
+	}
+	if network.ServiceProxy == nil {
+		return invalid(subnetField, "ovirt-provider-ovn is too old: it has no service proxy for networks")
+	}
 	profile, err := n.Engine.VnicProfile(ctx, c.VnicProfileID.String())
 	if err != nil {
 		return missing(err, "network.vnic_profile_id")

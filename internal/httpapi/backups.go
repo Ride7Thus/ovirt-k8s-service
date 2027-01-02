@@ -82,7 +82,7 @@ func (h handlers) DeleteBackup(ctx context.Context, request openapi.DeleteBackup
 	return openapi.DeleteBackup204Response{}, err
 }
 
-// RestoreCluster has a cluster go back to a backup; the controller replaces the control plane VM.
+// RestoreCluster has a cluster go back to a backup; the controller replaces the control plane VMs.
 func (h handlers) RestoreCluster(ctx context.Context, request openapi.RestoreClusterRequestObject) (openapi.RestoreClusterResponseObject, error) {
 	user, err := caller(ctx)
 	if err != nil {

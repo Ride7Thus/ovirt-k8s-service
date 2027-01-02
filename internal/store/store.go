@@ -206,13 +206,27 @@ func (s *Store) AddClusterSecret(ctx context.Context, cluster uuid.UUID, name st
 
 // ServiceSecret returns a random secret of the service itself. The first call makes it.
 func (s *Store) ServiceSecret(ctx context.Context, name string) (secret.Text, error) {
-	row := serviceSecret{Name: name, Value: s.keys.Seal([]byte(rand.Text()+rand.Text()), "service_secret", name)}
+	return s.ServiceValue(ctx, name, func() (secret.Text, error) { return secret.New(rand.Text() + rand.Text()), nil })
+}
+
+// ServiceValue returns a secret of the service itself. The first call stores what create returns; when
+// two make it at once, both get the same.
+func (s *Store) ServiceValue(ctx context.Context, name string, create func() (secret.Text, error)) (secret.Text, error) {
 	db := s.db.WithContext(ctx)
-	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
-		return secret.Text{}, err
-	}
 	var stored serviceSecret
-	if err := db.Where("name = ?", name).Take(&stored).Error; err != nil {
+	err := db.Where("name = ?", name).Take(&stored).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		made, makeErr := create()
+		if makeErr != nil {
+			return secret.Text{}, makeErr
+		}
+		row := serviceSecret{Name: name, Value: s.keys.Seal([]byte(made.Reveal()), "service_secret", name)}
+		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+			return secret.Text{}, err
+		}
+		err = db.Where("name = ?", name).Take(&stored).Error
+	}
+	if err != nil {
 		return secret.Text{}, err
 	}
 	value, err := s.keys.Open(stored.Value, "service_secret", name)

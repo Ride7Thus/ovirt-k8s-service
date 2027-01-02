@@ -29,6 +29,9 @@ type Image struct {
 
 const imageMemory = 4 << 30
 
+// slow is after how many questions the administrator is told that something takes long, 15 minutes.
+const slow = 300
+
 type (
 	object = map[string]any
 	entity struct {
@@ -166,8 +169,10 @@ func (i *Importer) wait(ctx context.Context) bool {
 }
 
 // ready waits until an object has a status.
+// It waits without an end: a slow storage may take long. But the engine may also have lost its task, and then the
+// object stays locked.
 func (i *Importer) ready(ctx context.Context, path, status string) error {
-	for {
+	for asked := 1; ; asked++ {
 		var e entity
 		if err := i.get(ctx, path, &e); err != nil {
 			return err
@@ -177,6 +182,11 @@ func (i *Importer) ready(ctx context.Context, path, status string) error {
 			return nil
 		case "illegal":
 			return fmt.Errorf("it is in the status %q", e.Status)
+		}
+		if asked%slow == 0 {
+			i.Say("Still waiting after %s, the engine says %q. If no host is at work on it, the engine has lost the task: "+
+				"interrupt this, restart ovirt-engine, delete what is left of it and run this again",
+				(time.Duration(asked) * i.Pause).Round(time.Second), e.Status)
 		}
 		if !i.wait(ctx) {
 			return ctx.Err()

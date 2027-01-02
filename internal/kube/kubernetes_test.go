@@ -154,6 +154,20 @@ func TestKubernetes(t *testing.T) {
 		t.Errorf("a volume that is stuck holds the node for ever: %v %+v", err, nodes)
 	}
 
+	create(`{apiVersion: v1, kind: ServiceAccount, metadata: {name: default, namespace: kube-system}}`)
+	of := func(name, node string) {
+		create(`{apiVersion: v1, kind: Pod, metadata: {name: ` + name + `, namespace: kube-system}, spec: {nodeName: ` + node + `, containers: [{name: x, image: x}]}}`)
+	}
+	of("etcd-lost", "lost")
+	of("etcd-worker", "worker")
+	for range 2 {
+		if err := cluster.ForgetPods(ctx, "lost"); err != nil {
+			t.Error(err)
+		}
+	}
+	if got := root("get", "pods", "-n", "kube-system", "-o", "name"); strings.Contains(got, "etcd-lost") || !strings.Contains(got, "etcd-worker") {
+		t.Errorf("the pods that are left: %s", got)
+	}
 	for range 2 {
 		if err := cluster.DeleteNode(ctx, "worker"); err != nil {
 			t.Error(err)
@@ -161,5 +175,31 @@ func TestKubernetes(t *testing.T) {
 	}
 	if nodes, err := cluster.Nodes(ctx); err != nil || len(nodes) > 0 {
 		t.Errorf("%v %+v", err, nodes)
+	}
+}
+
+// The next control plane nodes get their version from what kubeadm keeps in the cluster.
+func TestKubernetesSetVersion(t *testing.T) {
+	t.Parallel()
+	c := kubetest.Start(t)
+	cluster, err := kube.Connect(c.Server, c.Bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cluster.SetVersion(t.Context(), "1.38.1"); err == nil {
+		t.Error("there is no configuration yet")
+	}
+	const before = "apiServer: {}\nkind: ClusterConfiguration\nkubernetesVersion: v1.37.4\nnetworking:\n  dnsDomain: cluster.local\n"
+	if output, err := c.Root(t, "create", "configmap", "kubeadm-config", "-n", "kube-system", "--from-literal=ClusterConfiguration="+before); err != nil {
+		t.Fatal(output)
+	}
+	for range 2 {
+		if err := cluster.SetVersion(t.Context(), "1.38.1"); err != nil {
+			t.Fatal(err)
+		}
+		after, err := c.Root(t, "get", "configmap", "kubeadm-config", "-n", "kube-system", "-o", "jsonpath={.data.ClusterConfiguration}")
+		if want := strings.Replace(before, "1.37.4", "1.38.1", 1); err != nil || strings.TrimSpace(after) != strings.TrimSpace(want) {
+			t.Errorf("%v\n%s", err, after)
+		}
 	}
 }

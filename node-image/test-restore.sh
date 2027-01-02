@@ -2,7 +2,9 @@
 # `make test-node-restore`, in the container of Containerfile: a cluster is backed up as the service does it,
 # its control plane VM is lost with the disk that has the data, and another one starts from the backup on an
 # empty disk. The worker stays.
-#   node-image/test-restore.sh <a file of node-image/os>
+#   node-image/test-restore.sh <a file of node-image/os> [several]
+# several: as the first one of several control plane nodes, whose data is on the disk of the VM.
+# With $AGENT, a file, the VMs have that ovks-node instead of the one of the image.
 # Without /dev/kvm it takes a long time.
 set -euo pipefail
 here=node-image
@@ -36,12 +38,15 @@ MAC=52:54:00:00:00:02 machine "$work/worker.qcow2" "$work/worker.iso" 1536 \
 worker=$!
 until [ -S "$work/net" ]; do kill -0 $worker; sleep 0.2; done
 tail -f -n +1 "$work/result" &
-# control_plane <name> <MAC> <disk> <log>: until it is turned off; the engine shows the id of a disk as its serial number
+# control_plane <name> <MAC> <disk, or ""> <log>: until it is turned off; the engine shows the id of a disk as its serial number
 control_plane() {
-    [ -e "$work/$3" ] || qemu-img create -q -f qcow2 "$work/$3" 10G
+    local data=()
+    if [ -n "$3" ]; then
+        [ -e "$work/$3" ] || qemu-img create -q -f qcow2 "$work/$3" 10G
+        data=(-drive "file=$work/$3,if=none,id=data,format=qcow2,cache=unsafe" -device "scsi-hd,drive=data,serial=$3,device_id=$3")
+    fi
     MAC=$2 machine "$work/$1.qcow2" "$work/$1.iso" 2560 -netdev "stream,id=n0,server=off,addr.type=unix,addr.path=$work/net" \
-        -device virtio-scsi-pci -drive "file=$work/$3,if=none,id=data,format=qcow2,cache=unsafe" \
-        -device "scsi-hd,drive=data,serial=$3,device_id=$3" \
+        -device virtio-scsi-pci "${data[@]}" \
         -drive "file=$work/transfer,if=none,id=transfer,format=raw,cache=unsafe" -device scsi-hd,drive=transfer,serial=transfer,device_id=transfer \
         -device virtio-serial-pci -chardev "file,id=result,path=$work/result,append=on" \
         -device virtserialport,chardev=result,name=ovks.result -serial "file:$out/$4.log"
@@ -53,11 +58,15 @@ grep -q 'the control plane dies$' "$work/result"
 # the disk of the first one is not used again
 tar -xf "$work/transfer" -C "$work/extra" snapshot.db
 snapshot=$work/extra/snapshot.db
+described=$(jq -n --argjson size "$(stat -c %s "$snapshot")" --arg sum "$(sha256sum "$snapshot" | cut -d' ' -f1)" \
+    '{id: "6f1c2d3e-0000-4000-8000-0123456789ad", size_bytes: $size, sha256: $sum}')
+action=init more=$(answer "$(jq -n --arg id $fresh --argjson snapshot "$described" '{id: $id, may_be_empty: false, snapshot: $snapshot}')")
+if [ "${2:-}" = several ]; then
+    action=restore fresh='' more=$(jq -n --argjson files "$files" --argjson snapshot "$described" '{files: $files, snapshot: $snapshot}')
+fi
 init second 10.0.0.3 "$kubernetes" addon
-seed second init 10.0.0.3 52:54:00:00:00:03 "$image" 127.0.0.1 check-restored.sh "$(answer "$(jq -n --arg id $fresh \
-    --argjson size "$(stat -c %s "$snapshot")" --arg sum "$(sha256sum "$snapshot" | cut -d' ' -f1)" \
-    '{id: $id, may_be_empty: false, snapshot: {id: "6f1c2d3e-0000-4000-8000-0123456789ad", size_bytes: $size, sha256: $sum}}')")"
-control_plane second 52:54:00:00:00:03 $fresh second
+seed second $action 10.0.0.3 52:54:00:00:00:03 "$image" 127.0.0.1 check-restored.sh "$more"
+control_plane second 52:54:00:00:00:03 "$fresh" second
 grep -q 'the control plane restarts$' "$work/result"
-control_plane second 52:54:00:00:00:03 $fresh second-restarted
+control_plane second 52:54:00:00:00:03 "$fresh" second-restarted
 grep -q '^== [0-9]*s complete$' "$work/result"

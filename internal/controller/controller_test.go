@@ -25,6 +25,7 @@ import (
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/engine"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients/ovn"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/config"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/etcd"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/fake"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/kube"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/logging"
@@ -59,6 +60,10 @@ type world struct {
 	broken map[uuid.UUID]bool
 	played map[uuid.UUID]bool
 	breaks int
+	// launched counts the members of etcd there have been
+	launched uint64
+	// masters is the size of the control plane of the new clusters, 0 for one
+	masters int32
 	// silent: no worker asks for its configuration
 	silent bool
 	// messages are the paths and events ovirt-autoscaling has sent
@@ -158,6 +163,16 @@ type api struct {
 	// masters are the control plane nodes there have been, by their VMs
 	masters  map[uuid.UUID]string
 	settings map[uuid.UUID]kube.NodeSettings
+	// members of etcd, one for each of several control plane nodes
+	members []etcd.Member
+	// version is the one of the next control plane nodes
+	version string
+	// harm is what would have cost the cluster its etcd
+	harm []string
+	// stale are the control plane nodes that the data of a backup still has pods of
+	stale map[string]bool
+	// domains are the ones CoreDNS knows
+	domains []string
 }
 
 func (a *api) call(ctx context.Context, do func() error) error {
@@ -182,7 +197,82 @@ func (a *api) Ready(ctx context.Context) error {
 		if err == nil && len(nodes) == 0 {
 			err = errors.New("connection refused")
 		}
+		if err != nil {
+			return err
+		}
+		fine, err := a.quorum(ctx, 0)
+		if err == nil && !fine {
+			err = errors.New("etcd has no leader")
+		}
 		return err
+	})
+}
+
+// quorum tells whether etcd works, with one member less for removed; 0 for none.
+func (a *api) quorum(ctx context.Context, removed uint64) (bool, error) {
+	clusters, err := a.world.db.Clusters(ctx)
+	if err != nil {
+		return false, err
+	}
+	running := map[string]bool{}
+	for _, c := range clusters {
+		if c.Endpoint == nil || *c.Endpoint != a.endpoint {
+			continue
+		}
+		nodes, err := a.world.db.Nodes(ctx, c.ID)
+		if err != nil {
+			return false, err
+		}
+		for _, n := range nodes {
+			running[n.Name] = a.world.engine.Runs(n.VMID.String())
+		}
+	}
+	voters, working := 0, 0
+	a.world.mu.Lock()
+	defer a.world.mu.Unlock()
+	for _, m := range a.members {
+		if m.Learner || m.ID == removed {
+			continue
+		}
+		voters++
+		if running[m.Name] {
+			working++
+		}
+	}
+	return working >= voters/2+1 || len(a.members) == 0, nil
+}
+
+func (a *api) EtcdMembers(ctx context.Context) (members []etcd.Member, err error) {
+	return members, a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		members = slices.Clone(a.members)
+		return nil
+	})
+}
+
+func (a *api) RemoveEtcdMember(ctx context.Context, member etcd.Member) error {
+	return a.call(ctx, func() error {
+		fine, err := a.quorum(ctx, member.ID)
+		if err != nil {
+			return err
+		}
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		if !fine {
+			a.harm = append(a.harm, "the removal of "+member.Name)
+		}
+		a.members = slices.DeleteFunc(a.members, func(m etcd.Member) bool { return m.ID == member.ID })
+		return nil
+	})
+}
+
+func (a *api) SetVersion(ctx context.Context, version string) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		a.version = version
+		return nil
 	})
 }
 
@@ -209,10 +299,13 @@ func (a *api) InstallVolumes(ctx context.Context, manifest []byte) error {
 func (a *api) Nodes(ctx context.Context) (nodes []kube.Node, err error) {
 	return nodes, a.call(ctx, func() error {
 		running, err := a.world.serving(ctx, a.endpoint)
+		if err == nil && a.several() {
+			running, err = a.world.joined(ctx, a.endpoint)
+		}
 		for _, n := range running {
 			nodes = append(nodes, kube.Node{
 				Name: n.Name, VM: n.VMID, KubeletVersion: "v1.37.4", InternalIP: "10.0.0.20",
-				Ready: slices.Contains(a.applied, string(addons.Network)), ControlPlane: true,
+				Ready: slices.Contains(a.applied, string(addons.Network)) && !a.silent[n.VMID], ControlPlane: true,
 			})
 		}
 		a.world.mu.Lock()
@@ -239,6 +332,16 @@ func (a *api) DNSReady(ctx context.Context) (ready bool, err error) {
 
 func (a *api) MoveDNS(ctx context.Context, _ []kube.Node) (bool, error) {
 	return false, a.call(ctx, func() error { return nil })
+}
+
+func (a *api) SetNames(ctx context.Context, domains []string) (changed bool, err error) {
+	return changed, a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		changed = !slices.Equal(a.domains, domains)
+		a.domains = slices.Clone(domains)
+		return nil
+	})
 }
 
 func (a *api) RevokeToken(ctx context.Context, vm uuid.UUID) error {
@@ -274,6 +377,15 @@ func (a *api) RemoveDeadNode(ctx context.Context, name string) (bool, error) {
 	return true, a.DeleteNode(ctx, name)
 }
 
+func (a *api) ForgetPods(ctx context.Context, name string) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		delete(a.stale, name)
+		return nil
+	})
+}
+
 func (a *api) DeleteNode(ctx context.Context, name string) error {
 	return a.call(ctx, func() error {
 		a.world.mu.Lock()
@@ -284,8 +396,20 @@ func (a *api) DeleteNode(ctx context.Context, name string) error {
 	})
 }
 
+func (a *api) several() bool {
+	a.world.mu.Lock()
+	defer a.world.mu.Unlock()
+	return len(a.members) > 0
+}
+
 // serving are the nodes behind the endpoint of a cluster: in service, with kubeadm done.
 func (w *world) serving(ctx context.Context, endpoint string) ([]store.Node, error) {
+	nodes, err := w.joined(ctx, endpoint)
+	return slices.DeleteFunc(nodes, func(n store.Node) bool { return !w.autoscaling.InService(n.VMID) }), err
+}
+
+// joined are the control plane nodes of a cluster that run, with kubeadm done.
+func (w *world) joined(ctx context.Context, endpoint string) ([]store.Node, error) {
 	clusters, err := w.db.Clusters(ctx)
 	if err != nil {
 		return nil, err
@@ -296,7 +420,7 @@ func (w *world) serving(ctx context.Context, endpoint string) ([]store.Node, err
 	}
 	nodes, err := w.db.Nodes(ctx, clusters[i].ID)
 	return slices.DeleteFunc(nodes, func(n store.Node) bool {
-		return n.NodeGroupID != nil || n.BootstrappedAt == nil || !w.autoscaling.InService(n.VMID)
+		return n.NodeGroupID != nil || n.BootstrappedAt == nil || !w.engine.Runs(n.VMID.String())
 	}), err
 }
 
@@ -364,6 +488,7 @@ func start(t *testing.T) *world {
 		API:         config.API{PublicURL: receiver.URL, PublicCAFile: ca},
 		Nodes:       config.Nodes{DrainTimeout: 15 * time.Minute},
 		Autoscaling: config.Autoscaling{Profile: w.autoscaling.Profile, NotificationCAFile: "/run/ovirt-autoscaling/ca.pem"},
+		Authority:   authorities.CACertificate(),
 	}
 	return w
 }
@@ -384,7 +509,7 @@ func (w *world) controller(t *testing.T) *Controller {
 func (w *world) cluster(t *testing.T, name string) uuid.UUID {
 	t.Helper()
 	row := &store.Cluster{
-		Name: name, KubernetesVersion: "1.37", OS: w.os, ControlPlaneReplicas: 1, ControlPlaneCPU: 2, ControlPlaneMemoryGB: 4,
+		Name: name, KubernetesVersion: "1.37", OS: w.os, ControlPlaneReplicas: max(w.masters, 1), ControlPlaneCPU: 2, ControlPlaneMemoryGB: 4,
 		ControlPlaneDiskSizeGB: 40, VnicProfileID: w.profile, SubnetID: uuid.MustParse(w.subnet),
 		ExternalNetworkID: uuid.MustParse(w.external), PodCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12",
 		SSHAuthorizedKeys: []string{"ssh-ed25519 AAAA one"},
@@ -450,11 +575,11 @@ func (w *world) play(ctx context.Context) error {
 				defer w.mu.Unlock()
 				delete(w.played, vm)
 			}
-			if turn.Action == "" && c.APISeenAt != nil {
-				again() // the replacement of the only one has to wait
+			if turn.Action == "" && (c.APISeenAt != nil || c.ControlPlaneReplicas > 1) {
+				again() // the replacement of the only one has to wait, and several join one after another
 				continue
 			}
-			if turn.Action != openapi.BootstrapActionInit {
+			if turn.Action != openapi.BootstrapActionInit && (c.ControlPlaneReplicas == 1 || turn.Action != openapi.BootstrapActionJoinControlPlane) {
 				return errors.New("the first node does not get the init role")
 			}
 			// and what it does for the data
@@ -466,6 +591,14 @@ func (w *world) play(ctx context.Context) error {
 			if broken {
 				report.State, report.Message = openapi.NodeReportStateFailed, "kubeadm init: no disk space"
 			}
+			if c.ControlPlaneReplicas > 1 {
+				if c.RestoreID != nil && turn.Action == openapi.BootstrapActionInit {
+					w.restored(c, vm)
+				}
+				if err := w.member(c, name, turn.Action); err != nil {
+					return err
+				}
+			}
 			if err := w.db.ReportNode(ctx, report); err != nil {
 				return err
 			}
@@ -474,6 +607,44 @@ func (w *world) play(ctx context.Context) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// restored gives the cluster the data of a backup: it has the nodes of then, and none of their VMs may run.
+func (w *world) restored(c store.Cluster, by uuid.UUID) {
+	a := w.api(*c.Endpoint)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	a.stale = map[string]bool{}
+	for vm, name := range a.masters {
+		if vm != by {
+			a.stale[name] = true
+		}
+		if vm != by && w.engine.Runs(vm.String()) {
+			a.harm = append(a.harm, "the restore beside "+name)
+		}
+	}
+}
+
+// member is what kubeadm does to etcd on a new control plane node, also when it fails afterwards.
+func (w *world) member(c store.Cluster, name string, action openapi.BootstrapAction) error {
+	a := w.api(*c.Endpoint)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if action == openapi.BootstrapActionInit {
+		a.members = nil
+	} else if len(a.members) == 0 {
+		return errors.New("a node joins an etcd that is not there")
+	} else if len(a.stale) > 0 {
+		return fmt.Errorf("kubeadm asks the etcd of nodes that are gone: %v", a.stale)
+	}
+	for _, m := range a.members {
+		if m.Learner {
+			return errors.New("etcd: too many learner members in cluster")
+		}
+	}
+	w.launched++
+	a.members = append(a.members, etcd.Member{ID: w.launched, Name: name})
 	return nil
 }
 
@@ -586,7 +757,12 @@ func (w *world) expect(t *testing.T, id uuid.UUID, secured bool) {
 	t.Helper()
 	got := w.objects()
 	prefix := "ovks-" + id.String()[:8]
-	want := []string{"launch template " + prefix + "-control-plane", "group " + prefix + "-control-plane", "instance", "floating IP", "disk " + prefix + "-data"}
+	want := []string{"launch template " + prefix + "-control-plane", "group " + prefix + "-control-plane", "instance", "floating IP"}
+	if w.masters > 1 {
+		want = append(want, slices.Repeat([]string{"instance"}, int(w.masters)-1)...)
+	} else {
+		want = append(want, "disk "+prefix+"-data")
+	}
 	for _, kind := range []string{"load balancer ", "listener ", "pool ", "health monitor"} {
 		want = append(want, strings.TrimSuffix(kind+prefix+"-api", ""))
 	}

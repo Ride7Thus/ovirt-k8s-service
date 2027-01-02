@@ -38,6 +38,8 @@ type plan struct {
 	token      kube.BootstrapToken
 	// disk has the data of etcd; nil: it is on the disk of the VM
 	disk *openapi.DataDisk
+	// snapshot is what that data is made from, when there is no such disk
+	snapshot *openapi.DataSnapshot
 }
 
 // apiName is the name of the API inside of the cluster. On a control plane node it leads to the
@@ -53,12 +55,12 @@ func (p plan) config() (*openapi.BootstrapConfig, error) {
 		return []openapi.HostsEntry{{IP: ip, Names: []string{apiName(c)}}}
 	}
 	config := &openapi.BootstrapConfig{
-		Action: p.action, NodeName: p.name, ProviderID: p.providerID,
-		Files: []openapi.BootstrapFile{}, HostsAfter: []openapi.HostsEntry{}, DataDisk: p.disk,
+		Action: p.action, ClusterID: c.ID, NodeName: p.name, ProviderID: p.providerID,
+		Files: []openapi.BootstrapFile{}, HostsAfter: []openapi.HostsEntry{}, DataDisk: p.disk, Snapshot: p.snapshot,
 	}
 	var documents []object
 	switch p.action {
-	case openapi.BootstrapActionInit:
+	case openapi.BootstrapActionInit, openapi.BootstrapActionRestore:
 		initialize, err := p.initialize()
 		if err != nil {
 			return nil, err
@@ -99,17 +101,25 @@ func (p plan) initialize() ([]object, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the endpoint of the cluster %s: %w", c.ID, err)
 	}
+	names := []string{public.Hostname(), *c.VIPAddress, apiName(c), localhost}
+	if c.InternalEndpoint != nil {
+		internal, err := url.Parse(*c.InternalEndpoint)
+		if err != nil {
+			return nil, fmt.Errorf("the internal endpoint of the cluster %s: %w", c.ID, err)
+		}
+		names = append(names, internal.Hostname())
+	}
 	registration := p.registration()
-	if p.disk != nil {
+	if p.disk != nil || p.snapshot != nil {
 		// the data of the VM before, or lost+found
-		registration["ignorePreflightErrors"] = []string{"DirAvailable-" + strings.ReplaceAll(p.disk.Path, "/", "-")}
+		registration["ignorePreflightErrors"] = []string{"DirAvailable-" + strings.ReplaceAll(etcdDirectory, "/", "-")}
 	}
 	initialize := object{
 		"kind":             "InitConfiguration",
 		"nodeRegistration": registration,
 		"bootstrapTokens":  []object{{"token": p.token.Text().Reveal(), "ttl": initTokenTTL}},
 	}
-	if p.disk != nil && !p.disk.MayBeEmpty {
+	if p.disk != nil && !p.disk.MayBeEmpty || p.snapshot != nil {
 		// kube-proxy and CoreDNS are there. kubeadm would give them the images of this node, which the
 		// others do not have: see addons.System
 		initialize["skipPhases"] = []string{"addon"}
@@ -123,7 +133,7 @@ func (p plan) initialize() ([]object, error) {
 		"controlPlaneEndpoint": net.JoinHostPort(apiName(c), apiPort),
 		"networking":           object{"podSubnet": c.PodCIDR, "serviceSubnet": c.ServiceCIDR},
 		// the certificate of every control plane node is made from it
-		"apiServer":         object{"certSANs": []string{public.Hostname(), *c.VIPAddress, apiName(c), localhost}, "extraArgs": hardened},
+		"apiServer":         object{"certSANs": names, "extraArgs": hardened},
 		"controllerManager": object{"extraArgs": hardened},
 		"scheduler":         object{"extraArgs": hardened},
 	}, {

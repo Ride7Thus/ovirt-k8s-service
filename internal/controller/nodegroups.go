@@ -95,6 +95,9 @@ func (p *pass) nodeGroup(ctx context.Context, api Kubernetes, seen []kube.Node, 
 		if reason, err = p.refused(ctx, group, g.TemplateID, "group"); err != nil {
 			return err
 		}
+		if reason == "" {
+			reason = p.unstarted(ctx, instances)
+		}
 	}
 	return p.judge(ctx, g, ready, updating, reason)
 }
@@ -144,7 +147,11 @@ func (p *pass) judge(ctx context.Context, g *store.NodeGroup, ready int, updatin
 		if now.Sub(since) > shortTimeout {
 			status = openapi.NodeGroupStatusDEGRADED
 			if reason == "" {
-				reason = fmt.Sprintf("Fewer nodes than desired are ready: %d", g.DesiredSize)
+				reason = fmt.Sprintf("Only %d of %d nodes are ready", ready, g.DesiredSize)
+				// ovirt-autoscaling makes another VM after one that did not start: what was wrong is still so
+				if last := text(g.StatusReason); g.Status == status && last != "" && !strings.HasPrefix(last, "Only ") {
+					reason = last
+				}
 			}
 		} else {
 			p.busy = true
@@ -347,13 +354,16 @@ func (p *pass) late(ctx context.Context, reachable bool, g *store.NodeGroup, vm 
 	if node != nil && node.Ready {
 		return nil
 	}
+	if name, err := p.fell(ctx, vm); name != "" || err != nil {
+		return err
+	}
 	age := p.ages.of(vm.InstanceID, p.now())
 	switch {
 	case g.Status == openapi.NodeGroupStatusDELETING:
 	case row != nil && (row.BootstrapState == openapi.NodeBootstrapStateFailed || row.BootstrapState == openapi.NodeBootstrapStateRejected):
 		// there is an event that tells why
 	case reachable && age > joinTimeout:
-		id, name, reason := vm.InstanceID.String(), vm.InstanceID.String(), "it has not asked for its configuration; the network of the nodes must let it reach "+p.Settings.API.PublicURL
+		id, name, reason := vm.InstanceID.String(), vm.InstanceID.String(), notAsked
 		if row != nil {
 			name, reason = row.Name, "it has not become ready: "+cmp(text(row.BootstrapMessage), "it has its configuration")
 		}

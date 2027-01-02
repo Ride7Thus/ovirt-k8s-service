@@ -192,7 +192,7 @@ func TestNodeGroup(t *testing.T) {
 	f.active(t, g.ID)
 	want := []string{
 		// this instance of the service looks at the target for the first time
-		"create_launch_template", "create_group", "update_notification_target", "create_lifecycle_hook", "create_lifecycle_hook", "update_group",
+		"create_launch_template", "create_group", "create_lifecycle_hook", "create_lifecycle_hook", "update_group",
 		"complete_instance_lifecycle_action", "complete_instance_lifecycle_action",
 	}
 	if got := f.changes(); !slices.Equal(got, want) {
@@ -523,6 +523,21 @@ func TestWorkerDoesNotJoin(t *testing.T) {
 	}
 	f.active(t, g.ID)
 
+	// one whose host fails is not waited for
+	f.silent = true
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 2 })
+	f.until(t, "a VM waits", func() bool { return len(f.autoscaling.Waiting(name)) == 1 })
+	fallen := slices.Collect(maps.Keys(f.autoscaling.Waiting(name)))[0]
+	f.engine.SetVMStatus(fallen.String(), "down")
+	f.silent = false
+	f.until(t, "it is replaced", func() bool { return !f.autoscaling.Exists(fallen) })
+	f.active(t, g.ID)
+	if message := f.event(t, "NodeDown"); message == "" {
+		t.Error("it is not told")
+	}
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 1 })
+	f.active(t, g.ID)
+
 	// one that fails says so itself
 	f.breaks = 1
 	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 2 })
@@ -540,7 +555,7 @@ func TestWorkerDoesNotJoin(t *testing.T) {
 	f.round(t)
 	f.advance(shortTimeout + time.Minute)
 	f.round(t)
-	if g := f.now(t, g.ID); g.Status != openapi.NodeGroupStatusDEGRADED || !strings.Contains(text(g.StatusReason), "3") || f.event(t, "NodeGroupDegraded") == "" {
+	if g := f.now(t, g.ID); g.Status != openapi.NodeGroupStatusDEGRADED || text(g.StatusReason) != "Only 2 of 3 nodes are ready" || f.event(t, "NodeGroupDegraded") == "" {
 		t.Errorf("%s %q", g.Status, text(g.StatusReason))
 	}
 	f.silent = false
@@ -678,6 +693,55 @@ func TestDeadNodeBeforeItsReplacement(t *testing.T) {
 		t.Error("the VM belongs to autoscaling")
 	}
 	f.round(t)
+}
+
+// The service does not use the floating IP: it has to look whether the users still have it.
+func TestFloatingIPMissing(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	f.round(t)
+	told := func(what string) func() bool {
+		return func() bool {
+			message := f.issue(t, openapi.HealthIssueCodeFloatingIPMissing)
+			return what == "" && message == "" || what != "" && strings.Contains(message, what)
+		}
+	}
+	if !told("")() {
+		t.Fatal(f.row(t, f.id).Issues)
+	}
+	back := f.ovn.LoseFloatingIPs()
+	f.until(t, "it is told", told("is gone. Create it again with the same address"))
+	if f.event(t, "FloatingIPMissing") == "" {
+		t.Error("no event")
+	}
+	back(false)
+	f.until(t, "it leads nowhere", told("leads nowhere"))
+	back(true)
+	f.until(t, "it is fine", told(""))
+	// the new one is known by its description
+	f.remove(t, f.id)
+	f.until(t, "the cluster is gone", func() bool { return f.row(t, f.id) == nil })
+	f.empty(t)
+}
+
+// The port of a VM that is stopped stays: the VM may be started again. Also when somebody has renamed it.
+func TestStoppedVMKeepsItsPort(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	g := f.add(t, "default", 2)
+	f.active(t, g.ID)
+	worker, master := f.any(t, "default"), f.master(t, f.id)
+	f.ovn.Stop(worker.String())
+	f.ovn.Stop(master.String())
+	f.engine.Launch(master.String(), "renamed")
+	for range 3 {
+		f.round(t)
+		f.advance(strayAfter + time.Second)
+	}
+	f.round(t)
+	if n := f.ovn.Stranded(); n != 2 {
+		t.Errorf("%d of 2 ports are left", n)
+	}
 }
 
 // A VM that does not run or is gone takes its node with it, whatever its pods do.
@@ -991,6 +1055,56 @@ func TestChosenNodesGo(t *testing.T) {
 		t.Errorf("%v", now)
 	}
 	f.quiet(t, f.id)
+}
+
+// The engine makes a VM and does not start it: there is no room on the hosts.
+func TestEngineStartsNoVM(t *testing.T) {
+	t.Parallel()
+	const fault = "Cannot run VM. There is no host that satisfies current scheduling constraints. See below for details:, " +
+		"The host one did not satisfy internal filter CPUOverloaded because its CPU is too loaded."
+	const told = "There is no host that satisfies current scheduling constraints. See below for details: The host one did not satisfy"
+	f := startFarm(t)
+	g := f.add(t, "workers", 1)
+	f.active(t, g.ID)
+	f.engine.CannotRun(fault)
+	f.change(t, g.ID, func(g *store.NodeGroup) { g.DesiredSize = 2 })
+	f.until(t, "a VM is there", func() bool { return len(f.autoscaling.In("ovks-"+f.short+"-ng-workers", "Pending")) == 1 })
+	f.round(t)
+	if row := f.now(t, g.ID); row.StatusReason != nil {
+		t.Errorf("told too early: %s", *row.StatusReason)
+	}
+	f.advance(notStarted + time.Second)
+	f.until(t, "the group tells why", func() bool {
+		row := f.now(t, g.ID)
+		return row.Status == openapi.NodeGroupStatusDEGRADED && strings.Contains(text(row.StatusReason), told)
+	})
+	// the last reason stays as long as nodes are missing and there is no other
+	f.silent = true
+	f.engine.CannotRun("")
+	f.round(t)
+	f.advance(shortTimeout + time.Minute)
+	f.round(t)
+	if row := f.now(t, g.ID); !strings.Contains(text(row.StatusReason), told) {
+		t.Errorf("no longer told: %q", text(row.StatusReason))
+	}
+	f.silent = false
+	f.active(t, g.ID)
+	if row := f.now(t, g.ID); row.StatusReason != nil {
+		t.Errorf("still told: %s", *row.StatusReason)
+	}
+
+	w := start(t)
+	w.engine.CannotRun(fault)
+	id, c := w.cluster(t, "prod"), w.controller(t)
+	for range 3 {
+		_ = w.pass(t, c, id)
+		w.autoscaling.Pass()
+	}
+	c.now = func() time.Time { return time.Now().Add(notStarted + time.Second) }
+	_ = w.pass(t, c, id)
+	if s := w.step(t, id, openapi.ClusterStepNameControlPlaneInit); !strings.Contains(text(s.Message), told) {
+		t.Errorf("%s %q", s.State, text(s.Message))
+	}
 }
 
 func TestEngineMakesNoVM(t *testing.T) {

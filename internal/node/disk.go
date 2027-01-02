@@ -36,7 +36,7 @@ var simplePath = regexp.MustCompile(`^(/[a-z0-9]+)+$`)
 // mount makes the disk with the data of the cluster available, now and after every start of the VM. It
 // may be asked for again. A disk that should have data and has none is an error: kubeadm would make a
 // new, empty cluster with the name of the old one.
-func (j *joining) mount(ctx context.Context, disk openapi.DataDisk) error {
+func (j *joining) mount(ctx context.Context, disk openapi.DataDisk, node string) error {
 	if !simplePath.MatchString(disk.Path) {
 		return fmt.Errorf("the service wants a disk at %q", disk.Path)
 	}
@@ -90,7 +90,7 @@ RequiredBy=kubelet.service
 		return err
 	}
 	if disk.Snapshot != nil {
-		if err := j.restore(ctx, disk.Path, *disk.Snapshot); err != nil {
+		if err := j.restore(ctx, disk.Path, *disk.Snapshot, node); err != nil {
 			return fmt.Errorf("the backup: %w", err)
 		}
 	}

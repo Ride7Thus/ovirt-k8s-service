@@ -70,18 +70,19 @@ func (h handlers) answer(ctx context.Context, rows ...store.Cluster) ([]openapi.
 			})
 		}
 		for _, r := range resources {
-			if r.ClusterID != c.ID || r.NodeGroupID != nil {
+			// without an id it is not made yet
+			if r.ClusterID != c.ID || r.NodeGroupID != nil || r.ExternalID == nil {
 				continue
 			}
 			switch r.Kind {
 			case store.ResourceAutoscalingGroup:
-				c.Resources.AutoscalingGroupID = r.ExternalID
+				c.Resources.AutoscalingGroupID, c.Resources.AutoscalingGroupName = r.ExternalID, &r.Name
 			case store.ResourceLoadBalancer:
-				c.Resources.LoadBalancerID = r.ExternalID
+				c.Resources.LoadBalancerID, c.Resources.LoadBalancerName = r.ExternalID, &r.Name
 			case store.ResourceFloatingIP:
 				c.Resources.FloatingIPID = r.ExternalID
 			case store.ResourceDataDisk:
-				c.Resources.DataDiskID = r.ExternalID
+				c.Resources.DataDiskID, c.Resources.DataDiskName = r.ExternalID, &r.Name
 			}
 		}
 		for _, g := range groups {
@@ -118,7 +119,7 @@ func clusterOf(row *store.Cluster) openapi.Cluster {
 		},
 		OvirtClusterID: row.OvirtClusterID, SSHAuthorizedKeys: slices.Clone(row.SSHAuthorizedKeys),
 		DeletionProtection: row.DeletionProtection, Tags: openapi.Tags{},
-		Status: row.Status, StatusReason: row.StatusReason, Endpoint: row.Endpoint,
+		Status: row.Status, StatusReason: row.StatusReason, Endpoint: row.Endpoint, InternalEndpoint: row.InternalEndpoint,
 		Health:    openapi.ClusterHealth{Issues: slices.Clone(row.Issues)},
 		Summary:   openapi.ClusterSummary{NodesDesired: row.ControlPlaneReplicas},
 		Progress:  []openapi.ClusterStep{},
@@ -385,11 +386,23 @@ func (h handlers) ListEvents(ctx context.Context, request openapi.ListEventsRequ
 	if err != nil {
 		return nil, err
 	}
-	list := openapi.ListEvents200JSONResponse{}
+	return openapi.ListEvents200JSONResponse(events(rows)), nil
+}
+
+func (h handlers) ListAllEvents(ctx context.Context, request openapi.ListAllEventsRequestObject) (openapi.ListAllEventsResponseObject, error) {
+	rows, err := h.Clusters.AllEvents(ctx, int(*request.Params.Limit))
+	if err != nil {
+		return nil, err
+	}
+	return openapi.ListAllEvents200JSONResponse(events(rows)), nil
+}
+
+func events(rows []store.Event) []openapi.Event {
+	list := []openapi.Event{}
 	for _, e := range rows {
 		list = append(list, openapi.Event{
-			Time: e.Time, Type: e.Type, Reason: e.Reason, Message: e.Message, ResourceID: e.ResourceID, User: e.UserName,
+			ClusterID: e.ClusterID, Time: e.Time, Type: e.Type, Reason: e.Reason, Message: e.Message, ResourceID: e.ResourceID, User: e.UserName,
 		})
 	}
-	return list, nil
+	return list
 }

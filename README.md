@@ -5,9 +5,8 @@ AWS EKS: a cluster, its node groups and a kubeconfig. The VMs come from groups o
 [ovirt-autoscaling](https://github.com/Ride7Thus/ovirt-autoscaling), the load balancer of the
 Kubernetes API from [ovirt-provider-ovn](https://github.com/Ride7Thus/ovirt-provider-ovn).
 
-**Status: early development.** The service creates and deletes clusters with one control plane VM
-and node groups, but only against test doubles of its neighbours so far: it has not run on a real
-oVirt yet.
+**Status: early development.** The service makes clusters with one or three control plane VMs and
+with node groups. It is being tested on a real oVirt before its first release.
 
 | Program | |
 |---|---|
@@ -29,7 +28,7 @@ make test-rpm               # installs, swaps and removes them on a made-up engi
 make node-image             # the VM image of the nodes, dist/ovks-node-*.qcow2 (OS=debian-13, ubuntu-24.04, ubuntu-26.04)
 make test-node-image        # a cluster of two VMs from it, without the internet
 make test-node-upgrade      # another VM takes over the data of its control plane (FROM=1.36.8)
-make test-node-restore      # another VM starts from a backup of it
+make test-node-restore      # another VM starts from a backup of it (SEVERAL=1: as the first one of several control plane nodes)
 ```
 
 The image of the nodes boots in QEMU while it is made. On a host with `/dev/kvm` that takes minutes;
@@ -59,6 +58,9 @@ Then make a cluster configuration profile in ovirt-autoscaling for the groups of
 (`POST /v2/cluster-profiles`) and set `[AUTOSCALING] cluster-configuration-profile-id`. Its limit counts for each
 group: this service refuses groups that are larger. **Never make the limit smaller than a control plane VM:**
 ovirt-autoscaling would delete it. Its data disk stays, but the cluster is down until the limit is larger again.
+
+The VMs of the clusters reach this service, and it reaches them, only through the hosts they run on: see
+[below](#connection-with-the-clusters) for what each host needs.
 
 The nodes need a template with their image (`make node-image`: Rocky Linux 9, Debian 13 or Ubuntu with containerd, the
 kubelet, kubeadm and all container images a cluster starts with; its `.json` lists the packages and
@@ -93,11 +95,12 @@ The host of the engine is the usual place, also for dozens of clusters. A VM of 
 load of the service and its updates away from the engine: worth it for many clusters with
 autoscaling, which takes about 100 MB for each of them. The VM has EL9, a static address and
 
-- port 443 open for the nodes of the clusters, the host of the engine and the users;
+- port 443 open for the host of the engine and the users, and port 9443 for
+  [the hosts](#connection-with-the-clusters);
 - a way to the engine on port 443 and to ovirt-provider-ovn on the ports of its services: 35357,
   9696 and its `octavia-port`;
 - a certificate for its name in the Apache (`/etc/httpd/conf.d/ssl.conf`). One that the engine signs is
-  the least work: the nodes, ovirt-autoscaling and the UI trust its authority already.
+  the least work: ovirt-autoscaling and the UI trust its authority already.
 
   ```bash
   # on the VM
@@ -111,12 +114,17 @@ authority, append `apache-ca.pem`. Then, on the VM as root:
 
 ```bash
 dnf install ./ovirt-k8s-service-<version>-1.el9.x86_64.rpm ./ovirt-k8s-service-common-<version>-1.el9.noarch.rpm
+# the certificate: SSLCertificateFile and SSLCertificateKeyFile in /etc/httpd/conf.d/ssl.conf
+setsebool -P httpd_can_network_connect on     # SELinux: Apache may pass requests to the service
+systemctl enable --now httpd
 ovirt-k8s-service-setup host --engine-url https://<engine>/ovirt-engine --engine-ca-file /root/ca.pem
 ovirt-k8s-service-setup db --url postgresql://<user>@<host>/<database>
 ovirt-k8s-service-setup engine-user     # prints two commands for the host of the engine, then asks for the password
 ovirt-k8s-service-setup provider-ovn
 systemctl start ovirt-k8s-service
 ```
+
+The [configuration profile](#installation) of ovirt-autoscaling is needed here as well.
 
 `host` checks the certificates and writes the addresses; `--public-host` gives another name than
 `hostname`, `--public-ca-file` the authorities of a certificate the engine has not signed. The
@@ -129,9 +137,9 @@ host of the engine, set `OVKS_URL=https://<name of the VM>/ovirt-k8s-service-api
 
 `ovirt-k8s-service-podman` and `ovirt-k8s-service-docker` run the image instead of the package
 `ovirt-k8s-service`, with the same configuration, setup and unit. `dnf swap ovirt-k8s-service
-ovirt-k8s-service-podman` goes from one to another. The unit does not pull the image
-`localhost/ovirt-k8s-service:<version>`: install `ovirt-k8s-service-image`, or name another one in
-`/etc/ovirt-k8s-service/container.env` and pull it.
+ovirt-k8s-service-podman` goes from one to another, back to the package with `--allowerasing`: the image goes too.
+The unit does not pull the image `localhost/ovirt-k8s-service:<version>`: install `ovirt-k8s-service-image`, or
+name another one in `/etc/ovirt-k8s-service/container.env` and pull it.
 
 ### Backup
 
@@ -145,6 +153,26 @@ Keep a copy of
 
 After a restore on a new host install the package, put the key back (mode `0600`, owned by
 `ovirt-k8s-service`) and run the setup as above. It never replaces a lost key.
+
+To move the service to another host, for example to [a VM of its own](#on-a-vm-of-its-own), set it up
+there, but do not start it. Then
+
+```bash
+# on the old host
+systemctl disable --now ovirt-k8s-service
+pg_dump -Fc --no-owner --no-acl -n ovirt_k8s_service engine > ovks.dump     # as the user postgres
+tar -C / -cf ovks.tar etc/pki/ovirt-k8s-service/keys var/lib/ovirt-k8s-service/backups
+# on the new one, with both files; <role> is the user in `db --url`
+psql -d <database> -c 'DROP SCHEMA ovirt_k8s_service CASCADE' \
+    -c 'CREATE SCHEMA ovirt_k8s_service AUTHORIZATION <role>'               # as the user postgres
+pg_restore -n ovirt_k8s_service --no-owner --role=<role> -d <database> ovks.dump
+tar -C / -xf ovks.tar
+chown -R ovirt-k8s-service: /etc/pki/ovirt-k8s-service/keys /var/lib/ovirt-k8s-service/backups
+systemctl start ovirt-k8s-service
+```
+
+and take your own settings along. Then set `target` on [the hosts](#connection-with-the-clusters) to the new
+address. The clusters go on all the time; ovirt-autoscaling gets the new address from the service itself. Never start the old one again: both would manage the same clusters.
 
 To rotate the key, add a line with a higher number, `2 <32 random bytes in base64>`: new secrets use
 it, the old ones still need the old line.
@@ -180,7 +208,7 @@ cluster-autoscaler thinks.
 ## Thin clusters
 
 A cluster with one control plane VM (`control_plane.replicas` 1) needs few resources: 2 vCPUs, 4 GB of
-memory and 50 GB of disk beside its workers. This version of the service makes no others. What that means:
+memory and 50 GB of disk beside its workers. What that means:
 
 - The API of the cluster does not answer for some minutes when its VM fails or is upgraded. Pods that
   run go on; pods of a worker that fails meanwhile start elsewhere only afterwards, and no node group grows.
@@ -189,6 +217,78 @@ memory and 50 GB of disk beside its workers. This version of the service makes n
   can change that: `[NODES] thin-cluster-max`. A lower limit leaves the node groups that exist as they are.
 
 Everything else is the same: node groups, autoscaling, persistent volumes, upgrades.
+
+## Clusters with three control plane VMs
+
+With `control_plane.replicas` 3 the cluster goes on when one of these VMs fails, and its API answers
+during an upgrade. The number is chosen when the cluster is made and does not change later.
+
+- Each VM has the data of the cluster (etcd) on its own disk; there is no data disk. Two of the three have to work.
+- A VM that has not worked for 5 minutes is replaced, one at a time and only while the other two work.
+  `health` has the problem `ControlPlaneUnhealthy` meanwhile.
+- **When two do not work, the service replaces none of them:** they have the data. `health` has the problem
+  `EtcdQuorumLost`; make the VMs run again in oVirt. Never delete them in that state. When two are lost for
+  good, go back to the last [backup](#backups-of-the-clusters).
+- An upgrade replaces the VMs one after another. When the first new one does not come up, it stops there,
+  and the cluster works on with the other two.
+- Nothing keeps the three VMs on different hosts yet. Look where they run: with two of them on one host,
+  the cluster stops with that host.
+- The service suspends the process `ReplaceUnhealthy` of the group in ovirt-autoscaling, and does so again
+  when somebody resumes it: that process could replace all three at once.
+
+## Connection with the clusters
+
+No cluster needs a way to the service through its routers, and no floating IP or security group can cut the two
+off from each other. The network of the nodes gets an address for the service, which every host answers by itself
+and passes on over the management network:
+
+    VM of a cluster --> address in its own network --> its host --> this service, port 9443
+
+This needs
+
+- ovirt-provider-ovn with the service proxy of networks. The service turns it on for the network of a cluster
+  (`ovn_service_proxy_enabled`), and again if somebody turns it off; that is an event of the cluster;
+- ovirt-ovn-metadata-agent 0.2.0 or later on **every host where nodes may run**, with the address of this
+  service, an IP address, in `/etc/ovirt-ovn-metadata-agent/conf.d/50-ovirt-k8s-service.conf`:
+
+  ```ini
+  [SERVICE_PROXY]
+  target = 192.0.2.10:9443
+  ```
+
+- port 9443 of this service open for the hosts:
+  `firewall-cmd --permanent --add-port=9443/tcp && firewall-cmd --reload`;
+- a network of OVN without a physical network for the nodes.
+
+A VM on a host without the proxy never becomes a node: the cluster says that it has not asked for its configuration.
+
+The port has only what the clusters need: the configuration of the nodes, the volumes of the cluster, and the
+connections of the control plane VMs. Each of these VMs keeps one open (`ovks-link.service`, with a token signed by
+the key of its cluster), and the service reaches the Kubernetes API only through them. The certificate of the port is
+of an authority of the service itself, which is in its database. The load balancer with its floating IP stays, for
+`kubectl` and for the users of the cluster. When the floating IP is gone, `health` has the problem `FloatingIPMissing`.
+
+OVN tracks the connections of a network with a service proxy, as it does in one with security groups. In a network
+that other VMs share this costs them a little of their throughput.
+
+## Names in the network of the nodes
+
+Where OVN serves names, the other VMs of the network reach the nodes of a cluster as `<node>.<domain>`, and its API as
+`https://<cluster>-api.<domain>:6443` (`internal_endpoint` of the cluster; the certificate has the name). Pods reach
+the VMs of this network that have a name, too. For that the service gives CoreDNS a zone for the domain, in which no name
+has an IPv6 address: OVN knows only the IPv4 ones, and the resolver of Alpine would not find a name of which one of the
+two is missing. A zone of your own for the same domain in the configuration of CoreDNS takes its place.
+
+- It needs ovirt-provider-ovn with the extension `dns-integration`, which its administrator turns on
+  (`[NETWORK] ovn-dns-enabled`) once **all hosts have an ovn-controller that answers correctly**: the one of
+  OVN 22.09 that comes with oVirt 4.5 gives CoreDNS and systemd-resolved malformed answers.
+- The service takes the domain of the network (`dns_domain`). When a cluster is created in a network that has none, the
+  network gets the one of `[CLUSTERS] dns-domain`, by default `ovks.internal`; its other VMs then get this domain as
+  their search list from DHCP. With `dns-domain` empty the service gives no network a domain.
+- No cluster depends on it. Without the extension, or when the provider refuses, clusters are created and work
+  the same, and `internal_endpoint` is `null`. A cluster from such a time keeps it so; its nodes get names as soon as
+  their network has a domain.
+- The names are only known in the network itself, not across its router.
 
 ## Network of the pods
 
@@ -227,6 +327,9 @@ service, which gives a cluster only its own disks and attaches them only to its 
   `registry.k8s.io`; `driver-image` names the driver in a registry of your own.
 
 ## Control plane: its data, and upgrades
+
+This is about [thin clusters](#thin-clusters); the upgrade is asked for in the same way with
+[three control plane VMs](#clusters-with-three-control-plane-vms).
 
 The data of a cluster (etcd) is on a disk of its own, `ovks-<id>-data`, 10 GiB in the storage domain
 of the image of the nodes. **Do not delete or detach it:** the control plane VM can be replaced, this
@@ -268,10 +371,13 @@ persistent volumes. It is of use only with the cluster it was made of: when that
 When a cluster cannot be backed up, its `health` has the problem `BackupFailed`.
 
 `POST /v1/clusters/{id}/restore` with a `backup_id` goes back to one, when the data disk is lost or damaged,
-or an upgrade has gone wrong:
+two of three control plane VMs are lost, or an upgrade has gone wrong:
 
 - The control plane VM is replaced, with a new data disk and the version of Kubernetes of the backup. The
   API does not answer for some minutes. The old data disk is deleted at the end.
+- Of three control plane VMs all are deleted first: one that still runs would answer with the old data. A new
+  one starts from the backup, and two others join it. A VM the engine cannot delete, because its host does not
+  answer, holds the restore: `status_reason` names it. Confirm in WebAdmin that the host has been rebooted.
 - **What was changed in the cluster since the backup is lost.** The controllers make the cluster fit to the
   old state again: they start pods that were deleted since, and stop ones that came since.
 - Workers that joined after the backup are replaced. Node groups with a newer version than the backup are
@@ -312,7 +418,7 @@ persistent volume in one:
 No data is lost. To go on, delete the snapshots of the VM in WebAdmin (Compute → Virtual Machines →
 the VM → Snapshots); the rest happens by itself.
 
-The control plane VM has such a disk always: with a snapshot it cannot be replaced or upgraded.
+The control plane VM of a thin cluster has such a disk always: with a snapshot it cannot be replaced or upgraded.
 
 A snapshot of a node is no backup of the cluster either: nodes are replaced, not restored.
 
@@ -324,7 +430,7 @@ origin `ovirt-k8s-service` and the VM or the oVirt cluster it is about:
 | Severity | Events |
 |---|---|
 | normal | a cluster or a node group is created, changed, scaled, ready, deleted; the control plane is upgraded; a backup is restored; a user makes or deletes a backup; a node is ready or deleted; a persistent volume is created, expanded or deleted; a kubeconfig is issued; a change of the catalog of the versions. With the name of the user who asked for it |
-| warning | the API of a cluster does not answer; the control plane VM is gone and another one goes on with its data; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM; a cluster cannot be backed up; a user has asked for a restore |
+| warning | the API of a cluster does not answer; its floating IP is gone; the control plane VM is gone and another one goes on with its data; one of several control plane VMs is replaced; a node is not ready any more, did not start in time or was deleted without being empty; a node group has too few nodes; the cluster-autoscaler of a cluster does not run; a persistent volume cannot be detached from a VM; a cluster cannot be backed up; a user has asked for a restore |
 | error | the creation of a cluster has failed |
 | alert | a second machine has asked for the configuration of a node |
 
@@ -348,9 +454,10 @@ written at every start.
 | Section | Key | Default | |
 |---|---|---|---|
 | `API` | `host`, `port` | `127.0.0.1`, `8096` | where the API listens, behind the engine's Apache at `/ovirt-k8s-service-api/` |
-| | `public-url` | `https://<host of the engine>/ovirt-k8s-service-api` | the address for the nodes and for ovirt-autoscaling |
-| | `public-ca-file` | `/etc/pki/ovirt-engine/apache-ca.pem` | its certificate authorities; the nodes trust no others |
+| | `public-url` | `https://<host of the engine>/ovirt-k8s-service-api` | the address for the users and for ovirt-autoscaling |
+| | `public-ca-file` | `/etc/pki/ovirt-engine/apache-ca.pem` | its certificate authorities |
 | | `metrics-token` | | `GET /metrics` asks for this bearer token; without it that is open |
+| `CLUSTERS` | `host`, `port` | all addresses, `9443` | where the service listens for [the clusters](#connection-with-the-clusters) |
 | `AUTH` | `admin-role-id` | `00000000-0000-0000-0000-000000000001` | the role of the engine a user must have: SuperUser |
 | | `admin-role-scope` | `system` | `system`: on the whole system; `any`: on any object |
 | | `token-cache-seconds` | `60` | how long a user is let in without asking the engine again, 0..3600 |
@@ -361,7 +468,7 @@ written at every start.
 | | `ca-file` | | certificate authorities of the engine, ovirt-autoscaling and ovirt-provider-ovn, e.g. `/etc/pki/ovirt-engine/ca.pem`; the ones of the system are trusted anyway |
 | | `username`, `password` | | an account of the engine, `<user>@<profile>`, used for ovirt-autoscaling as well |
 | | `password-file` | | instead of `password`: a file with it in the first line |
-| `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.1.1 or later |
+| `AUTOSCALING` | `url` | | the address of ovirt-autoscaling before `/v2`; 2.3.0 or later |
 | | `cluster-configuration-profile-id` | | the cluster configuration profile for the groups, made for this service |
 | | `notification-ca-file` | `/run/ovirt-autoscaling/ca.pem` | the certificate authorities of `public-url` for the messages of ovirt-autoscaling: a file in its container |
 | `PROVIDER_OVN` | `keystone-url` | | the identity service of ovirt-provider-ovn, `https://<host>:35357/v2.0`; its `octavia-port` must not be 0 |
@@ -374,7 +481,7 @@ written at every start.
 | | `every` | `21600` | seconds between two backups of a cluster, 600..604800; 0: none |
 | | `keep` | `12` | how many of each cluster are kept, 1..1000 |
 | `VOLUMES` | `storage-domains` | | the storage domains of the engine for the persistent volumes of the clusters, separated by commas; without them no volumes can be made. See [Persistent volumes](#persistent-volumes) |
-| | `driver-image` | `ghcr.io/ride7thus/ovirt-csi-driver:0.2.0` | the container image of ovirt-csi-driver |
+| | `driver-image` | `ghcr.io/ride7thus/ovirt-csi-driver:0.2.0`, by its digest | the container image of ovirt-csi-driver |
 | `LOGGING` | `level` | `info` | `debug`, `info`, `warn` or `error`; the log is JSON lines |
 
 The service starts without its neighbours; `GET /v1/info` tells which of them it can use.

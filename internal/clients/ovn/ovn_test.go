@@ -109,6 +109,50 @@ func TestClusterNetwork(t *testing.T) {
 	}
 }
 
+func TestNames(t *testing.T) {
+	server, client := start(t, clients.Timeout)
+	id, subnet := server.AddNetwork("k8s", "10.0.0.0/24")
+	network, err := client.Network(t.Context(), id)
+	if err != nil || network.Domain != nil {
+		t.Fatalf("a provider without names: %v %+v", err, network)
+	}
+	if network, err = client.SetDomain(t.Context(), network, "ovks.internal."); err != nil || network.Domain != nil {
+		t.Errorf("it takes the domain: %v %+v", err, network)
+	}
+	server.ServeNames(false)
+	if network, err = client.SetDomain(t.Context(), network, "ovks.internal."); err != nil || network.Domain == nil || *network.Domain != "ovks.internal." {
+		t.Errorf("%v %+v", err, network)
+	}
+	balancer, err := client.CreateLoadBalancer(t.Context(), balancer(subnet))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.NamePort(t.Context(), balancer.VIPPortID, "prod-api"); err != nil || server.Names()["prod-api"] != "Octavia" {
+		t.Errorf("%v %v", err, server.Names())
+	}
+	server.ServeNames(true)
+	if err := client.NamePort(t.Context(), balancer.VIPPortID, "prod-api"); !clients.IsRefused(err) {
+		t.Error(err)
+	}
+}
+
+func TestServiceProxy(t *testing.T) {
+	server, client := start(t, clients.Timeout)
+	id, _ := server.AddNetwork("k8s", "10.0.0.0/24")
+	network, err := client.Network(t.Context(), id)
+	if err != nil || network.ServiceProxy == nil || *network.ServiceProxy || network.ServiceIP != "" || network.ServicePort != 0 {
+		t.Fatalf("%v %+v", err, network)
+	}
+	network, err = client.EnableServiceProxy(t.Context(), network)
+	if err != nil || !*network.ServiceProxy || network.ServiceIP != "10.0.0.250" || network.ServicePort != 9443 || network.Name != "k8s" {
+		t.Errorf("%v %+v", err, network)
+	}
+	server.WithoutServiceProxy()
+	if network, err = client.Network(t.Context(), id); err != nil || network.ServiceProxy != nil {
+		t.Errorf("a provider without it: %v %+v", err, network)
+	}
+}
+
 func TestSecurityGroups(t *testing.T) {
 	server, client := start(t, clients.Timeout)
 	ctx := t.Context()

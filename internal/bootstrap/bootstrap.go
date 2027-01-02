@@ -134,6 +134,13 @@ func (s *Service) Bootstrap(ctx context.Context, vm uuid.UUID, key, token secret
 		if p.disk, err = s.dataDisk(ctx, cluster, vm); err != nil {
 			return nil, err
 		}
+		if p.disk == nil && cluster.RestoreID != nil {
+			// an action of its own: an older agent would not see the snapshot and make an empty cluster
+			p.action = openapi.BootstrapActionRestore
+			if p.snapshot, err = s.snapshotOf(ctx, cluster); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if p.bundle, err = pki.Load(ctx, s.Store, cluster.ID); err != nil {
 		return nil, fmt.Errorf("the certificate authorities of the cluster %s: %w", cluster.ID, err)
@@ -142,7 +149,7 @@ func (s *Service) Bootstrap(ctx context.Context, vm uuid.UUID, key, token secret
 	if err != nil {
 		return nil, err
 	}
-	if p.action != openapi.BootstrapActionInit {
+	if p.action == openapi.BootstrapActionJoin || p.action == openapi.BootstrapActionJoinControlPlane {
 		if err := s.Issue(ctx, *cluster.Endpoint, p.bundle, p.token, p.name); err != nil {
 			return nil, &UnavailableError{"the API of the cluster", err}
 		}

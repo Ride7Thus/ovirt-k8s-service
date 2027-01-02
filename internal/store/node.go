@@ -210,6 +210,11 @@ func decide(tx *gorm.DB, cluster *Cluster, node *Node) (NodeTurn, error) {
 	}
 	if moves {
 		for _, other := range others {
+			if other.Superseded && cluster.ControlPlaneReplicas > 1 {
+				// it would serve the data of before at the same address; the controller forgets it when its
+				// VM is gone
+				return NodeTurn{}, nil
+			}
 			if other.IsInit {
 				return NodeTurn{InitVM: &other.VMID}, nil
 			}
@@ -429,7 +434,9 @@ func readiness(node *Node, facts NodeFacts) *Event {
 func (s *Store) RemoveNode(ctx context.Context, vm uuid.UUID) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		node := Node{VMID: vm}
-		result := tx.Clauses(clause.Returning{}).Where("NOT is_init").Delete(&node)
+		// with several control plane nodes the first one is as the others once the cluster is there
+		result := tx.Clauses(clause.Returning{}).Where("NOT is_init OR cluster_id IN (?)",
+			tx.Model(&Cluster{}).Select("id").Where("control_plane_replicas > 1 AND api_seen_at IS NOT NULL")).Delete(&node)
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error
 		}

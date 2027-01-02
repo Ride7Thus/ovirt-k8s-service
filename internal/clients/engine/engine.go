@@ -199,6 +199,38 @@ func (c *Client) VM(ctx context.Context, id string) (VM, error) {
 	return vm, err
 }
 
+// NICs returns the VMs by the ids of their NICs, of those with a name that begins with prefix; "" is for all. This is
+// what the engine writes as the device of a port in OVN; it does not find a VM by it.
+func (c *Client) NICs(ctx context.Context, prefix string) (map[string]string, error) {
+	var answer struct {
+		VMs []struct {
+			ID   string `json:"id"`
+			NICs *struct {
+				List []struct {
+					ID string `json:"id"`
+				} `json:"nic"`
+			} `json:"nics"`
+		} `json:"vm"`
+	}
+	query := url.Values{"follow": {"nics"}}
+	if prefix != "" {
+		query.Set("search", "name="+prefix+"*")
+	}
+	if err := c.get(ctx, "/vms?"+query.Encode(), &answer); err != nil {
+		return nil, err
+	}
+	vms := map[string]string{}
+	for _, vm := range answer.VMs {
+		if vm.NICs == nil {
+			return nil, errors.New("the engine does not tell the NICs of its VMs")
+		}
+		for _, nic := range vm.NICs.List {
+			vms[nic.ID] = vm.ID
+		}
+	}
+	return vms, nil
+}
+
 // HasSnapshots tells whether a VM has snapshots. The engine lets no disk go that is in one of them.
 func (c *Client) HasSnapshots(ctx context.Context, vm string) (bool, error) {
 	var answer struct {

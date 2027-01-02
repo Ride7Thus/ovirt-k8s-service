@@ -1,0 +1,30 @@
+# The connection of a control plane node to ovirt-k8s-service, which reaches the Kubernetes API of the node
+# only through it. ovks-node enables the unit.
+[Unit]
+Description=Connection to ovirt-k8s-service
+Documentation=https://github.com/Ride7Thus/ovirt-k8s-service
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/ovirt-k8s-service/link.json
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/ovks-node link
+Restart=always
+RestartSec=5
+# it reads the key of the service accounts, and changes nothing
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

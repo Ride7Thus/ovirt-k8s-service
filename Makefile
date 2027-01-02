@@ -22,7 +22,7 @@ TEST_RPM_IMAGE := localhost/ovirt-k8s-service-test-rpm
 HELM_IMAGE ?= docker.io/alpine/helm:3.22.2
 # the oldest one an engine comes with, and the newest
 PG_VERSIONS := 12 18
-AUTOSCALER_VERSION := $(shell sed -n 's/^ARG AUTOSCALER_IMAGE=.*:v\(.*\)@.*/\1/p' container/Containerfile)
+AUTOSCALER_VERSION := $(shell sed -n 's/^ARG AUTOSCALER_VERSION=//p' container/Containerfile)
 HOST_ARCH := $(shell uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 # where the neighbours are checked out, for contracts-sync
 NEIGHBOURS ?= ..
@@ -92,7 +92,7 @@ fmt: ## Format the Go code
 test: ## Unit tests with the race detector
 	$(call run,$(GO_IMAGE)) go test -race ./...
 
-# the program of the official image
+# built from the sources of Kubernetes, with the provider externalgrpc alone
 dist/cluster-autoscaler-$(AUTOSCALER_VERSION)-%/cluster-autoscaler:
 	$(ENGINE) build --platform linux/$* --target autoscaler --output type=local,dest=$(@D) -f container/Containerfile .
 
@@ -111,7 +111,7 @@ test-db-%:
 		i=$$((i + 1)); [ $$i -lt 60 ] || { $(ENGINE) logs $$pg; exit 1; }; sleep 0.5; done; \
 	echo "PostgreSQL $*"; \
 	$(call run,--network container:$$pg -e OVKS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1/postgres \
-		$(GO_IMAGE)) go test -race -count=1 $(TEST_DB)
+		$(GO_IMAGE)) go test -race -count=1 -timeout 20m $(TEST_DB)
 
 build: dist/cluster-autoscaler-$(AUTOSCALER_VERSION)-$(or $(GOARCH),$(HOST_ARCH))/cluster-autoscaler ## Static binaries in dist/ (GOARCH=amd64 to cross-build)
 	cp $< dist/cluster-autoscaler
@@ -152,11 +152,11 @@ test-node-upgrade: ## Another VM takes over the data of a control plane: from th
 	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) \
 		$(QEMU_IMAGE) node-image/test-upgrade.sh $(OS) $(FROM)
 
-test-node-restore: ## A control plane is lost with its disk, and another one starts from a backup (OS=)
+test-node-restore: ## A control plane is lost with its disk, and another one starts from a backup (OS=, SEVERAL=1 as one of several, AGENT=dist/ovks-node)
 	$(call run,-e GOARCH=amd64 $(GO_IMAGE)) sh -euc 'mkdir -p dist; CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/snapshot ./hack/snapshot'
 	$(ENGINE) build -q -t $(QEMU_IMAGE) -f node-image/Containerfile node-image
-	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) \
-		$(QEMU_IMAGE) node-image/test-restore.sh $(OS)
+	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) -e AGENT=$(AGENT) \
+		$(QEMU_IMAGE) node-image/test-restore.sh $(OS) $(if $(SEVERAL),several)
 
 # systemd and podman run in the container: it needs --privileged, and a volume for the images
 test-rpm: ## The RPMs of `make image-tar rpm` on a made-up engine host

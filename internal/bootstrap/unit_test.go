@@ -78,6 +78,12 @@ func TestConfig(t *testing.T) {
 				t.Errorf("%s: no %q in\n%s", action, text, config.KubeadmConfig)
 			}
 		}
+		if internal := "https://prod-api.ovks.internal:6443"; action == openapi.BootstrapActionInit {
+			p.cluster.InternalEndpoint = &internal
+			if config, err = p.config(); err != nil || !strings.Contains(config.KubeadmConfig, "- prod-api.ovks.internal\n") {
+				t.Errorf("the certificate has not the name in the network: %v\n%s", err, config.KubeadmConfig)
+			}
+		}
 		p.cluster.VIPAddress = nil
 		if _, err := p.config(); err == nil {
 			t.Errorf("%s without an address of the API", action)
@@ -108,5 +114,15 @@ func TestAnotherControlPlaneKeepsTheAddons(t *testing.T) {
 		if _, has := documents[0]["skipPhases"]; has != skips {
 			t.Errorf("may be empty %t: %v", empty, documents[0])
 		}
+	}
+	p := planOf(openapi.BootstrapActionRestore)
+	p.snapshot = &openapi.DataSnapshot{ID: uuid.New()}
+	documents, err := p.initialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration, _ := documents[0]["nodeRegistration"].(object)
+	if documents[0]["skipPhases"] == nil || registration["ignorePreflightErrors"] == nil {
+		t.Errorf("from a backup: %v", documents[0])
 	}
 }

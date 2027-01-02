@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/redact"
@@ -26,12 +28,18 @@ const (
 	pointerPath = "/etc/ovirt-k8s-service/node.json"
 	caPath      = "/etc/pki/ovirt-k8s-service/ca.pem"
 	hostsPath   = "/etc/hosts"
+	linkPath    = "/etc/ovirt-k8s-service/link.json"
+	keyPath     = "/etc/kubernetes/pki/sa.key"
 	stateDir    = "/var/lib/ovirt-k8s-service"
 	// the configuration of kubeadm has a token: it is in memory only
 	kubeadmPath = "/run/ovirt-k8s-service/kubeadm.yaml"
 
 	criSocket = "unix:///run/containerd/containerd.sock"
 	unit      = "ovks-node.service"
+	linkUnit  = "ovks-link.service"
+
+	// keepData skips the phase of `kubeadm reset` that deletes the data of etcd too
+	keepData = "--skip-phases=remove-etcd-member"
 
 	// kubeadm has timeouts of its own, of some minutes each
 	kubeadmTimeout = 20 * time.Minute
@@ -55,11 +63,13 @@ type Agent struct {
 	Logger *logrus.Logger
 	// Sleep waits; false when the context is over
 	Sleep func(context.Context, time.Duration) bool
+	// Address is the one kubeadm gives the etcd of this VM
+	Address func() (net.IP, error)
 }
 
 // New makes the agent of this VM. The output of the programs goes to w too, without secrets.
 func New(logger *logrus.Logger, w io.Writer) *Agent {
-	return &Agent{Run: runner(w), Logger: logger, Sleep: sleep}
+	return &Agent{Run: runner(w), Logger: logger, Sleep: sleep, Address: utilnet.ChooseHostInterface}
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {
@@ -94,7 +104,7 @@ func (a *Agent) Join(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
-	web, err := newHTTP(a.path(caPath))
+	web, err := newHTTP(a.path(caPath), who.Address)
 	if err != nil {
 		return err
 	}
@@ -181,6 +191,11 @@ func (j *joining) attempt(ctx context.Context) error {
 	switch config.Action {
 	case openapi.BootstrapActionInit:
 		command = "init"
+	case openapi.BootstrapActionRestore:
+		if config.Snapshot == nil {
+			return errors.New("the service wants a backup to be restored and names none")
+		}
+		command = "init"
 	case openapi.BootstrapActionJoin, openapi.BootstrapActionJoinControlPlane:
 		command = "join"
 	default:
@@ -189,15 +204,23 @@ func (j *joining) attempt(ctx context.Context) error {
 	j.Logger.WithFields(logrus.Fields{"action": config.Action, "node": config.NodeName}).Info("got the configuration")
 	reset := []string{"reset", "--force", "--cri-socket", criSocket}
 	if disk := config.DataDisk; disk != nil {
-		if err := j.mount(ctx, *disk); err != nil {
+		if err := j.mount(ctx, *disk, config.NodeName); err != nil {
 			if ctx.Err() != nil {
 				return context.Cause(ctx)
 			}
 			// another VM may do better; the data stays as it is
 			return j.fail("data disk", err.Error())
 		}
-		// this phase deletes the data of etcd too
-		reset = append(reset, "--skip-phases=remove-etcd-member")
+		reset = append(reset, keepData)
+	}
+	if config.Action == openapi.BootstrapActionRestore {
+		if err := j.restoreHere(ctx, *config.Snapshot, config.NodeName); err != nil {
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			return j.fail("backup", err.Error())
+		}
+		reset = append(reset, keepData)
 	}
 	again := s.Attempts > 0
 	if again {
@@ -212,6 +235,11 @@ func (j *joining) attempt(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = os.Remove(j.path(kubeadmPath)) }()
+	if config.Action != openapi.BootstrapActionJoin {
+		if err := j.startLink(ctx, config); err != nil {
+			return err
+		}
+	}
 	j.progress(ctx, "")
 
 	if !again { // as late as possible: from here on a control plane node cannot try again

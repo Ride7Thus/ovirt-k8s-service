@@ -12,7 +12,7 @@ import (
 )
 
 // controlPlaneReplicas are the sizes of a control plane the service can create.
-var controlPlaneReplicas = []int32{1}
+var controlPlaneReplicas = []int32{1, 3}
 
 // handlers are the operations of the contract. A request reaches them authorized and valid.
 type handlers struct {

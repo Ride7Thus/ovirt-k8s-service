@@ -99,6 +99,10 @@ func (s *server) ListEvents(_ context.Context, r openapi.ListEventsRequestObject
 	return openapi.ListEvents200JSONResponse{}, nil
 }
 
+func (s *server) ListAllEvents(context.Context, openapi.ListAllEventsRequestObject) (openapi.ListAllEventsResponseObject, error) {
+	return nil, errUnused
+}
+
 // open lets everybody in.
 func open() map[string]Authenticator {
 	pass := func(r *http.Request) (*http.Request, error) { return r, nil }
@@ -193,6 +197,25 @@ func TestPaths(t *testing.T) {
 }
 
 // Without an authenticator nothing but the information is open, whatever the request looks like.
+// What the VMs of the clusters may ask is not for the others, and the other way round.
+func TestSplit(t *testing.T) {
+	all := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	public, clusters := Split(all, logging.Discard())
+	for path, inside := range map[string]bool{
+		"/node/v1/bootstrap": true, "/csi/v1/clusters/1/volumes": true, "/v1/clusters": false, "/metrics": false, "/hooks/v1/lifecycle": false, "/": false,
+		"/nodes": false,
+	} {
+		for i, handler := range []http.Handler{public, clusters} {
+			want := inside == (i == 1)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+			if got := w.Code == http.StatusTeapot; got != want || !want && w.Code != http.StatusNotFound {
+				t.Errorf("%s: %d", path, w.Code)
+			}
+		}
+	}
+}
+
 func TestClosedWithoutAuthorization(t *testing.T) {
 	handler := newTest(t, io.Discard, nil, info(true, nil))
 	all, err := operations()
@@ -300,7 +323,7 @@ func TestNoClusterWithOldAutoscaling(t *testing.T) {
 	scaling.SetVersion("2.0.0")
 	answer := call(t, handler, http.MethodPost, "/v1/clusters", minimalCluster)
 	if answer.Code != http.StatusBadGateway ||
-		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.1.1 or later is needed") {
+		!strings.Contains(answer.Body.String(), "ovirt-autoscaling 2.0.0 is too old: 2.3.0 or later is needed") {
 		t.Errorf("%d %s", answer.Code, answer.Body)
 	}
 }
@@ -404,7 +427,7 @@ func TestInvalid(t *testing.T) {
 		{clusters, "kubernetes_version", nil, "", "is required"},
 		{clusters, "kubernetes_version", "1.37.5", "", "must be a minor version"},
 		{clusters, "control_plane.replicas", 2, "", "must be one of: 1, 3, 5"},
-		{clusters, "control_plane.replicas", 3, "", "supports 1"},
+		{clusters, "control_plane.replicas", 5, "", "supports 1, 3"},
 		{clusters, "control_plane.cpu", 1, "", "must be at least 2"},
 		{clusters, "control_plane.cpu", 2.5, "", "must be an integer"},
 		{clusters, "control_plane.cpu", 1e10, "", "is out of range"},

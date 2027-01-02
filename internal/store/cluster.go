@@ -263,6 +263,13 @@ func (s *Store) Events(ctx context.Context, cluster uuid.UUID, limit int) ([]Eve
 	return rows, err
 }
 
+// AllEvents returns the last events of all clusters, the newest first.
+func (s *Store) AllEvents(ctx context.Context, limit int) ([]Event, error) {
+	var rows []Event
+	err := s.db.WithContext(ctx).Order("id DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 // Resources returns the objects clusters have in the other services.
 func (s *Store) Resources(ctx context.Context, clusters ...uuid.UUID) ([]Resource, error) {
 	var rows []Resource

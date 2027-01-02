@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +68,11 @@ type Runner struct {
 	Settings Settings
 	Logger   *logrus.Logger
 
+	// Through is how the APIs of the clusters are reached; nil: by their addresses
+	Through kube.Through
+	// Serve passes the connections of a listener on to the API of a cluster; set when Through is
+	Serve func(ctx context.Context, listener net.Listener, cluster uuid.UUID)
+
 	// allow gives the cluster-autoscaler its rights in the cluster
 	allow func(ctx context.Context, endpoint string, authorities *pki.Bundle) error
 	// every is how often the clusters are read
@@ -77,19 +83,18 @@ type Runner struct {
 
 // New makes a runner.
 func New(database Store, machines Machines, settings Settings, logger *logrus.Logger) *Runner {
-	return &Runner{
-		Store: database, Machines: machines, Settings: settings, Logger: logger, every: 5 * time.Second, firstPause: firstPause,
-		allow: func(ctx context.Context, endpoint string, authorities *pki.Bundle) error {
-			api, err := kube.Connect(endpoint, authorities)
-			if err != nil {
-				return err
-			}
-			if err := api.Ready(ctx); err != nil {
-				return &awayError{err}
-			}
-			return api.Apply(ctx, addons.Autoscaler)
-		},
+	r := &Runner{Store: database, Machines: machines, Settings: settings, Logger: logger, every: 5 * time.Second, firstPause: firstPause}
+	r.allow = func(ctx context.Context, endpoint string, authorities *pki.Bundle) error {
+		api, err := r.Through.Connect(endpoint, authorities)
+		if err != nil {
+			return err
+		}
+		if err := api.Ready(ctx); err != nil {
+			return &awayError{err}
+		}
+		return api.Apply(ctx, addons.Autoscaler)
 	}
+	return r
 }
 
 // Run works until ctx is done, and returns when all cluster-autoscalers have ended.
@@ -263,13 +268,17 @@ func (p *process) run(ctx context.Context, log *logrus.Entry) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	arguments, err := p.files(dir, authorities)
+	limited, cancel := context.WithTimeout(ctx, renewAfter)
+	defer cancel()
+	server, name, err := p.server(limited)
+	if err != nil {
+		return err
+	}
+	arguments, err := p.files(dir, authorities, server, name)
 	if err != nil {
 		return err
 	}
 
-	limited, cancel := context.WithTimeout(ctx, renewAfter)
-	defer cancel()
 	command := exec.CommandContext(limited, p.Settings.Program, arguments...) // #nosec G204 -- named in the configuration
 	// it needs nothing of the environment, where the passwords of this service may be
 	command.Env, command.Dir = []string{"HOME=" + dir, "TMPDIR=" + dir}, dir
@@ -297,9 +306,27 @@ func (p *process) run(ctx context.Context, log *logrus.Entry) error {
 	return err
 }
 
+// server returns the address of the API of the cluster for the program, and the name in its certificate
+// when that is another one. The program can only connect to an address: one of this host leads there.
+func (p *process) server(ctx context.Context) (string, string, error) {
+	if p.Serve == nil {
+		return *p.cluster.Endpoint, "", nil
+	}
+	endpoint, err := url.Parse(*p.cluster.Endpoint)
+	if err != nil {
+		return "", "", err
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", "", err
+	}
+	go p.Serve(ctx, listener, p.cluster.ID)
+	return "https://" + listener.Addr().String(), endpoint.Hostname(), nil
+}
+
 // files writes what the program reads and returns its arguments.
-func (p *process) files(dir string, authorities *pki.Bundle) ([]string, error) {
-	kubeconfig, err := authorities.AutoscalerKubeconfig(p.cluster.Name, *p.cluster.Endpoint, credentialsTTL)
+func (p *process) files(dir string, authorities *pki.Bundle, server, name string) ([]string, error) {
+	kubeconfig, err := authorities.AutoscalerKubeconfig(p.cluster.Name, server, name, credentialsTTL)
 	if err != nil {
 		return nil, err
 	}

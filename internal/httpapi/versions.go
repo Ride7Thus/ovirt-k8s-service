@@ -14,7 +14,9 @@ import (
 func versionOf(row *store.KubernetesVersion) openapi.KubernetesVersion {
 	v := openapi.KubernetesVersion{Version: row.Version, Status: row.Status, DefaultOs: row.DefaultOS, Images: []openapi.NodeImage{}}
 	for _, image := range row.Images {
-		v.Images = append(v.Images, openapi.NodeImage{Os: image.OS, Patch: image.Patch, TemplateID: image.TemplateID})
+		v.Images = append(v.Images, openapi.NodeImage{
+			Os: image.OS, Architecture: openapi.NodeArchitectureAmd64, Patch: image.Patch, TemplateID: image.TemplateID,
+		})
 	}
 	if image := row.Image(row.DefaultOS); image != nil {
 		v.Patch, v.TemplateID = image.Patch, image.TemplateID

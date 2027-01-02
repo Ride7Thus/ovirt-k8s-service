@@ -55,15 +55,22 @@ func (s *Service) dataDisk(ctx context.Context, cluster *store.Cluster, vm uuid.
 	default:
 		disk := &openapi.DataDisk{ID: id, Path: etcdDirectory, MayBeEmpty: cluster.APISeenAt == nil}
 		if cluster.RestoreID != nil {
-			from, err := s.Store.Backup(ctx, cluster.ID, *cluster.RestoreID)
-			if err != nil {
-				return nil, fmt.Errorf("the backup %s: %w", cluster.RestoreID, err)
+			if disk.Snapshot, err = s.snapshotOf(ctx, cluster); err != nil {
+				return nil, err
 			}
-			disk.Snapshot = &openapi.DataSnapshot{ID: from.ID, SizeBytes: *from.DataBytes, Sha256: hex.EncodeToString(from.SHA256)}
 		}
 		return disk, nil
 	}
 	return nil, s.waits(ctx, cluster, vm, reason)
+}
+
+// snapshotOf describes the backup a cluster goes back to.
+func (s *Service) snapshotOf(ctx context.Context, cluster *store.Cluster) (*openapi.DataSnapshot, error) {
+	from, err := s.Store.Backup(ctx, cluster.ID, *cluster.RestoreID)
+	if err != nil {
+		return nil, fmt.Errorf("the backup %s: %w", cluster.RestoreID, err)
+	}
+	return &openapi.DataSnapshot{ID: from.ID, SizeBytes: *from.DataBytes, Sha256: hex.EncodeToString(from.SHA256)}, nil
 }
 
 func (s *Service) waits(ctx context.Context, cluster *store.Cluster, vm uuid.UUID, reason string) error {

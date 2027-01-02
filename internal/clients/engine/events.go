@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/clients"
@@ -40,4 +42,29 @@ func (c *Client) AddEvent(ctx context.Context, event Event) error {
 		return nil
 	}
 	return err
+}
+
+// cannotRun is the type of the event for a VM that the engine does not start.
+const cannotRun = "54"
+
+// refusal finds the reasons in "Failed to run VM x due to a failed validation: [a, b] (User: y)."
+var refusal = regexp.MustCompile(`(?s)failed validation: \[(.+)\] \(User`)
+
+// WhyNotRunning returns why the engine did not start a VM the last time, "" when it does not tell.
+func (c *Client) WhyNotRunning(ctx context.Context, name string) (string, error) {
+	var answer struct {
+		Events []struct {
+			Description string `json:"description"`
+		} `json:"event"`
+	}
+	search := url.Values{"search": {"vm.name=" + name + " and type=" + cannotRun + " sortby time desc"}, "max": {"1"}}
+	if err := c.get(ctx, "/events?"+search.Encode(), &answer); err != nil || len(answer.Events) == 0 {
+		return "", err
+	}
+	found := refusal.FindStringSubmatch(answer.Events[0].Description)
+	if found == nil {
+		return "", nil
+	}
+	// the engine joins its sentences with commas
+	return strings.ReplaceAll(strings.ReplaceAll(found[1], ":, ", ": "), "., ", ". "), nil
 }

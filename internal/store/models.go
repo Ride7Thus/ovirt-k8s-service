@@ -74,6 +74,8 @@ type Cluster struct {
 	StatusReason *string
 	// Endpoint is the address of the API for users and for this service, https://<floating IP>:6443
 	Endpoint *string
+	// InternalEndpoint is the address of the API by name for the VMs in its network; nil: there is no DNS
+	InternalEndpoint *string
 	// VIPAddress is the address of the API for the nodes
 	VIPAddress      *string `gorm:"column:vip_address"`
 	CACertificate   *string `gorm:"column:ca_certificate"`
@@ -90,7 +92,7 @@ type Cluster struct {
 	DataOldest int32
 	Issues     []openapi.HealthIssue `gorm:"serializer:json;default:'[]'"`
 	// APISeenAt is the first answer of the Kubernetes API; from then on the init role moves only with the
-	// data disk
+	// data disk. The restore of several control plane nodes begins without it, as a new cluster does
 	APISeenAt *time.Time `gorm:"column:api_seen_at"`
 	// TouchedAt is when something happened that the controller should look at now
 	TouchedAt *time.Time
@@ -173,7 +175,8 @@ type Node struct {
 	// BootstrappedAt is when kubeadm was done on it; the node may not be ready yet
 	BootstrappedAt *time.Time
 	LifecycleState *string
-	// Superseded: a control plane VM with the data of before a restore
+	// Superseded: a control plane VM with the data of before a restore. It never has the init role when
+	// there are several
 	Superseded      bool
 	KubernetesReady bool
 	KubeletVersion  *string

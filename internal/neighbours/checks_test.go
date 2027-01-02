@@ -38,6 +38,8 @@ func TestCheckCluster(t *testing.T) {
 	w.ovn.AddRouter("r2", "", inside.String())
 	w.ovn.AddRouter("r3", external, far.String())
 	w.ovn.AddRouter("r4", private, hidden.String())
+	plain, bare := network("plain", "10.0.6.0/24")
+	w.ovn.Change(plain, physical)
 	profiles := map[uuid.UUID]uuid.UUID{
 		nodes: profile("nodes"), alone: profile("alone"), inside: profile("inside"), far: profile("far"), hidden: profile("hidden"),
 	}
@@ -57,7 +59,8 @@ func TestCheckCluster(t *testing.T) {
 		"a profile of another network": {
 			func(c *store.Cluster) { c.VnicProfileID = profiles[far] }, "network.vnic_profile_id", "is of the network far",
 		},
-		"no router": {func(c *store.Cluster) { c.SubnetID, c.VnicProfileID = alone, profiles[alone] }, "network.subnet_id", "has no router"},
+		"a physical network": {func(c *store.Cluster) { c.SubnetID = bare }, "network.subnet_id", "is in a physical network"},
+		"no router":          {func(c *store.Cluster) { c.SubnetID, c.VnicProfileID = alone, profiles[alone] }, "network.subnet_id", "has no router"},
 		"a router without a gateway": {
 			func(c *store.Cluster) { c.SubnetID, c.VnicProfileID = inside, profiles[inside] }, "network.external_network_id", "no gateway",
 		},
@@ -93,6 +96,12 @@ func TestCheckCluster(t *testing.T) {
 	err := w.CheckCluster(t.Context(), &store.Cluster{SubnetID: nodes, VnicProfileID: profiles[nodes], ExternalNetworkID: uuid.MustParse(external)})
 	if text := clients.Describe(err); !strings.Contains(text, "answered 503") || strings.Contains(text, "127.0.0.1") {
 		t.Errorf("a failure is not an answer: %v", err)
+	}
+
+	w.ovn.WithoutServiceProxy()
+	err = w.CheckCluster(t.Context(), &store.Cluster{SubnetID: nodes, VnicProfileID: profiles[nodes], ExternalNetworkID: uuid.MustParse(external)})
+	if err == nil || !strings.Contains(err.Error(), "ovirt-provider-ovn is too old") {
+		t.Errorf("a provider without a service proxy: %v", err)
 	}
 }
 

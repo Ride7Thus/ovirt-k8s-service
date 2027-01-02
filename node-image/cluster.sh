@@ -63,6 +63,7 @@ seed() {
     mkdir "$dir"
     cp $here/test/* internal/addons/{cilium,system}.yaml "$work"/tls.* "$dir"
     [ ! -d "$work/extra" ] || cp "$work"/extra/* "$dir"
+    [ -z "${AGENT:-}" ] || cp "$AGENT" "$dir/ovks-node"
     jq -n --arg action "$2" --arg name "$1" --rawfile config "$work/$1.yaml" --arg api "$6" --argjson more "$more" '{action: $action, node_name: $name,
         provider_id: "ovirt://test", files: [], kubeadm_config: $config, hosts: [{ip: $api, names: ["api.ovks.internal"]}],
         hosts_after: []} + $more' > "$dir/bootstrap.json"
@@ -75,6 +76,7 @@ EOT
     # as the service writes it for the VMs; the check starts at every boot
     jq -n --rawfile ca "$work/tls.crt" --arg name "$1" --arg check "$7" '{
         bootcmd: (["mkdir -p /run/seed", "mount -o ro /dev/disk/by-label/cidata /run/seed",
+            "[ ! -e /run/seed/ovks-node ] || install -m 0755 /run/seed/ovks-node /usr/bin/ovks-node",
             "systemd-run --no-block --unit test-server python3 /run/seed/server.py /run/seed/bootstrap.json"] +
             if $check == "" then [] else ["systemd-run --no-block --unit test-check bash /run/seed/\($check)"] end),
         write_files: [

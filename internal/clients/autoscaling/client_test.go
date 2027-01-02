@@ -89,8 +89,8 @@ func (w *world) states(t *testing.T, group uuid.UUID) []string {
 func TestVersion(t *testing.T) {
 	w := start(t, clients.Timeout)
 	for version, good := range map[string]bool{
-		"2.1.1": true, "2.1.1.dev3": true, "2.1.1rc1": true, "2.10.0": true, "3.0.0": true,
-		"2.0.0": false, "2.1.0": false, "1.9.9": false, "unknown": false, "": false,
+		"2.3.0": true, "2.3.0.dev3": true, "2.3.1rc1": true, "2.10.0": true, "3.0.0": true,
+		"2.0.0": false, "2.2.9": false, "1.9.9": false, "unknown": false, "": false,
 	} {
 		w.autoscaling.SetVersion(version)
 		found, err := w.client.CheckVersion(t.Context())
@@ -295,7 +295,8 @@ func TestSecurityGroups(t *testing.T) {
 	w.autoscaling.Pass()
 
 	vm := must[[]autoscaling.Instance](t)(w.client.GroupInstances(ctx, group.ID))[0].InstanceID
-	if ports := must[[]ovn.Port](t)(w.provider.Ports(ctx, ovn.Filter{"device_id": vm.String()})); len(ports) != 1 {
+	// the device of a port is the NIC
+	if ports := must[[]ovn.Port](t)(w.provider.Ports(ctx, ovn.Filter{"device_owner": ovn.VMInterface})); len(ports) != 1 || ports[0].DeviceID == vm.String() {
 		t.Errorf("ports %+v", ports)
 	}
 	if err := w.provider.DeleteSecurityGroup(ctx, nodes.ID); err == nil {

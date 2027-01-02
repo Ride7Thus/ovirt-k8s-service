@@ -86,7 +86,7 @@ func (s *Store) UpgradeCluster(ctx context.Context, id uuid.UUID, version, user 
 		}
 		if has, err := hasDataDisk(tx, id); err != nil {
 			return err
-		} else if !has || row.TemplateID == nil {
+		} else if !has && row.ControlPlaneReplicas == 1 || row.TemplateID == nil {
 			return ErrNoDataDisk
 		}
 		if version == "" {
@@ -178,7 +178,8 @@ func (e *NewerError) Error() string { return "too new: " + strings.Join(e.Groups
 var ErrNoBackup = errors.New("there is no such backup")
 
 // RestoreCluster has the control plane start again from a backup, on a new disk; the controller replaces
-// the VM. It may be asked for in an upgrade too, or in another restore.
+// the VM. Of several nodes one starts, when the VMs of before are gone, and the others join it as in a new
+// cluster. It may be asked for in an upgrade too, or in another restore.
 func (s *Store) RestoreCluster(ctx context.Context, id, backup uuid.UUID, user string) (*Cluster, error) {
 	var row *Cluster
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -191,8 +192,6 @@ func (s *Store) RestoreCluster(ctx context.Context, id, backup uuid.UUID, user s
 			return ErrClusterClosed
 		case row.Status != openapi.ClusterStatusACTIVE && row.Status != openapi.ClusterStatusUPDATING:
 			return ErrNotActive
-		case row.ControlPlaneReplicas != 1:
-			return ErrNoDataDisk
 		}
 		var from Backup
 		err = notFound(tx.Take(&from, "cluster_id = ? AND id = ? AND status = ?", id, backup, openapi.BackupStatusAVAILABLE).Error)
@@ -211,7 +210,12 @@ func (s *Store) RestoreCluster(ctx context.Context, id, backup uuid.UUID, user s
 				return err
 			}
 		}
-		if err := tx.Model(&Node{}).Where("cluster_id = ? AND role = ?", id, openapi.NodeRoleControlPlane).Update("superseded", true).Error; err != nil {
+		superseded := map[string]any{"superseded": true}
+		if row.ControlPlaneReplicas > 1 {
+			// the role is for a new VM, and the API that answers from now on is the one of before
+			superseded["is_init"], row.APISeenAt = false, nil
+		}
+		if err := tx.Model(&Node{}).Where("cluster_id = ? AND role = ?", id, openapi.NodeRoleControlPlane).Updates(superseded).Error; err != nil {
 			return err
 		}
 		if err := tx.Model(&Resource{}).Where("cluster_id = ? AND kind = ?", id, ResourceDataDisk).
@@ -223,7 +227,7 @@ func (s *Store) RestoreCluster(ctx context.Context, id, backup uuid.UUID, user s
 		row.Status, row.StatusReason, row.UpdatingSince = openapi.ClusterStatusUPDATING, nil, &now
 		row.RestoreID, row.DataGeneration = &backup, row.DataGeneration+1
 		if err := tx.Model(row).Select("kubernetes_version", "platform_version", "template_id", "status", "status_reason", "updating_since",
-			"restore_id", "data_generation", "updated_at").Updates(*row).Error; err != nil {
+			"restore_id", "data_generation", "api_seen_at", "updated_at").Updates(*row).Error; err != nil {
 			return err
 		}
 		if err := tx.Create(&Event{

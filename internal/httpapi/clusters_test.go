@@ -133,7 +133,7 @@ func TestVersions(t *testing.T) {
 	s.send(t, 200, patch, versions+"/1.37", `{"default_os":"rocky-9"}`)
 	s.send(t, 204, remove, versions+"/1.37/images/debian-13", "")
 	contains(t, s.send(t, 404, remove, versions+"/1.37/images/debian-13", ""), "no such image")
-	contains(t, s.send(t, 200, get, versions+"/1.37", ""), `"images":[{"os":"rocky-9"`)
+	contains(t, s.send(t, 200, get, versions+"/1.37", ""), `"images":[{"architecture":"amd64","os":"rocky-9"`)
 	s.engine.Fail("getTemplate", fake.Status(http.StatusServiceUnavailable))
 	contains(t, s.send(t, 502, post, versions, body("1.36", template)), "answered 503")
 
@@ -195,13 +195,14 @@ func TestClusters(t *testing.T) {
 	// what the controller and the nodes add
 	lb, group := "lb-id", uuid.NewString()
 	s.db.Insert(t,
-		&store.Resource{ClusterID: c.ID, Kind: store.ResourceLoadBalancer, Name: "x", ExternalID: &lb, Step: "x"},
-		&store.Resource{ClusterID: c.ID, Kind: store.ResourceAutoscalingGroup, Name: "x", ExternalID: &group, Step: "x"},
+		&store.Resource{ClusterID: c.ID, Kind: store.ResourceLoadBalancer, Name: "ovks-1-api", ExternalID: &lb, Step: "x"},
+		&store.Resource{ClusterID: c.ID, Kind: store.ResourceAutoscalingGroup, Name: "ovks-1-control-plane", ExternalID: &group, Step: "x"},
 		&store.NodeGroup{ID: uuid.New(), ClusterID: c.ID, Name: "default", KubernetesVersion: "1.37", OS: "rocky-9", DesiredSize: 2, MaxSize: 3, CPU: 1, MemoryGB: 1, DiskSizeGB: 1, Status: "ACTIVE"},
 		&store.Node{VMID: uuid.New(), ClusterID: c.ID, Name: "n", Role: "control-plane", BootstrapState: "Ready", BootstrapKeyHash: []byte("x"), KubernetesReady: true},
 	)
 	for _, where := range []string{path, clustersPath} {
-		contains(t, s.send(t, 200, get, where, ""), `"load_balancer_id":"lb-id"`, group, `"floating_ip_id":null`,
+		contains(t, s.send(t, 200, get, where, ""), `"load_balancer_id":"lb-id"`, `"load_balancer_name":"ovks-1-api"`, group,
+			`"autoscaling_group_name":"ovks-1-control-plane"`, `"floating_ip_id":null`, `"data_disk_name":null`,
 			`"node_groups":1`, `"nodes_desired":3`, `"nodes_ready":1`)
 	}
 
@@ -215,8 +216,8 @@ func TestClusters(t *testing.T) {
 	row.Status, row.TemplateID, row.PlatformVersion = openapi.ClusterStatusACTIVE, &old, new("1.37.3")
 	s.db.Save(t, row)
 	contains(t, s.send(t, 409, post, upgrade, "{}"), "no data disk")
-	s.db.Insert(t, &store.Resource{ClusterID: c.ID, Kind: store.ResourceDataDisk, Name: "x", ExternalID: &disk, Step: "x"})
-	contains(t, s.send(t, 200, get, path, ""), `"data_disk_id":"`+disk, `"upgrade_available":true`)
+	s.db.Insert(t, &store.Resource{ClusterID: c.ID, Kind: store.ResourceDataDisk, Name: "ovks-1-data", ExternalID: &disk, Step: "x"})
+	contains(t, s.send(t, 200, get, path, ""), `"data_disk_id":"`+disk, `"data_disk_name":"ovks-1-data"`, `"upgrade_available":true`)
 	contains(t, s.send(t, 422, post, upgrade, `{"kubernetes_version":"1.39"}`), `"field":"kubernetes_version"`, "one at a time")
 	contains(t, s.send(t, 422, post, upgrade, `{"kubernetes_version":"new"}`), "kubernetes_version")
 	contains(t, s.send(t, 200, post, upgrade, "{}"), `"status":"UPDATING"`, `"platform_version":"1.37.4"`, `"upgrade_available":false`)
@@ -225,6 +226,10 @@ func TestClusters(t *testing.T) {
 
 	contains(t, s.send(t, 200, get, path+"/nodes", ""), `"role":"control-plane"`, `"kubernetes_ready":true`)
 	contains(t, s.send(t, 200, get, path+"/events", ""), "ClusterCreated", `"user":"admin@internal"`)
+	contains(t, s.send(t, 200, get, "/v1/events", ""), "ClusterCreated", `"cluster_id":"`+c.ID.String())
+	if last := s.send(t, 200, get, "/v1/events?limit=1", ""); strings.Count(last, `"reason"`) != 1 {
+		t.Error(last)
+	}
 
 	contains(t, s.send(t, 409, remove, path, ""), "deletion protection")
 	contains(t, s.send(t, 200, patch, path, `{"deletion_protection":false}`), `"team":"web"`, `"deletion_protection":false`)

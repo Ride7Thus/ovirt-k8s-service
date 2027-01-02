@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -26,6 +28,10 @@ const (
 	// terminatingTimeout is extended while a node is drained; it is long for the time this service
 	// is down
 	terminatingTimeout = 7200
+
+	// severalDelay is how long the requests to a control plane node may take to end before it leaves; the
+	// connections that wait for changes, which all components have, would stay for ever
+	severalDelay = 15
 
 	targetName = "ovks"
 	// WebhookSecret is the name of the secret that signs the messages of ovirt-autoscaling
@@ -115,8 +121,13 @@ func (p *pass) ensureMachines(ctx context.Context, m machines) (uuid.UUID, error
 			if err != nil {
 				return "", err
 			}
+			var suspended *[]autoscaling.SuspendProcess
+			if m.group == nil && p.cluster.ControlPlaneReplicas > 1 {
+				suspended = &[]autoscaling.SuspendProcess{{Process: autoscaling.SuspendProcessProcessReplaceUnhealthy, Reason: new(suspendReason)}}
+			}
 			g, err := p.Autoscaling.CreateGroup(ctx, autoscaling.GroupCreate{
-				Name: m.name, NamingTemplate: m.naming, LaunchTemplateID: template, LaunchTemplateVersion: new("$Latest"),
+				SuspendedProcesses: suspended,
+				Name:               m.name, NamingTemplate: m.naming, LaunchTemplateID: template, LaunchTemplateVersion: new("$Latest"),
 				ClusterConfigurationProfileID: p.Settings.Autoscaling.Profile, MaxSize: int(m.maximum), NetworkInterfaces: nics,
 				ScalingMode: new(autoscaling.GroupCreateScalingModeManual), HealthCheckType: new(autoscaling.GroupCreateHealthCheckTypeOvirt),
 				InstanceMaintenancePolicy:        &m.policy,
@@ -249,7 +260,7 @@ func (p *pass) launchTemplate(ctx context.Context, m machines) (uuid.UUID, error
 			return "", err
 		},
 		create: func(ctx context.Context) (string, error) {
-			start, err := p.initialization()
+			start, err := p.initialization(ctx)
 			if err != nil {
 				return "", err
 			}
@@ -296,6 +307,9 @@ func (p *pass) controlPlaneImage(ctx context.Context) (uuid.UUID, error) {
 // returns the versions of the launch template with the size and the image asked for, and the last one.
 func (p *pass) refresh(ctx context.Context, m machines) (map[int]bool, autoscaling.LaunchTemplateVersion, error) {
 	current, latest := map[int]bool{}, autoscaling.LaunchTemplateVersion{}
+	if _, err := p.notificationTarget(ctx); err != nil {
+		return nil, latest, err
+	}
 	template, err := p.launchTemplate(ctx, m)
 	if err != nil {
 		return nil, latest, err
@@ -304,7 +318,7 @@ func (p *pass) refresh(ctx context.Context, m machines) (map[int]bool, autoscali
 	if err != nil {
 		return nil, latest, err
 	}
-	want, err := p.initialization()
+	want, err := p.initialization(ctx)
 	if err != nil {
 		return nil, latest, err
 	}
@@ -351,13 +365,13 @@ func text(s *string) string {
 
 // initialization is what a VM starts with: where this service is and how to prove who it is. It has
 // no secret of the cluster. ovirt-autoscaling fills in what is in {{ }}.
-func (p *pass) initialization() (*autoscaling.Initialization, error) {
-	authorities, err := p.Settings.API.Authorities()
+func (p *pass) initialization(ctx context.Context) (*autoscaling.Initialization, error) {
+	in, err := p.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
 	pointer, err := json.Marshal(map[string]string{ // #nosec G101 -- the token is filled in later
-		"server": p.Settings.API.PublicURL, "vm_id": "{{ vm_id }}", "vm_name": "{{ vm_name }}", "instance_token": "{{ instance_token }}",
+		"server": in.url(), "address": in.address(), "vm_id": "{{ vm_id }}", "vm_name": "{{ vm_name }}", "instance_token": "{{ instance_token }}",
 	})
 	if err != nil {
 		return nil, err
@@ -375,7 +389,7 @@ func (p *pass) initialization() (*autoscaling.Initialization, error) {
 	}{
 		Files: []file{
 			{"/etc/ovirt-k8s-service/node.json", "0600", string(pointer) + "\n"},
-			{"/etc/pki/ovirt-k8s-service/ca.pem", "0644", authorities},
+			{"/etc/pki/ovirt-k8s-service/ca.pem", "0644", p.Settings.Authority},
 		},
 		Commands: [][]string{{"systemctl", "enable", "--now", "ovks-node.service"}},
 	})
@@ -423,8 +437,8 @@ func (p *pass) hooks(ctx context.Context, group uuid.UUID) error {
 	return nil
 }
 
-// notificationTarget is where ovirt-autoscaling sends its messages: one for all clusters. Its
-// secret cannot be read back, so it is set once by each active controller.
+// notificationTarget is where ovirt-autoscaling sends its messages: one for all clusters of a
+// database. Its secret cannot be read back; its name tells which one it has.
 func (c *Controller) notificationTarget(ctx context.Context) (uuid.UUID, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -436,12 +450,20 @@ func (c *Controller) notificationTarget(ctx context.Context) (uuid.UUID, error) 
 		return uuid.Nil, err
 	}
 	secret, address := key.Reveal(), c.Settings.API.PublicURL+"/hooks/v1/autoscaling"
+	// the secret is of the database: another ovirt-k8s-service at the same ovirt-autoscaling has its
+	// own target, and this one keeps it on another host
+	sum := sha256.Sum256([]byte(targetName + ":" + secret))
+	name := targetName + "-" + hex.EncodeToString(sum[:4])
 	targets, err := c.Autoscaling.NotificationTargets(ctx)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	for _, t := range targets {
-		if t.Name == targetName {
+		if t.Name == name && text(t.URL) == address && text(t.CaFile) == c.Settings.Autoscaling.NotificationCAFile {
+			c.target = t.ID
+			return t.ID, nil
+		}
+		if t.Name == name {
 			t, err := c.Autoscaling.UpdateNotificationTarget(ctx, t.ID, autoscaling.NotificationTargetUpdate{
 				URL: &address, Secret: &secret, CaFile: &c.Settings.Autoscaling.NotificationCAFile, VerifyTLS: new(true),
 			})
@@ -452,7 +474,7 @@ func (c *Controller) notificationTarget(ctx context.Context) (uuid.UUID, error) 
 		}
 	}
 	t, err := c.Autoscaling.CreateNotificationTarget(ctx, autoscaling.NotificationTargetCreate{
-		Name: targetName, Type: "webhook", URL: &address, Secret: &secret, CaFile: &c.Settings.Autoscaling.NotificationCAFile, VerifyTLS: new(true),
+		Name: name, Type: "webhook", URL: &address, Secret: &secret, CaFile: &c.Settings.Autoscaling.NotificationCAFile, VerifyTLS: new(true),
 	})
 	if err == nil {
 		c.target = t.ID
@@ -486,13 +508,13 @@ func (p *pass) attach(ctx context.Context, group uuid.UUID) error {
 			return nil
 		}
 	}
-	// new connections would have nowhere to go: the only control plane node leaves without a delay
-	var delay *int
+	delay := severalDelay
 	if p.cluster.ControlPlaneReplicas == 1 {
-		delay = new(0)
+		// new connections would have nowhere to go: the only control plane node leaves without a delay
+		delay = 0
 	}
 	_, err = p.Autoscaling.AttachLoadBalancer(ctx, group, autoscaling.LoadBalancerAttachmentCreate{
-		PoolID: pool, ProtocolPort: apiPort, SubnetID: &p.cluster.SubnetID, DeregistrationDelay: delay,
+		PoolID: pool, ProtocolPort: apiPort, SubnetID: &p.cluster.SubnetID, DeregistrationDelay: &delay,
 	})
 	if clients.IsConflict(err) {
 		return nil

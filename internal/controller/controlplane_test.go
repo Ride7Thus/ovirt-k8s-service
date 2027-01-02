@@ -112,6 +112,34 @@ func TestControlPlaneIsReplaced(t *testing.T) {
 	f.empty(t)
 }
 
+// The host of a VM that takes the place of another one fails: nobody waits for it until the hook times out.
+func TestControlPlaneFallsWhileItStarts(t *testing.T) {
+	t.Parallel()
+	f := startFarm(t)
+	before, group := f.master(t, f.id), "ovks-"+f.short+"-control-plane"
+	f.silent = true
+	f.autoscaling.SetUnhealthy(before)
+	f.until(t, "another one starts", func() bool { return len(f.autoscaling.Waiting(group)) == 1 })
+	next := slices.Collect(maps.Keys(f.autoscaling.Waiting(group)))[0]
+
+	// nothing is concluded from an engine that does not answer
+	f.engine.SetVMStatus(next.String(), "unknown")
+	f.round(t)
+	if !f.autoscaling.Exists(next) {
+		t.Fatal("given up without knowing")
+	}
+	f.engine.SetVMStatus(next.String(), "down")
+	f.silent = false
+	f.until(t, "it is given up", func() bool { return !f.autoscaling.Exists(next) })
+	f.until(t, "the third one works", func() bool {
+		return len(f.autoscaling.In(group, "InService")) == 1 && len(f.row(t, f.id).Issues) == 0
+	})
+	f.whole(t, before)
+	if message := f.event(t, "NodeDown"); !strings.Contains(message, "went down before it was a node") {
+		t.Error(message)
+	}
+}
+
 // A control plane VM that is deleted before it starts Kubernetes must not stay among the nodes.
 func TestControlPlaneThatNeverStarted(t *testing.T) {
 	t.Parallel()
