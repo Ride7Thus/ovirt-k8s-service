@@ -71,7 +71,8 @@ func TestKubernetes(t *testing.T) {
 		t.Errorf("CoreDNS without a node: %t %v", ready, err)
 	}
 	manifest, err := addons.Volumes{
-		URL: "https://engine.example.com/ovirt-k8s-service-api/csi/v1/clusters/1", CA: "-----BEGIN\n\"a: {b}\"\n", Driver: "registry.example.com/csi:1",
+		URL: "https://service.ovks.internal:9443/csi/v1/clusters/1", IP: "10.0.0.250", Host: "service.ovks.internal",
+		CA: "-----BEGIN\n\"a: {b}\"\n", Driver: "registry.example.com/csi:1",
 	}.Manifest()
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +104,12 @@ func TestKubernetes(t *testing.T) {
 		t.Errorf("%v: %s", err, output)
 	}
 	if output, err := user("get", "daemonsets,deployments", "-n", "kube-system", "-l", "app in (ovks-csi-node, ovks-csi-controller)", "-o", `jsonpath={range .items[*].spec.template.spec.containers[*]}{.image} {.args}{"\n"}{end}`); err != nil ||
-		strings.Count(output, "registry.example.com/csi:1 ") != 2 || !strings.Contains(output, "--ovks-url=https://engine.example.com/ovirt-k8s-service-api/csi/v1/clusters/1") {
+		strings.Count(output, "registry.example.com/csi:1 ") != 2 || !strings.Contains(output, "--ovks-url=https://service.ovks.internal:9443/csi/v1/clusters/1") {
+		t.Errorf("%v: %s", err, output)
+	}
+	// no DNS server knows the service
+	if output, err := user("get", "deployment", "ovks-csi-controller", "-n", "kube-system", "-o", "jsonpath={.spec.template.spec.hostAliases}"); err != nil ||
+		output != `[{"hostnames":["service.ovks.internal"],"ip":"10.0.0.250"}]` {
 		t.Errorf("%v: %s", err, output)
 	}
 	vm := uuid.New()
