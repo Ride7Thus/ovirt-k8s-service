@@ -9,7 +9,7 @@ info:
     'Authorization: Bearer <token>' or 'X-Auth-Token: <token>', of a user the [AUTH] auth-plugin
     allows. /healthz and /metrics are open (probes, Prometheus); /metrics asks for the token of
     [API] metrics-token when it is set.
-  version: 2.3.0
+  version: 2.3.1
 paths:
   /healthz:
     get:

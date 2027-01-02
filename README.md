@@ -248,7 +248,7 @@ This needs
 
 - ovirt-provider-ovn with the service proxy of networks. The service turns it on for the network of a cluster
   (`ovn_service_proxy_enabled`), and again if somebody turns it off; that is an event of the cluster;
-- ovirt-ovn-metadata-agent with the service proxy on **every host where nodes may run**, with the address of this
+- ovirt-ovn-metadata-agent 0.2.0 or later on **every host where nodes may run**, with the address of this
   service, an IP address, in `/etc/ovirt-ovn-metadata-agent/conf.d/50-ovirt-k8s-service.conf`:
 
   ```ini
