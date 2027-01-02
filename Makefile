@@ -22,7 +22,7 @@ TEST_RPM_IMAGE := localhost/ovirt-k8s-service-test-rpm
 HELM_IMAGE ?= docker.io/alpine/helm:3.22.2
 # the oldest one an engine comes with, and the newest
 PG_VERSIONS := 12 18
-AUTOSCALER_VERSION := $(shell sed -n 's/^ARG AUTOSCALER_IMAGE=.*:v\(.*\)@.*/\1/p' container/Containerfile)
+AUTOSCALER_VERSION := $(shell sed -n 's/^ARG AUTOSCALER_VERSION=//p' container/Containerfile)
 HOST_ARCH := $(shell uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 # where the neighbours are checked out, for contracts-sync
 NEIGHBOURS ?= ..
@@ -92,7 +92,7 @@ fmt: ## Format the Go code
 test: ## Unit tests with the race detector
 	$(call run,$(GO_IMAGE)) go test -race ./...
 
-# the program of the official image
+# built from the sources of Kubernetes, with the provider externalgrpc alone
 dist/cluster-autoscaler-$(AUTOSCALER_VERSION)-%/cluster-autoscaler:
 	$(ENGINE) build --platform linux/$* --target autoscaler --output type=local,dest=$(@D) -f container/Containerfile .
 

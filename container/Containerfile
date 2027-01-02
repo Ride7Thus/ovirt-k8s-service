@@ -1,9 +1,6 @@
 # Image of ovirt-k8s-service. It listens on 127.0.0.1:8096 by default and is meant for the host
 # network of the engine host, behind its Apache; elsewhere: -e OVIRT_K8S_SERVICE__API__HOST=0.0.0.0
 
-# The only place with its version: the RPM and the tests take the program from here too.
-ARG AUTOSCALER_IMAGE=registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0@sha256:bad6629616b9544dc5e358ee030f6d1d4047192e484d2e15bffb0c9fcd90b949
-
 # ---- build: runs on the architecture of the builder and cross-compiles
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27 AS build
 ARG TARGETARCH
@@ -25,10 +22,27 @@ RUN mkdir -p /root-fs/etc/ssl/certs /root-fs/licenses && install -d -m 1777 /roo
  && cp /etc/ssl/certs/ca-certificates.crt /root-fs/etc/ssl/certs/ \
  && cp /usr/share/doc/ca-certificates/copyright /root-fs/licenses/ca-certificates
 
-# ---- cluster-autoscaler: `make build` writes this stage to dist/
-FROM ${AUTOSCALER_IMAGE} AS autoscaler-image
+# ---- cluster-autoscaler: `make build` writes the stage autoscaler to dist/
+# The official program has the code of thirty clouds. This one has only the provider it needs to talk to this
+# service, and less than half the size.
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27 AS autoscaler-build
+# the only place with the version, and the commit of its tag cluster-autoscaler-<version>: the RPM and the
+# tests take the program from here too
+ARG AUTOSCALER_VERSION=1.37.0
+ARG AUTOSCALER_COMMIT=186ce11da81c3e160381bd265382ec588ab2543b
+WORKDIR /src
+RUN git init -q . && git sparse-checkout set cluster-autoscaler \
+ && git fetch -q --depth 1 --filter=blob:none https://github.com/kubernetes/autoscaler $AUTOSCALER_COMMIT \
+ && git -c advice.detachedHead=false checkout -q $AUTOSCALER_COMMIT
+WORKDIR /src/cluster-autoscaler
+# the modules, once for all architectures
+RUN CGO_ENABLED=0 go list -deps -tags externalgrpc . > /dev/null
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -buildvcs=false -trimpath -tags externalgrpc \
+      -ldflags "-s -w -X k8s.io/autoscaler/cluster-autoscaler/version.ClusterAutoscalerVersion=$AUTOSCALER_VERSION" \
+      -o /cluster-autoscaler .
 FROM scratch AS autoscaler
-COPY --from=autoscaler-image /cluster-autoscaler /cluster-autoscaler
+COPY --from=autoscaler-build /cluster-autoscaler /cluster-autoscaler
 
 # ---- runtime: only static programs, without a shell or an operating system
 FROM scratch
