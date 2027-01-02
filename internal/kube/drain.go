@@ -187,6 +187,17 @@ func (c *Cluster) RemoveDeadNode(ctx context.Context, name string) (bool, error)
 	return false, nil
 }
 
+// ForgetPods deletes the pods of a node whose VM is gone, without asking it. Those of a control plane say
+// that they are ready until Kubernetes finds out, and whoever looks for etcd would take them.
+func (c *Cluster) ForgetPods(ctx context.Context, node string) error {
+	err := c.api.CoreV1().Pods(metav1.NamespaceSystem).DeleteCollection(ctx, metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))},
+		metav1.ListOptions{FieldSelector: "spec.nodeName=" + node})
+	if err != nil {
+		return fmt.Errorf("the pods of the node %s: %w", node, err)
+	}
+	return nil
+}
+
 // DeleteNode deletes the object of a node. It is no error when there is none.
 func (c *Cluster) DeleteNode(ctx context.Context, name string) error {
 	if err := c.api.CoreV1().Nodes().Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {

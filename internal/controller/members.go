@@ -137,6 +137,10 @@ func (p *pass) several(ctx context.Context, api Kubernetes, seen []kube.Node, no
 	}
 	if api == nil {
 		issues, err := p.lost(ctx, m)
+		if p.cluster.RestoreID != nil {
+			// until the others have joined etcd needs the first one only, and nobody else has the data
+			return nil, "The API of the cluster does not answer. If the VM that started from the backup is lost, restore the cluster again", err
+		}
 		return issues, "The API of the cluster does not answer", err
 	}
 	var err error
@@ -212,7 +216,7 @@ func (p *pass) lost(ctx context.Context, m *masters) ([]openapi.HealthIssue, err
 	return []openapi.HealthIssue{{
 		Code: openapi.HealthIssueCodeEtcdQuorumLost, ResourceIds: []string{},
 		Message: fmt.Sprintf("%d of %d control plane VMs work, and etcd needs %d. No VM is replaced now, each has data of the cluster: "+
-			"make the VMs run again in oVirt", running, all, quorum(all)),
+			"make the VMs run again in oVirt. If they are lost, restore the cluster from a backup", running, all, quorum(all)),
 	}}, nil
 }
 

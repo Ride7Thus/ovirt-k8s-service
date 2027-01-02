@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/redact"
@@ -32,6 +34,9 @@ const (
 
 	criSocket = "unix:///run/containerd/containerd.sock"
 	unit      = "ovks-node.service"
+
+	// keepData skips the phase of `kubeadm reset` that deletes the data of etcd too
+	keepData = "--skip-phases=remove-etcd-member"
 
 	// kubeadm has timeouts of its own, of some minutes each
 	kubeadmTimeout = 20 * time.Minute
@@ -55,11 +60,13 @@ type Agent struct {
 	Logger *logrus.Logger
 	// Sleep waits; false when the context is over
 	Sleep func(context.Context, time.Duration) bool
+	// Address is the one kubeadm gives the etcd of this VM
+	Address func() (net.IP, error)
 }
 
 // New makes the agent of this VM. The output of the programs goes to w too, without secrets.
 func New(logger *logrus.Logger, w io.Writer) *Agent {
-	return &Agent{Run: runner(w), Logger: logger, Sleep: sleep}
+	return &Agent{Run: runner(w), Logger: logger, Sleep: sleep, Address: utilnet.ChooseHostInterface}
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {
@@ -181,6 +188,11 @@ func (j *joining) attempt(ctx context.Context) error {
 	switch config.Action {
 	case openapi.BootstrapActionInit:
 		command = "init"
+	case openapi.BootstrapActionRestore:
+		if config.Snapshot == nil {
+			return errors.New("the service wants a backup to be restored and names none")
+		}
+		command = "init"
 	case openapi.BootstrapActionJoin, openapi.BootstrapActionJoinControlPlane:
 		command = "join"
 	default:
@@ -189,15 +201,23 @@ func (j *joining) attempt(ctx context.Context) error {
 	j.Logger.WithFields(logrus.Fields{"action": config.Action, "node": config.NodeName}).Info("got the configuration")
 	reset := []string{"reset", "--force", "--cri-socket", criSocket}
 	if disk := config.DataDisk; disk != nil {
-		if err := j.mount(ctx, *disk); err != nil {
+		if err := j.mount(ctx, *disk, config.NodeName); err != nil {
 			if ctx.Err() != nil {
 				return context.Cause(ctx)
 			}
 			// another VM may do better; the data stays as it is
 			return j.fail("data disk", err.Error())
 		}
-		// this phase deletes the data of etcd too
-		reset = append(reset, "--skip-phases=remove-etcd-member")
+		reset = append(reset, keepData)
+	}
+	if config.Action == openapi.BootstrapActionRestore {
+		if err := j.restoreHere(ctx, *config.Snapshot, config.NodeName); err != nil {
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			return j.fail("backup", err.Error())
+		}
+		reset = append(reset, keepData)
 	}
 	again := s.Attempts > 0
 	if again {

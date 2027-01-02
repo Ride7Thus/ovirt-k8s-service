@@ -152,11 +152,11 @@ test-node-upgrade: ## Another VM takes over the data of a control plane: from th
 	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) \
 		$(QEMU_IMAGE) node-image/test-upgrade.sh $(OS) $(FROM)
 
-test-node-restore: ## A control plane is lost with its disk, and another one starts from a backup (OS=)
+test-node-restore: ## A control plane is lost with its disk, and another one starts from a backup (OS=, SEVERAL=1 as one of several, AGENT=dist/ovks-node)
 	$(call run,-e GOARCH=amd64 $(GO_IMAGE)) sh -euc 'mkdir -p dist; CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/snapshot ./hack/snapshot'
 	$(ENGINE) build -q -t $(QEMU_IMAGE) -f node-image/Containerfile node-image
-	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) \
-		$(QEMU_IMAGE) node-image/test-restore.sh $(OS)
+	$(ENGINE) run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) -v $(CURDIR):/work:z -w /work -e KUBERNETES=$(KUBERNETES) -e AGENT=$(AGENT) \
+		$(QEMU_IMAGE) node-image/test-restore.sh $(OS) $(if $(SEVERAL),several)
 
 # systemd and podman run in the container: it needs --privileged, and a volume for the images
 test-rpm: ## The RPMs of `make image-tar rpm` on a made-up engine host

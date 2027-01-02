@@ -210,6 +210,11 @@ func decide(tx *gorm.DB, cluster *Cluster, node *Node) (NodeTurn, error) {
 	}
 	if moves {
 		for _, other := range others {
+			if other.Superseded && cluster.ControlPlaneReplicas > 1 {
+				// it would serve the data of before at the same address; the controller forgets it when its
+				// VM is gone
+				return NodeTurn{}, nil
+			}
 			if other.IsInit {
 				return NodeTurn{InitVM: &other.VMID}, nil
 			}

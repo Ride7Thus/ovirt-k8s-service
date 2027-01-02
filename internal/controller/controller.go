@@ -57,6 +57,8 @@ type Kubernetes interface {
 	SetVersion(ctx context.Context, version string) error
 	// RemoveDeadNode does so once the volumes of a node without its VM are free, and tells whether it has
 	RemoveDeadNode(ctx context.Context, name string) (bool, error)
+	// ForgetPods deletes the pods of a control plane node whose VM is gone
+	ForgetPods(ctx context.Context, node string) error
 	// InstallVolumes creates or changes the driver of the persistent volumes
 	InstallVolumes(ctx context.Context, manifest []byte) error
 }

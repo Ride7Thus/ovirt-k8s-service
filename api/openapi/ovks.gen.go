@@ -65,6 +65,7 @@ const (
 	BootstrapActionInit             BootstrapAction = "init"
 	BootstrapActionJoin             BootstrapAction = "join"
 	BootstrapActionJoinControlPlane BootstrapAction = "join-control-plane"
+	BootstrapActionRestore          BootstrapAction = "restore"
 )
 
 // Valid indicates whether the value is a known member of the BootstrapAction enum.
@@ -75,6 +76,8 @@ func (e BootstrapAction) Valid() bool {
 	case BootstrapActionJoin:
 		return true
 	case BootstrapActionJoinControlPlane:
+		return true
+	case BootstrapActionRestore:
 		return true
 	default:
 		return false
@@ -536,6 +539,7 @@ type BackupStatus string
 
 // BootstrapConfig defines model for BootstrapConfig.
 type BootstrapConfig struct {
+	// Action `restore` is `init` with the data of `snapshot`
 	Action BootstrapAction `json:"action"`
 
 	// DataDisk A disk of the VM to mount before kubeadm runs. The data on it is of the cluster, not of the VM.
@@ -554,9 +558,12 @@ type BootstrapConfig struct {
 
 	// ProviderID ovirt://<VM id>, the providerID of the kubelet
 	ProviderID string `json:"provider_id"`
+
+	// Snapshot What the data of etcd is made from, once. A disk that has it already is used as it is. It is in `data_disk`, or beside it for a control plane of several nodes, whose data is on the disks of the VMs.
+	Snapshot *DataSnapshot `json:"snapshot,omitempty"`
 }
 
-// BootstrapAction defines model for BootstrapConfig.action.
+// BootstrapAction `restore` is `init` with the data of `snapshot`
 type BootstrapAction string
 
 // BootstrapFile defines model for BootstrapFile.
@@ -814,11 +821,11 @@ type DataDisk struct {
 	// Example: /var/lib/etcd
 	Path string `json:"path"`
 
-	// Snapshot What the data on the disk is made from, once. A disk that has it already is used as it is.
+	// Snapshot What the data of etcd is made from, once. A disk that has it already is used as it is. It is in `data_disk`, or beside it for a control plane of several nodes, whose data is on the disks of the VMs.
 	Snapshot *DataSnapshot `json:"snapshot,omitempty"`
 }
 
-// DataSnapshot What the data on the disk is made from, once. A disk that has it already is used as it is.
+// DataSnapshot What the data of etcd is made from, once. A disk that has it already is used as it is. It is in `data_disk`, or beside it for a control plane of several nodes, whose data is on the disks of the VMs.
 type DataSnapshot struct {
 	ID openapi_types.UUID `json:"id"`
 

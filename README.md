@@ -28,7 +28,7 @@ make test-rpm               # installs, swaps and removes them on a made-up engi
 make node-image             # the VM image of the nodes, dist/ovks-node-*.qcow2 (OS=debian-13, ubuntu-24.04, ubuntu-26.04)
 make test-node-image        # a cluster of two VMs from it, without the internet
 make test-node-upgrade      # another VM takes over the data of its control plane (FROM=1.36.8)
-make test-node-restore      # another VM starts from a backup of it
+make test-node-restore      # another VM starts from a backup of it (SEVERAL=1: as the first one of several control plane nodes)
 ```
 
 The image of the nodes boots in QEMU while it is made. On a host with `/dev/kvm` that takes minutes;
@@ -224,10 +224,10 @@ during an upgrade. The number is chosen when the cluster is made and does not ch
 - A VM that has not worked for 5 minutes is replaced, one at a time and only while the other two work.
   `health` has the problem `ControlPlaneUnhealthy` meanwhile.
 - **When two do not work, the service replaces none of them:** they have the data. `health` has the problem
-  `EtcdQuorumLost`; make the VMs run again in oVirt. Never delete them in that state.
+  `EtcdQuorumLost`; make the VMs run again in oVirt. Never delete them in that state. When two are lost for
+  good, go back to the last [backup](#backups-of-the-clusters).
 - An upgrade replaces the VMs one after another. When the first new one does not come up, it stops there,
   and the cluster works on with the other two.
-- This version makes [backups](#backups-of-the-clusters) of such a cluster, but **cannot restore one**.
 - Nothing keeps the three VMs on different hosts yet. Look where they run: with two of them on one host,
   the cluster stops with that host.
 - The service suspends the process `ReplaceUnhealthy` of the group in ovirt-autoscaling, and does so again
@@ -314,10 +314,13 @@ persistent volumes. It is of use only with the cluster it was made of: when that
 When a cluster cannot be backed up, its `health` has the problem `BackupFailed`.
 
 `POST /v1/clusters/{id}/restore` with a `backup_id` goes back to one, when the data disk is lost or damaged,
-or an upgrade has gone wrong:
+two of three control plane VMs are lost, or an upgrade has gone wrong:
 
 - The control plane VM is replaced, with a new data disk and the version of Kubernetes of the backup. The
   API does not answer for some minutes. The old data disk is deleted at the end.
+- Of three control plane VMs all are deleted first: one that still runs would answer with the old data. A new
+  one starts from the backup, and two others join it. A VM the engine cannot delete, because its host does not
+  answer, holds the restore: `status_reason` names it. Confirm in WebAdmin that the host has been rebooted.
 - **What was changed in the cluster since the backup is lost.** The controllers make the cluster fit to the
   old state again: they start pods that were deleted since, and stop ones that came since.
 - Workers that joined after the backup are replaced. Node groups with a newer version than the backup are

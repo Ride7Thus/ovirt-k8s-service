@@ -23,6 +23,12 @@ within 600 kubectl get --raw /readyz || fail "the API"
 { has deleted-later && ! has made-later; } || fail "this is not the data of the backup"
 within 900 test ! -e /etc/ovirt-k8s-service/node.json || fail "ovks-node is not done"
 { [ -e "$data/ovks-restored" ] && [ ! -e "$data/ovks-snapshot.db" ] && [ ! -e "$data/ovks-restoring" ]; } || fail "the disk has $(ls "$data")"
+# others could not join one that is at localhost
+pki=/etc/kubernetes/pki/etcd
+members() { kubectl -n kube-system exec etcd-second -- etcdctl --cacert $pki/ca.crt --cert $pki/server.crt --key $pki/server.key member list; }
+within 300 members || fail "the members of etcd"
+members >/run/members
+grep -q ', second, https://10.0.0.3:2380, ' /run/members || fail "the members of etcd: $(cat /run/members)"
 say "the API answers with the data of the backup, $(server)"
 # the service does these two
 manifests >/dev/null || fail "the manifests"

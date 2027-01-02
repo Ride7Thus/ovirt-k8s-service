@@ -561,6 +561,17 @@ func (p *pass) lookAtControlPlane(ctx context.Context, api Kubernetes, seen []ku
 			return nil, "", err
 		}
 	}
+	if p.startsOver() {
+		waits, err := p.startOver(ctx, api, seen, nodes, instances)
+		if err != nil {
+			return nil, waits, err
+		}
+		issue, err := p.controlPlaneIssue(ctx, waits)
+		if issue != nil {
+			return []openapi.HealthIssue{*issue}, waits, err
+		}
+		return nil, waits, err
+	}
 	if p.cluster.ControlPlaneReplicas > 1 {
 		return p.several(ctx, api, seen, nodes, instances)
 	}

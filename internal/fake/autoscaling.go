@@ -1269,6 +1269,13 @@ func (a *Autoscaling) SetHealth(vm uuid.UUID, status autoscaling.InstanceHealthS
 	}
 }
 
+// Detach makes a VM no instance any more: it runs on.
+func (a *Autoscaling) Detach(vm uuid.UUID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.instances = slices.DeleteFunc(a.instances, func(i *instance) bool { return i.InstanceID == vm })
+}
+
 // Lose forgets an instance and its virtual machine without any hook.
 func (a *Autoscaling) Lose(vm uuid.UUID) {
 	a.mu.Lock()

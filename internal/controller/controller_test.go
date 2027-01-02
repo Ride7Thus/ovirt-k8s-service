@@ -169,6 +169,8 @@ type api struct {
 	version string
 	// harm is what would have cost the cluster its etcd
 	harm []string
+	// stale are the control plane nodes that the data of a backup still has pods of
+	stale map[string]bool
 }
 
 func (a *api) call(ctx context.Context, do func() error) error {
@@ -361,6 +363,15 @@ func (a *api) RemoveDeadNode(ctx context.Context, name string) (bool, error) {
 		return false, a.call(ctx, func() error { return nil })
 	}
 	return true, a.DeleteNode(ctx, name)
+}
+
+func (a *api) ForgetPods(ctx context.Context, name string) error {
+	return a.call(ctx, func() error {
+		a.world.mu.Lock()
+		defer a.world.mu.Unlock()
+		delete(a.stale, name)
+		return nil
+	})
 }
 
 func (a *api) DeleteNode(ctx context.Context, name string) error {
@@ -568,6 +579,9 @@ func (w *world) play(ctx context.Context) error {
 				report.State, report.Message = openapi.NodeReportStateFailed, "kubeadm init: no disk space"
 			}
 			if c.ControlPlaneReplicas > 1 {
+				if c.RestoreID != nil && turn.Action == openapi.BootstrapActionInit {
+					w.restored(c, vm)
+				}
 				if err := w.member(c, name, turn.Action); err != nil {
 					return err
 				}
@@ -583,6 +597,22 @@ func (w *world) play(ctx context.Context) error {
 	return nil
 }
 
+// restored gives the cluster the data of a backup: it has the nodes of then, and none of their VMs may run.
+func (w *world) restored(c store.Cluster, by uuid.UUID) {
+	a := w.api(*c.Endpoint)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	a.stale = map[string]bool{}
+	for vm, name := range a.masters {
+		if vm != by {
+			a.stale[name] = true
+		}
+		if vm != by && w.engine.Runs(vm.String()) {
+			a.harm = append(a.harm, "the restore beside "+name)
+		}
+	}
+}
+
 // member is what kubeadm does to etcd on a new control plane node, also when it fails afterwards.
 func (w *world) member(c store.Cluster, name string, action openapi.BootstrapAction) error {
 	a := w.api(*c.Endpoint)
@@ -592,6 +622,8 @@ func (w *world) member(c store.Cluster, name string, action openapi.BootstrapAct
 		a.members = nil
 	} else if len(a.members) == 0 {
 		return errors.New("a node joins an etcd that is not there")
+	} else if len(a.stale) > 0 {
+		return fmt.Errorf("kubeadm asks the etcd of nodes that are gone: %v", a.stale)
 	}
 	for _, m := range a.members {
 		if m.Learner {

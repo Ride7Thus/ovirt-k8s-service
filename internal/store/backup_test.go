@@ -138,6 +138,62 @@ func TestRestoreCluster(t *testing.T) {
 	}
 }
 
+// Of several nodes none of before has the init role any more, and a new one gets it when they are gone.
+func TestRestoreSeveral(t *testing.T) {
+	t.Parallel()
+	s := migrated(t)
+	ctx, id := t.Context(), s.addCluster(t, "prod")
+	for column, value := range map[string]any{
+		"platform_version": "1.37.5", "template_id": id, "status": openapi.ClusterStatusACTIVE, "control_plane_replicas": 3, "api_seen_at": time.Now(),
+	} {
+		s.set(t, &Cluster{ID: id}, column, value)
+	}
+	backup, err := s.AddBackup(ctx, id, openapi.BackupReasonUser, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetBackupDone(ctx, backup, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var old []uuid.UUID
+	for i := range 3 {
+		vm := uuid.New()
+		old = append(old, vm)
+		s.insert(t, &Node{VMID: vm, ClusterID: id, Name: vm.String(), Role: openapi.NodeRoleControlPlane, IsInit: i == 0, BootstrapState: openapi.NodeBootstrapStateReady})
+	}
+	for range 2 { // once more while it is under way
+		row, err := s.RestoreCluster(ctx, id, backup.ID, "admin@internal")
+		if err != nil || row.APISeenAt != nil || row.RestoreID == nil {
+			t.Fatalf("%v %+v", err, row)
+		}
+	}
+	if row, err := s.Cluster(ctx, id); err != nil || row.APISeenAt != nil {
+		t.Errorf("%v %+v", err, row)
+	}
+	first, second := claimOf(id, nil), claimOf(id, nil)
+	for _, vm := range old {
+		if turn := s.claim(t, first); turn != (NodeTurn{}) {
+			t.Fatalf("one of before is there: %+v", turn)
+		}
+		if err := s.RemoveNode(ctx, vm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if turn := s.claim(t, first); turn.Action != openapi.BootstrapActionInit {
+		t.Errorf("%+v", turn)
+	}
+	if turn := s.claim(t, second); turn.Action != "" || turn.InitVM == nil || *turn.InitVM != first.VMID {
+		t.Errorf("%+v", turn)
+	}
+	// its VM is lost before the API has answered: another one takes the backup
+	if err := s.ReleaseInit(ctx, id, first.VMID); err != nil {
+		t.Fatal(err)
+	}
+	if turn := s.claim(t, second); turn.Action != openapi.BootstrapActionInit {
+		t.Errorf("%+v", turn)
+	}
+}
+
 func TestStorageTotals(t *testing.T) {
 	t.Parallel()
 	s := migrated(t)

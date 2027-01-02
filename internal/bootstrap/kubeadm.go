@@ -38,6 +38,8 @@ type plan struct {
 	token      kube.BootstrapToken
 	// disk has the data of etcd; nil: it is on the disk of the VM
 	disk *openapi.DataDisk
+	// snapshot is what that data is made from, when there is no such disk
+	snapshot *openapi.DataSnapshot
 }
 
 // apiName is the name of the API inside of the cluster. On a control plane node it leads to the
@@ -54,11 +56,11 @@ func (p plan) config() (*openapi.BootstrapConfig, error) {
 	}
 	config := &openapi.BootstrapConfig{
 		Action: p.action, NodeName: p.name, ProviderID: p.providerID,
-		Files: []openapi.BootstrapFile{}, HostsAfter: []openapi.HostsEntry{}, DataDisk: p.disk,
+		Files: []openapi.BootstrapFile{}, HostsAfter: []openapi.HostsEntry{}, DataDisk: p.disk, Snapshot: p.snapshot,
 	}
 	var documents []object
 	switch p.action {
-	case openapi.BootstrapActionInit:
+	case openapi.BootstrapActionInit, openapi.BootstrapActionRestore:
 		initialize, err := p.initialize()
 		if err != nil {
 			return nil, err
@@ -100,16 +102,16 @@ func (p plan) initialize() ([]object, error) {
 		return nil, fmt.Errorf("the endpoint of the cluster %s: %w", c.ID, err)
 	}
 	registration := p.registration()
-	if p.disk != nil {
+	if p.disk != nil || p.snapshot != nil {
 		// the data of the VM before, or lost+found
-		registration["ignorePreflightErrors"] = []string{"DirAvailable-" + strings.ReplaceAll(p.disk.Path, "/", "-")}
+		registration["ignorePreflightErrors"] = []string{"DirAvailable-" + strings.ReplaceAll(etcdDirectory, "/", "-")}
 	}
 	initialize := object{
 		"kind":             "InitConfiguration",
 		"nodeRegistration": registration,
 		"bootstrapTokens":  []object{{"token": p.token.Text().Reveal(), "ttl": initTokenTTL}},
 	}
-	if p.disk != nil && !p.disk.MayBeEmpty {
+	if p.disk != nil && !p.disk.MayBeEmpty || p.snapshot != nil {
 		// kube-proxy and CoreDNS are there. kubeadm would give them the images of this node, which the
 		// others do not have: see addons.System
 		initialize["skipPhases"] = []string{"addon"}

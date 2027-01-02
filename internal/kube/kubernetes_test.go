@@ -154,6 +154,20 @@ func TestKubernetes(t *testing.T) {
 		t.Errorf("a volume that is stuck holds the node for ever: %v %+v", err, nodes)
 	}
 
+	create(`{apiVersion: v1, kind: ServiceAccount, metadata: {name: default, namespace: kube-system}}`)
+	of := func(name, node string) {
+		create(`{apiVersion: v1, kind: Pod, metadata: {name: ` + name + `, namespace: kube-system}, spec: {nodeName: ` + node + `, containers: [{name: x, image: x}]}}`)
+	}
+	of("etcd-lost", "lost")
+	of("etcd-worker", "worker")
+	for range 2 {
+		if err := cluster.ForgetPods(ctx, "lost"); err != nil {
+			t.Error(err)
+		}
+	}
+	if got := root("get", "pods", "-n", "kube-system", "-o", "name"); strings.Contains(got, "etcd-lost") || !strings.Contains(got, "etcd-worker") {
+		t.Errorf("the pods that are left: %s", got)
+	}
 	for range 2 {
 		if err := cluster.DeleteNode(ctx, "worker"); err != nil {
 			t.Error(err)

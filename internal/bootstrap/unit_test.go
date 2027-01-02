@@ -109,4 +109,14 @@ func TestAnotherControlPlaneKeepsTheAddons(t *testing.T) {
 			t.Errorf("may be empty %t: %v", empty, documents[0])
 		}
 	}
+	p := planOf(openapi.BootstrapActionRestore)
+	p.snapshot = &openapi.DataSnapshot{ID: uuid.New()}
+	documents, err := p.initialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration, _ := documents[0]["nodeRegistration"].(object)
+	if documents[0]["skipPhases"] == nil || registration["ignorePreflightErrors"] == nil {
+		t.Errorf("from a backup: %v", documents[0])
+	}
 }
