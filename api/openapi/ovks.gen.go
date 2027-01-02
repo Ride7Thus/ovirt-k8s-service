@@ -1031,8 +1031,8 @@ type LoadBalancer struct {
 	// Address Where its users reach it: the floating IP, or its own address when it is internal
 	Address *string `json:"address"`
 
-	// AllowedCidrs Who may connect, empty for everybody
-	AllowedCidrs []string `json:"allowed_cidrs"`
+	// AllowedCidrs Who may connect, empty for everybody. null when the annotation of the Gateway cannot be read
+	AllowedCidrs *[]string `json:"allowed_cidrs"`
 
 	// ID The one in ovirt-loadbalancing-provider; null before it is made
 	ID *string `json:"id"`

@@ -582,8 +582,11 @@ func node(m alb.MemberStatus) openapi.LoadBalancerNode {
 // describeBalancer is a load balancer for the users.
 func describeBalancer(b *gateway.Balancer, pools map[string]string, status alb.Status) openapi.LoadBalancer {
 	item := openapi.LoadBalancer{
-		Namespace: b.Name.Namespace, Name: b.Name.Name, Internal: b.Internal, AllowedCidrs: append([]string{}, b.Allowed...), Listeners: []openapi.LoadBalancerListener{},
+		Namespace: b.Name.Namespace, Name: b.Name.Name, Internal: b.Internal, Listeners: []openapi.LoadBalancerListener{},
 		Routes: []openapi.LoadBalancerRoute{}, Rules: []openapi.LoadBalancerRule{}, Services: []openapi.LoadBalancerService{},
+	}
+	if b.Closed == "" {
+		item.AllowedCidrs = new(append([]string{}, b.Allowed...))
 	}
 	for _, l := range b.Listeners {
 		shown := openapi.LoadBalancerListener{

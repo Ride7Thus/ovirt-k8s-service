@@ -244,12 +244,12 @@ func TestGateway(t *testing.T) {
 		f.round(t)
 		return f.shown(t)[0]
 	}
-	if item := allow("198.51.100.0/24"); item.Status != openapi.LoadBalancerStatusACTIVE || !slices.Equal(item.AllowedCidrs, []string{"198.51.100.0/24"}) ||
+	if item := allow("198.51.100.0/24"); item.Status != openapi.LoadBalancerStatusACTIVE || item.AllowedCidrs == nil || !slices.Equal(*item.AllowedCidrs, []string{"198.51.100.0/24"}) ||
 		!has(service.Objects(), "HTTP:80 certificates 0 for [198.51.100.0/24]", "HTTPS:443 certificates 1 for [198.51.100.0/24]") {
 		t.Errorf("some may connect: %+v\n%s", item, strings.Join(service.Objects(), "\n"))
 	}
 	if item := allow("the office", parse[gatewayapi.Listener](t, "{name: late, protocol: HTTP, port: 8080}")); item.Status != openapi.LoadBalancerStatusFAILED ||
-		item.StatusReason == nil || !strings.Contains(*item.StatusReason, "the office") || has(service.Objects(), ":8080") ||
+		item.AllowedCidrs != nil || item.StatusReason == nil || !strings.Contains(*item.StatusReason, "the office") || has(service.Objects(), ":8080") ||
 		!has(service.Objects(), "HTTP:80 certificates 0 for [198.51.100.0/24]") {
 		t.Errorf("an unreadable list: %+v\n%s", item, strings.Join(service.Objects(), "\n"))
 	}

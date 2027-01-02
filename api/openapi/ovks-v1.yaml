@@ -1648,7 +1648,8 @@ components:
         internal: {type: boolean, description: Only the VMs in the networks behind the router reach it}
         allowed_cidrs:
           type: array
-          description: Who may connect, empty for everybody
+          nullable: true
+          description: Who may connect, empty for everybody. null when the annotation of the Gateway cannot be read
           items: {type: string, example: 203.0.113.0/24}
         address: {type: string, nullable: true, description: 'Where its users reach it: the floating IP, or its own address when it is internal'}
         status:
