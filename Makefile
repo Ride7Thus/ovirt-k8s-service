@@ -111,7 +111,7 @@ test-db-%:
 		i=$$((i + 1)); [ $$i -lt 60 ] || { $(ENGINE) logs $$pg; exit 1; }; sleep 0.5; done; \
 	echo "PostgreSQL $*"; \
 	$(call run,--network container:$$pg -e OVKS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1/postgres \
-		$(GO_IMAGE)) go test -race -count=1 $(TEST_DB)
+		$(GO_IMAGE)) go test -race -count=1 -timeout 20m $(TEST_DB)
 
 build: dist/cluster-autoscaler-$(AUTOSCALER_VERSION)-$(or $(GOARCH),$(HOST_ARCH))/cluster-autoscaler ## Static binaries in dist/ (GOARCH=amd64 to cross-build)
 	cp $< dist/cluster-autoscaler

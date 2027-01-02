@@ -60,6 +60,7 @@ func newWorld(t *testing.T) *world {
 	logger.SetOutput(io.Discard)
 	w := &world{t: t, secrets: &memory{values: map[string]secret.Text{}}, logger: logger}
 	w.hub = NewHub(w.secrets, logger)
+	w.hub.settled = time.Time{}
 	w.server = httptest.NewUnstartedServer(w.hub)
 	// as the real one: who can, gets HTTP/2
 	w.server.EnableHTTP2 = true

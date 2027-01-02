@@ -1,11 +1,15 @@
 package controller
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/api/openapi"
+	"github.com/Ride7Thus/ovirt-k8s-service/internal/link"
 )
 
 // The network may lose the way to the service behind the back of a cluster.
@@ -27,6 +31,15 @@ func TestEntranceComesBack(t *testing.T) {
 		t.Errorf("events %v", got)
 	}
 	w.quiet(t, id)
+}
+
+func TestSilent(t *testing.T) {
+	if got := silent(fmt.Errorf("Get: %w", errors.Join(link.ErrNone))); !strings.Contains(got, "[SERVICE_PROXY]") {
+		t.Error(got)
+	}
+	if got := silent(io.EOF); got != "The API of the cluster does not answer" {
+		t.Error(got)
+	}
 }
 
 func TestNoEntrance(t *testing.T) {

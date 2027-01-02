@@ -8,20 +8,28 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"time"
 
+	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	constants "k8s.io/apimachinery/pkg/util/portforward"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/streaming/pkg/httpstream"
+	"k8s.io/streaming/pkg/httpstream/spdy"
 
 	"github.com/Ride7Thus/ovirt-k8s-service/internal/etcd"
 )
 
-const etcdPort = 2379
+const (
+	etcdPort = 2379
+	// bufferSize is the one client-go has
+	bufferSize = 33 << 10
+)
 
 // ErrNoEtcd tells that no pod of etcd is ready.
 var ErrNoEtcd = errors.New("no etcd of the cluster is ready")
@@ -84,23 +92,13 @@ func (c *Cluster) RemoveEtcdMember(ctx context.Context, member etcd.Member) erro
 // forward connects to a port of a pod.
 func (c *Cluster) forward(ctx context.Context, pod *corev1.Pod, port int) (net.Conn, error) {
 	address := c.api.CoreV1().RESTClient().Post().Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("portforward").URL()
-	config := rest.CopyConfig(c.config)
-	// it is for one request, and this one stays
-	config.Timeout = 0
-	if config.Dial == nil {
-		config.Dial = (&net.Dialer{Timeout: timeout}).DialContext
-	}
-	dialer, err := portforward.NewSPDYOverWebsocketDialerForStreaming(address, config)
-	if err != nil {
-		return nil, err
-	}
 	type answer struct {
 		conn net.Conn
 		err  error
 	}
 	answers := make(chan answer, 1)
 	go func() {
-		conn, err := connectPort(dialer, port)
+		conn, err := c.connectPort(ctx, address, port)
 		answers <- answer{conn, err}
 	}()
 	select {
@@ -119,8 +117,39 @@ func (c *Cluster) forward(ctx context.Context, pod *corev1.Pod, port int) (net.C
 	}
 }
 
-func connectPort(dialer httpstream.Dialer, port int) (net.Conn, error) {
-	connection, _, err := dialer.Dial(portforward.PortForwardProtocolV1Name)
+// tunnel opens a connection for streams to a pod. The dialer of client-go for it does not know Dial of its
+// configuration: it would go to the address itself.
+func (c *Cluster) tunnel(ctx context.Context, address *url.URL) (httpstream.Connection, error) {
+	const protocol = constants.WebsocketsSPDYTunnelingPrefix + portforward.PortForwardProtocolV1Name
+	trust, err := rest.TLSConfigFor(c.config)
+	if err != nil {
+		return nil, err
+	}
+	dialer := websocket.Dialer{
+		NetDialContext: c.config.Dial, TLSClientConfig: trust, HandshakeTimeout: timeout, Subprotocols: []string{protocol},
+		ReadBufferSize: bufferSize, WriteBufferSize: bufferSize,
+	}
+	to := *address
+	to.Scheme = "wss"
+	conn, response, err := dialer.DialContext(ctx, to.String(), nil)
+	if response != nil {
+		_ = response.Body.Close()
+	}
+	if err != nil {
+		if response != nil {
+			err = fmt.Errorf("%w (%s)", err, response.Status)
+		}
+		return nil, err
+	}
+	if conn.Subprotocol() != protocol {
+		_ = conn.Close()
+		return nil, errors.New("the API cannot forward ports through a websocket")
+	}
+	return spdy.NewClientConnectionWithPings(portforward.NewTunnelingConnection("client", conn), portforward.PingPeriod)
+}
+
+func (c *Cluster) connectPort(ctx context.Context, address *url.URL, port int) (net.Conn, error) {
+	connection, err := c.tunnel(ctx, address)
 	if err != nil {
 		return nil, err
 	}

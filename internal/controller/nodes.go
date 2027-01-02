@@ -290,7 +290,7 @@ func (p *pass) connect(ctx context.Context) (Kubernetes, error) {
 }
 
 func (p *pass) unreachable(err error) error {
-	return &waitError{"The API of the cluster does not answer at " + *p.cluster.Endpoint, err}
+	return &waitError{silent(err), err}
 }
 
 func (p *pass) apiAvailable(ctx context.Context) error {
@@ -473,7 +473,7 @@ func (p *pass) look(ctx context.Context) (time.Duration, error) {
 		p.busy = true
 	case p.cluster.Status != openapi.ClusterStatusUPDATING || p.overdue():
 		issues = append(issues, openapi.HealthIssue{
-			Code: openapi.HealthIssueCodeAPIUnreachable, Message: "The API of the cluster does not answer at " + *p.cluster.Endpoint,
+			Code: openapi.HealthIssueCodeAPIUnreachable, Message: silent(failed),
 			ResourceIds: []string{},
 		})
 	}

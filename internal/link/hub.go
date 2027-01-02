@@ -24,13 +24,20 @@ import (
 // ErrNone tells that no control plane VM of the cluster is connected.
 var ErrNone = errors.New("no control plane VM of the cluster is connected to the service")
 
-// maxNodeName is the length of a DNS name
-const maxNodeName = 253
+const (
+	// maxNodeName is the length of a DNS name
+	maxNodeName = 253
+	// settling is how long the VMs have to connect again after a start of the service; until then a cluster
+	// without a connection is no news
+	settling = 15 * time.Second
+)
 
 // Hub has the connections of the control plane VMs of all clusters.
 type Hub struct {
 	secrets pki.Secrets
 	logger  *logrus.Logger
+	// settled is when the VMs that run have connected
+	settled time.Time
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID][]*session
@@ -50,7 +57,7 @@ type Connection struct {
 
 // NewHub makes a Hub without connections.
 func NewHub(secrets pki.Secrets, logger *logrus.Logger) *Hub {
-	return &Hub{secrets: secrets, logger: logger, sessions: map[uuid.UUID][]*session{}}
+	return &Hub{secrets: secrets, logger: logger, settled: time.Now().Add(settling), sessions: map[uuid.UUID][]*session{}}
 }
 
 // ServeHTTP takes the connection of a control plane VM and returns when that has ended.
@@ -62,7 +69,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	node := r.Header.Get(nodeHeader)
 	if r.Method != http.MethodGet || r.Header.Get("Upgrade") != protocol || node == "" || len(node) > maxNodeName {
-		w.Header().Set("Upgrade", protocol)
+		if r.ProtoMajor == 1 {
+			// HTTP/2 has no such header
+			w.Header().Set("Upgrade", protocol)
+		}
 		http.Error(w, "this is for the control plane VMs of a cluster", http.StatusUpgradeRequired)
 		return
 	}
@@ -191,6 +201,13 @@ func (h *Hub) Dialer(cluster uuid.UUID) func(ctx context.Context, network, addre
 
 // Dial connects to the Kubernetes API of one of the control plane VMs: of the first that has one.
 func (h *Hub) Dial(ctx context.Context, cluster uuid.UUID) (net.Conn, error) {
+	for len(h.of(cluster)) == 0 && time.Now().Before(h.settled) {
+		select {
+		case <-ctx.Done():
+			return nil, ErrNone
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 	errs := []error{ErrNone}
 	for _, s := range h.of(cluster) {
 		conn, err := s.dial(ctx)

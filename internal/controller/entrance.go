@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strconv"
@@ -15,6 +16,14 @@ const (
 	proxyHint = "The host of the VM must run ovirt-ovn-metadata-agent with [SERVICE_PROXY] target set to this service"
 	notAsked  = "it has not asked for its configuration. " + proxyHint
 )
+
+// silent tells why the API of a cluster does not answer: none of its control plane VMs has to be down for that.
+func silent(err error) string {
+	if errors.Is(err, link.ErrNone) {
+		return "No control plane VM of the cluster is connected to this service, which reaches the API only through them. " + proxyHint
+	}
+	return "The API of the cluster does not answer"
+}
 
 // entrance is where the VMs of a cluster reach this service: an address in their own network, which
 // the host of the VM passes on. No router and no security group is on the way.

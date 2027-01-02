@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -126,6 +127,26 @@ func TestServe(t *testing.T) {
 	stop()
 	<-done
 	<-served
+}
+
+// The service has started again: a request is there before the VMs are.
+func TestSettling(t *testing.T) {
+	w := newWorld(t)
+	w.hub.settled = time.Now().Add(time.Minute)
+	cluster, key := w.cluster()
+	api := w.api("one")
+	time.AfterFunc(200*time.Millisecond, func() { go w.client(cluster, key, "cp-1", api.Listener.Addr().String()).Run(t.Context()) })
+	conn, err := w.hub.Dial(t.Context(), cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	other, _ := w.cluster()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := w.hub.Dial(ctx, other); !errors.Is(err, ErrNone) {
+		t.Error(err)
+	}
 }
 
 func poolOf(c *x509.Certificate) *x509.CertPool {
